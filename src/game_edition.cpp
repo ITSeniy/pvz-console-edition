@@ -18,6 +18,8 @@
 #endif
 #include <Windows.h>
 #include <bcrypt.h>
+#else
+#include "portable_hash.h"
 #endif
 
 namespace {
@@ -64,6 +66,11 @@ class Hasher {
   BCRYPT_HASH_HANDLE hash_ = nullptr;
   std::vector<unsigned char> object_;
 };
+#else
+using Hasher = pvz::PortableHasher;
+constexpr auto BCRYPT_SHA1_ALGORITHM = pvz::HashAlgorithm::kSha1;
+constexpr auto BCRYPT_SHA256_ALGORITHM = pvz::HashAlgorithm::kSha256;
+#endif
 
 std::string Sha256(const std::filesystem::path& path) {
   Hasher hasher(BCRYPT_SHA256_ALGORITHM);
@@ -75,7 +82,6 @@ std::string Sha256(const std::filesystem::path& path) {
   if (!input.eof()) throw std::runtime_error("Cannot read imported game file");
   return hasher.Hex();
 }
-#endif
 }
 
 pvz::GameEdition pvz::EvaluateGameEdition(const std::filesystem::path& root, bool test_unlock) {
@@ -95,12 +101,8 @@ pvz::GameEdition pvz::EvaluateGameEdition(const std::filesystem::path& root, boo
     for (const auto& [name, expected] : kGameContentHashes) {
       if (receipt["files"][name].value<std::string>() != expected)
         return {false, "unsupported import content"};
-#ifdef _WIN32
       if (Sha256(root / name) != expected)
         return {false, "imported content changed: " + std::string(name)};
-#else
-      return {false, "content verification is unavailable on this platform"};
-#endif
     }
     return {true, "validated import and owner's full-copy declaration"};
   } catch (const std::exception& error) {
@@ -108,7 +110,6 @@ pvz::GameEdition pvz::EvaluateGameEdition(const std::filesystem::path& root, boo
   }
 }
 
-#ifdef _WIN32
 namespace {
 struct PackageFailure { std::string message; };
 constexpr const char* kDamaged = "This game package is damaged.";
@@ -389,4 +390,3 @@ std::string pvz::ImportedPackageSha256(const std::filesystem::path& root) {
     return {};
   }
 }
-#endif

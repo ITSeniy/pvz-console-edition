@@ -7,6 +7,7 @@
 #include <mutex>
 #include <vector>
 REXCVAR_DEFINE_BOOL(pvz_present_trace, false, "Diagnostics", "Log DXGI present cadence every two seconds");
+namespace { std::atomic<uint32_t> guest_frames{0}; }
 #ifdef _WIN32
 #include <rex/ui/d3d12/d3d12_provider.h>
 #include <wrl/client.h>
@@ -68,7 +69,6 @@ using CreateFn = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, HWND,
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*, UINT, UINT);
 std::atomic<HWND> target_window{nullptr};
 std::atomic<bool> synchronize{true};
-std::atomic<uint32_t> guest_frames{0};
 // The fewest game presents waiting for the screen over the last 32 presents,
 // published once per window and consumed by the frame clock.
 std::atomic<uint32_t> queued_presents{0};

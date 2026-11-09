@@ -27,6 +27,10 @@
 #endif
 #include <Windows.h>
 #include <commdlg.h>
+#else
+#include <cstdio>
+#include <string>
+#include <sys/wait.h>
 #endif
 
 std::jthread StartFrameCapture(rex::Runtime* runtime);
@@ -173,6 +177,25 @@ class PvzApp : public rex::ReXApp {
       // The game may hide the Windows cursor; the dialog needs it.
       window()->SetCursorVisibility(rex::ui::Window::CursorVisibility::kVisible);
       if (GetOpenFileNameW(&dialog)) package = file.data();
+      if (runtime()) ApplyHostSettings();
+    }
+#else
+    if (package.empty() && window()) {
+      window()->SetCursorVisibility(rex::ui::Window::CursorVisibility::kVisible);
+      for (const char* command : {
+          "zenity --file-selection --title='Choose your Plants vs. Zombies package or Xbox 360 disc image' 2>/dev/null",
+          "kdialog --getopenfilename . 2>/dev/null"}) {
+        FILE* pipe = popen(command, "r");
+        if (!pipe) continue;
+        std::string chosen;
+        for (int c; (c = std::fgetc(pipe)) != EOF;) chosen += static_cast<char>(c);
+        const int status = pclose(pipe);
+        // 127: this picker is not installed. Any other status is the player's answer.
+        if (status == -1 || (WIFEXITED(status) && WEXITSTATUS(status) == 127)) continue;
+        if (!chosen.empty() && chosen.back() == '\n') chosen.pop_back();
+        package = chosen;
+        break;
+      }
       if (runtime()) ApplyHostSettings();
     }
 #endif
