@@ -589,3 +589,219 @@ EditColor,rgba,0x0,rex::be<uint32_t>[4],0x824AFEA4,sub_824AFDD0,verified Xbox ac
 EditModifiers,shift,0x134,uint8_t,0x824B068C,sub_824B0668,verified Xbox access; base r10
 EditModifiers,control,0x135,uint8_t,0x824B0690,sub_824B0668,verified Xbox access; base r10
 EditGlobalApp,extended_characters,0x13d,uint8_t,0x824B10FC,sub_824B0668,verified Xbox access; base r11
+SexyApp,vtable,0x0,GuestPtr,0x824DEC10,"Sexy::SexyApp_824DEBE0; 824DEC10 stw r11, 0(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,interface_4,0x4,GuestPtr,0x824DEC20,"Sexy::SexyApp_824DEBE0; 824DEC20 stw r10, 4(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,interface_8,0x8,GuestPtr,0x824DEC28,"Sexy::SexyApp_824DEBE0; 824DEC28 stw r9, 8(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,interface_C,0xc,GuestPtr,0x824DEC2C,"Sexy::SexyApp_824DEBE0; 824DEC2C stw r11, 0xc(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,company,0x4c,DataString,0x824DF05C,"Sexy::SexyApp_824DEEF8; 824DF05C addi r3, r30, 0x4c; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,product,0x68,DataString,0x824DF06C,"Sexy::SexyApp_824DEEF8; 824DF06C addi r3, r30, 0x68; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,version,0x84,DataString,0x824DEB54,"Sexy::SexyApp_824DEB38; 824DEB54 addi r11, r3, 0x84; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,title,0xa0,DataString,0x824E00F4,"Sexy::SexyApp_824DFF38; 824E00F4 addi r3, r30, 0xa0; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,skip_profile,0x13b,uint8_t,0x824DF738,"Sexy::SexyApp_824DF728; 824DF738 lbz r11, 0x13b(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,flag_168,0x168,uint8_t,0x824DF09C,"Sexy::SexyApp_824DEEF8; 824DF09C stb r29, 0x168(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,flag_3B3,0x3b3,uint8_t,0x824E0044,"Sexy::SexyApp_824DFF38; 824E0044 lbz r5, 0x3b3(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,flag_3C8,0x3c8,uint8_t,0x82474E58,"Sexy::SexyApp_82474E58; 82474E58 lbz r3, 0x3c8(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,filename,0x418,DataString,0x824E10DC,"Sexy::SexyApp_824E0A18; 824E10DC addi r4, r29, 0x418; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,suffix,0x434,DataString,0x824E00B8,"Sexy::SexyApp_824DFF38; 824E00B8 addi r4, r30, 0x434; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,flag_489,0x489,uint8_t,0x824DEA50,"Sexy::SexyApp_824DEA38; 824DEA50 lbz r11, 0x489(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,flag_5DA,0x5da,uint8_t,0x824DE9BC,"Sexy::SexyApp_824DE980; 824DE9BC lbz r10, 0x5da(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,folder,0x5e8,DataString,0x824DF004,"Sexy::SexyApp_824DEEF8; 824DF004 addi r27, r30, 0x5e8; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,registry_path,0x604,DataString,0x824DF03C,"Sexy::SexyApp_824DEEF8; 824DF03C addi r3, r30, 0x604; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,backend,0x810,GuestPtr,0x824DEAA8,"Sexy::SexyApp_824DEA78; 824DEAA8 lwz r3, 0x810(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,build,0x814,DataString,0x824DECB8,"Sexy::SexyApp_824DEBE0; 824DECB8 addi r3, r30, 0x814; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,extra,0x830,DataString,0x824DECA8,"Sexy::SexyApp_824DEBE0; 824DECA8 addi r3, r30, 0x830; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,field_84C,0x84c,rex::be<uint32_t>,0x824DEFF8,"Sexy::SexyApp_824DEEF8; 824DEFF8 stw r29, 0x84c(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,platform,0x850,DataString,0x824DEC98,"Sexy::SexyApp_824DEBE0; 824DEC98 addi r3, r30, 0x850; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,activity_time,0x86c,rex::be<uint32_t>,0x824DE9B0,"Sexy::SexyApp_824DE980; 824DE9B0 lwz r11, 0x86c(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,quitting,0x870,uint8_t,0x824DEA60,"Sexy::SexyApp_824DEA38; 824DEA60 stb r11, 0x870(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,disabled,0x871,uint8_t,0x824DE990,"Sexy::SexyApp_824DE980; 824DE990 lbz r11, 0x871(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,identifier,0x874,rex::be<uint32_t>,0x824DEB80,"Sexy::SexyApp_824DEB38; 824DEB80 lwz r4, 0x874(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,identifier_text,0x878,DataString,0x824DEB8C,"Sexy::SexyApp_824DEB38; 824DEB8C addi r11, r31, 0x878; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,extra_894,0x894,DataString,0x824DEC78,"Sexy::SexyApp_824DEBE0; 824DEC78 addi r3, r30, 0x894; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,extra_8B0,0x8b0,DataString,0x824DEC68,"Sexy::SexyApp_824DEBE0; 824DEC68 addi r3, r30, 0x8b0; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,extra_8CC,0x8cc,DataString,0x824DEC58,"Sexy::SexyApp_824DEBE0; 824DEC58 addi r3, r30, 0x8cc; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,flag_8E8,0x8e8,uint8_t,0x824DEA98,"Sexy::SexyApp_824DEA78; 824DEA98 lbz r11, 0x8e8(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,flag_8E9,0x8e9,uint8_t,0x824DEFF4,"Sexy::SexyApp_824DEEF8; 824DEFF4 stb r29, 0x8e9(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,field_8EC,0x8ec,rex::be<uint32_t>,0x824DEFE0,"Sexy::SexyApp_824DEEF8; 824DEFE0 stw r29, 0x8ec(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,runs,0x8f0,rex::be<uint32_t>,0x824DEBB4,"Sexy::SexyApp_824DEB38; 824DEBB4 lwz r11, 0x8f0(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,flag_8F4,0x8f4,uint8_t,0x824DEFEC,"Sexy::SexyApp_824DEEF8; 824DEFEC stb r29, 0x8f4(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentEntry,id,0x0,rex::be<uint32_t>,0x82126F84,"Attachment_82126F28; 82126F84 lwz r10, 0(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentEntry,kind,0x4,rex::be<uint32_t>,0x82126F5C,"Attachment_82126F28; 82126F5C lwz r11, 4(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentEntry,transform,0x8,uint8_t,0x82126DAC,"Attachment_82126D78; 82126DAC addi r27, r29, 8; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+Attachment,storage,0x4,DataVector,0x82126DD4,"Attachment_82126D78; 82126DD4 addi r3, r30, 4; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+Attachment,entries,0x1c,AttachmentEntry,0x82126D98,"Attachment_82126D78; 82126D98 addi r29, r30, 0x1c; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+Attachment,count,0x31c,rex::be<int32_t>,0x82126DF4,"Attachment_82126D78; 82126DF4 stw r11, 0x31c(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+Attachment,dead,0x320,uint8_t,0x82126DF8,"Attachment_82126D78; 82126DF8 stb r11, 0x320(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+Attachment,id,0x324,rex::be<uint32_t>,0x821270DC,"Attachment_82126F28; 821270DC lwz r10, 0x324(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentHolder,particles,0x0,GuestPtr,0x82185430,"AttachmentHolder_821853A0; 82185430 stw r11, 0(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentHolder,trails,0x4,GuestPtr,0x8218546C,"AttachmentHolder_821853A0; 8218546C stw r11, 4(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentHolder,reanimations,0x8,GuestPtr,0x821854A8,"AttachmentHolder_821853A0; 821854A8 stw r11, 8(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentHolder,attachments,0xc,GuestPtr,0x821854E4,"AttachmentHolder_821853A0; 821854E4 stw r11, 0xc(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentParticle,dead,0x38,uint8_t,0x82126FC4,"Attachment_82126F28; 82126FC4 lbz r11, 0x38(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentParticle,attached,0x39,uint8_t,0x82127C7C,"Attachment_82127BE0; 82127C7C stb r26, 0x39(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentParticle,id,0x44,rex::be<uint32_t>,0x82126FB8,"Attachment_82126F28; 82126FB8 lwz r9, 0x44(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentTrail,dead,0xc0,uint8_t,0x82127014,"Attachment_82126F28; 82127014 lbz r10, 0xc0(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentTrail,age,0xc8,rex::be<int32_t>,0x82127020,"Attachment_82126F28; 82127020 lwz r10, 0xc8(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentTrail,duration,0xcc,rex::be<int32_t>,0x82127024,"Attachment_82126F28; 82127024 lwz r9, 0xcc(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentTrail,definition,0xd0,GuestPtr,0x82127038,"Attachment_82126F28; 82127038 lwz r10, 0xd0(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentTrail,attached,0xf0,uint8_t,0x82127CB8,"Attachment_82127BE0; 82127CB8 stb r26, 0xf0(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentTrail,id,0x104,rex::be<uint32_t>,0x82127008,"Attachment_82126F28; 82127008 lwz r9, 0x104(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentReanimation,dead,0x30,uint8_t,0x82127098,"Attachment_82126F28; 82127098 lbz r11, 0x30(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentReanimation,attached,0x80,uint8_t,0x82127CF4,"Attachment_82127BE0; 82127CF4 stb r26, 0x80(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentReanimation,id,0xc8,rex::be<uint32_t>,0x8212708C,"Attachment_82126F28; 8212708C lwz r10, 0xc8(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+AttachmentTrailDefinition,flags,0xc,rex::be<uint32_t>,0x8212703C,"Attachment_82126F28; 8212703C lwz r9, 0xc(r10); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+MoreGamesAd,vtable,0x0,GuestPtr,0x82583180,"Sexy::MoreGamesAd_82583158; 82583180 stw r11, 0(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+MoreGamesAd,first,0x4,GuestPtr,0x82583184,"Sexy::MoreGamesAd_82583158; 82583184 lwz r3, 4(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+MoreGamesAd,second,0x8,GuestPtr,0x825831A4,"Sexy::MoreGamesAd_82583158; 825831A4 lwz r3, 8(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+MoreGamesAd,text,0xc,DataString,0x825831CC,"Sexy::MoreGamesAd_82583158; 825831CC addi r3, r30, 0xc; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLParser,encoding,0x0,EncodingParser,0x824BB278,"Sexy::XMLParser_824BB250; 824BB278 stw r11, 0(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLParser,filename,0x28,DataString,0x824BB26C,"Sexy::XMLParser_824BB250; 824BB26C addi r3, r31, 0x28; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLParser,error,0x44,DataString,0x824BB284,"Sexy::XMLParser_824BB250; 824BB284 addi r3, r31, 0x44; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLParser,line,0x60,rex::be<int32_t>,0x824BB2B0,"Sexy::XMLParser_824BB250; 824BB2B0 stw r11, 0x60(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLParser,failed,0x64,uint8_t,0x824BB410,"Sexy::XMLParser_824BB3C8; 824BB410 stb r10, 0x64(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLParser,flag_65,0x65,uint8_t,0x824BB2B4,"Sexy::XMLParser_824BB250; 824BB2B4 stb r11, 0x65(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLParser,text,0x68,DataString,0x824BB294,"Sexy::XMLParser_824BB250; 824BB294 addi r3, r31, 0x68; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLElement,kind,0x0,rex::be<int32_t>,0x824BB888,"Sexy::XMLParser_824BB840; 824BB888 stw r23, 0(r28); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLElement,section,0x4,DataString,0x824BB884,"Sexy::XMLParser_824BB840; 824BB884 addi r3, r28, 4; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLElement,value,0x20,DataString,0x824BB860,"Sexy::XMLParser_824BB840; 824BB860 addi r26, r4, 0x20; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLElement,encoded_value,0x3c,DataString,0x824BB864,"Sexy::XMLParser_824BB840; 824BB864 addi r16, r4, 0x3c; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLElement,instruction,0x58,DataString,0x824BB870,"Sexy::XMLParser_824BB840; 824BB870 addi r18, r4, 0x58; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLElement,attributes,0x74,ResourceMap,0x824BB868,"Sexy::XMLParser_824BB840; 824BB868 addi r14, r4, 0x74; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLElement,encoded_attributes,0x94,ResourceMap,0x824BB86C,"Sexy::XMLParser_824BB840; 824BB86C addi r15, r4, 0x94; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLElement,field_B4,0xb4,DataString,0x824BB8EC,"Sexy::XMLParser_824BB840; 824BB8EC addi r3, r28, 0xb4; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+XMLElement,field_D0,0xd0,DataString,0x824BB8F4,"Sexy::XMLParser_824BB840; 824BB8F4 addi r3, r28, 0xd0; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+DescParser,encoding,0x0,EncodingParser,0x8255410C,"Sexy::DescParser_82553E48; 8255410C lwz r11, 0(r23); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+DescParser,line,0x28,rex::be<int32_t>,0x82554A9C,"Sexy::DescParser_82554A38; 82554A9C stw r11, 0x28(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+DescParser,error,0x2c,DataString,0x82552AE8,"Sexy::DescParser_82552A90; 82552AE8 addi r3, r30, 0x2c; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+DescParser,text,0x4c,DataString,0x825544F4,"Sexy::DescParser_825544A8; 825544F4 addi r25, r30, 0x4c; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+DescParser,first_line,0x48,rex::be<uint32_t>,0x825544C0,"Sexy::DescParser_825544A8; 825544C0 stw r21, 0x48(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+DescParser,values,0x68,ResourceMap,0x825526F4,"Sexy::DescParser_825526D8; 825526F4 addi r29, r30, 0x68; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+PropertiesParser,vtable,0x0,GuestPtr,0x8256AE90,"Sexy::PropertiesParser_8256AE68; 8256AE90 stw r11, 0(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+PropertiesParser,app,0x4,GuestPtr,0x8256AEA4,"Sexy::PropertiesParser_8256AE68; 8256AEA4 stw r30, 4(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+PropertiesParser,parser,0x8,GuestPtr,0x8256AEB0,"Sexy::PropertiesParser_8256AE68; 8256AEB0 stw r11, 8(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+PropertiesParser,error,0xc,DataString,0x8256AE8C,"Sexy::PropertiesParser_8256AE68; 8256AE8C addi r3, r3, 0xc; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+PropertiesParser,failed,0x28,uint8_t,0x8256AEAC,"Sexy::PropertiesParser_8256AE68; 8256AEAC stb r11, 0x28(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgCompiler,vtable,0x0,GuestPtr,0x82578DF4,"Sexy::CfgCompiler_82578DC8; 82578DF4 stw r11, 0(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgCompiler,machine,0x4,GuestPtr,0x82578DEC,"Sexy::CfgCompiler_82578DC8; 82578DEC stw r30, 4(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgCompiler,error,0x8,DataString,0x82578DF0,"Sexy::CfgCompiler_82578DC8; 82578DF0 addi r3, r3, 8; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgCompiler,compiled,0x24,GuestPtr,0x82578E04,"Sexy::CfgCompiler_82578DC8; 82578E04 stw r30, 0x24(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+FeastException,vtable,0x0,GuestPtr,0x825791E8,"Sexy::CfgCompiler::FeastException_825791C0; 825791E8 stw r11, 0(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+FeastException,text,0x4,DataString,0x825791D8,"Sexy::CfgCompiler::FeastException_825791C0; 825791D8 addi r29, r3, 4; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgMachine,vtable,0x0,GuestPtr,0x8257C3B0,"Sexy::CfgCompiler::CfgMachine_8257C388; 8257C3B0 stw r11, 0(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgMachine,compiler,0x4,GuestPtr,0x8257C318,"Sexy::CfgCompiler::CfgMachine_8257C2D8; 8257C318 lwz r4, 4(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgMachine,frames,0x8,DataVector,0x8257C304,"Sexy::CfgCompiler::CfgMachine_8257C2D8; 8257C304 addi r10, r30, 8; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgMachine,flag_20,0x20,uint8_t,0x8257C3C0,"Sexy::CfgCompiler::CfgMachine_8257C388; 8257C3C0 stb r29, 0x20(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgMachine,values,0x24,ResourceMap,0x8257C3BC,"Sexy::CfgCompiler::CfgMachine_8257C388; 8257C3BC addi r3, r30, 0x24; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgMachine,entry,0x44,GuestPtr,0x8257C3E4,"Sexy::CfgCompiler::CfgMachine_8257C388; 8257C3E4 stw r3, 0x44(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgMachine,current,0x48,GuestPtr,0x8257C310,"Sexy::CfgCompiler::CfgMachine_8257C2D8; 8257C310 lwz r5, 0x48(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgMachine,temporaries,0x4c,DataVector,0x8257C3D0,"Sexy::CfgCompiler::CfgMachine_8257C388; 8257C3D0 addi r3, r30, 0x4c; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgFrame,locals,0x24,DataVector,0x8257F0FC,"Sexy::CfgCompiler::CfgMachine_8257EEB0; 8257F0FC addi r9, r11, 0x24; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgFrame,instruction,0x40,rex::be<uint32_t>,0x8257EF0C,"Sexy::CfgCompiler::CfgMachine_8257EEB0; 8257EF0C lwz r10, 0x40(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgValue,kind,0x0,rex::be<int32_t>,0x8257F2D8,"Sexy::CfgCompiler::CfgMachine_8257EEB0; 8257F2D8 lwz r11, 0x1c0(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+CfgValue,text,0x10,DataString,0x8257F358,"Sexy::CfgCompiler::CfgMachine_8257EEB0; 8257F358 addi r3, r31, 0x1d0; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+HesitationBracket,start,0x100,rex::be<int32_t>,0x8227F6F0,"TodHesitationBracket_8227F6C8; 8227F6F0 lwz r10, 0x100(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+HesitationState,timer,0x8,uint8_t,0x8227F700,"TodHesitationBracket_8227F6C8; 8227F700 addi r3, r11, 8; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+HesitationState,depth,0x24,rex::be<int32_t>,0x8227F6FC,"TodHesitationBracket_8227F6C8; 8227F6FC lwz r10, 0x24(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+HesitationState,enabled,0x28,uint8_t,0x8227F6E4,"TodHesitationBracket_8227F6C8; 8227F6E4 lbz r10, 0x28(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+PerfMap,proxy,0x0,GuestPtr,0x824B805C,"Sexy::SexyPerf_824B7EC0; 824B805C lwz r10, 0(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+PerfMap,head,0x18,GuestPtr,0x824B7F60,"Sexy::SexyPerf_824B7EC0; 824B7F60 lwz r9, 0x18(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+PerfNode,left,0x0,GuestPtr,0x824B7F6C,"Sexy::SexyPerf_824B7EC0; 824B7F6C lwz r11, 0(r9); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+PerfNode,name,0x10,GuestPtr,0x824B7FBC,"Sexy::SexyPerf_824B7EC0; 824B7FBC addi r26, r11, 0x10; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+PerfNode,total,0x28,rex::be<double>,0x824B7FB4,"Sexy::SexyPerf_824B7EC0; 824B7FB4 lfd f13, 0x28(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+PerfNode,longest,0x30,rex::be<double>,0x824B7FDC,"Sexy::SexyPerf_824B7EC0; 824B7FDC lfd f4, 0x30(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+PerfNode,calls,0x3c,rex::be<int32_t>,0x824B7FB0,"Sexy::SexyPerf_824B7EC0; 824B7FB0 lwz r6, 0x3c(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceMap,proxy,0x0,GuestPtr,0x82552710,"Sexy::DescParser_825526D8; 82552710 lwz r10, 0x68(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceMap,head,0x18,GuestPtr,0x8255270C,"Sexy::DescParser_825526D8; 8255270C lwz r9, 0x80(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceMap,count,0x1c,rex::be<uint32_t>,0x8257BA84,"STL helper 8257BA58; 8257BA84 stw r11, 0x1c(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceIterator,proxy,0x0,GuestPtr,0x82552708,"Sexy::DescParser_825526D8; 82552708 lwz r11, 0x58(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceIterator,node,0x4,GuestPtr,0x8255272C,"Sexy::DescParser_825526D8; 8255272C lwz r10, 0x5c(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceList,proxy,0x0,GuestPtr,0x824BD804,"Sexy::ResourceManager_824BD7C8; 824BD804 lwz r10, 0(r10); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceList,head,0x14,GuestPtr,0x824BD800,"Sexy::ResourceManager_824BD7C8; 824BD800 lwz r9, 0x14(r10); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceList,count,0x18,rex::be<uint32_t>,0x824BE57C,"Sexy::ResourceManager_824BE4E8; 824BE57C lwz r5, 0x18(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceListNode,next,0x0,GuestPtr,0x824BD854,"Sexy::ResourceManager_824BD7C8; 824BD854 lwz r10, 0(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceListNode,previous,0x4,GuestPtr,0x824C0910,"Sexy::ResourceManager_824C0580; 824C0910 lwz r5, 4(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceListNode,resource,0x8,GuestPtr,0x824BD884,"Sexy::ResourceManager_824BD7C8; 824BD884 lwz r31, 8(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceMapNode,key,0xc,DataString,0x824C64B8,"STL helper 824C6460; 824C64B8 addi r11, r28, 0xc; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceMapNode,resource,0x28,GuestPtr,0x824C0ECC,"Sexy::ResourceManager_824C0C50; 824C0ECC addi r11, r10, 0x28; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,vtable,0x0,GuestPtr,0x824BD558,"Sexy::ResourceManager_824BD558; 824BD558 lwz r11, 0(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,loaded_groups,0x4,ResourceMap,0x824C0098,"Sexy::ResourceManager_824C0000; 824C0098 addi r4, r31, 4; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,images,0x24,ResourceMap,0x824C0508,"Sexy::ResourceManager_824C04E8; 824C0508 addi r4, r3, 0x24; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,sounds,0x44,ResourceMap,0x824BFD28,"Sexy::ResourceManager_824BFD18; 824BFD28 addi r30, r3, 0x44; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,fonts,0x64,ResourceMap,0x824BFEA0,"Sexy::ResourceManager_824BFE90; 824BFEA0 addi r30, r3, 0x64; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,parser,0x84,GuestPtr,0x824BEC04,"Sexy::ResourceManager_824BEBE0; 824BEC04 lwz r3, 0x84(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,error,0x88,DataString,0x824BEC20,"Sexy::ResourceManager_824BEBE0; 824BEC20 addi r3, r29, 0x88; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,failed,0xa4,uint8_t,0x824BD7D4,"Sexy::ResourceManager_824BD7C8; 824BD7D4 lbz r11, 0xa4(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,app,0xa8,GuestPtr,0x824BF448,"Sexy::ResourceManager_824BF438; 824BF448 lwz r11, 0xa8(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,group,0xac,DataString,0x824BE4F8,"Sexy::ResourceManager_824BE4E8; 824BE4F8 addi r29, r3, 0xac; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,path,0xc8,DataString,0x824BE294,"Sexy::ResourceManager_824BE1B0; 824BE294 addi r3, r28, 0xc8; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,prefix,0xe4,DataString,0x824BE374,"Sexy::ResourceManager_824BE1B0; 824BE374 addi r3, r28, 0xe4; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,allow_missing,0x100,uint8_t,0x824BFDA0,"Sexy::ResourceManager_824BFD18; 824BFDA0 lbz r10, 0x100(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,flag_101,0x101,uint8_t,0x824C0D04,"Sexy::ResourceManager_824C0C50; 824C0D04 lbz r11, 0x101(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,duplicate,0x102,uint8_t,0x824C059C,"Sexy::ResourceManager_824C0580; 824C059C stb r23, 0x102(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,groups,0x104,ResourceMap,0x824BE504,"Sexy::ResourceManager_824BE4E8; 824BE504 addi r4, r3, 0x104; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,current_list,0x124,GuestPtr,0x824BD7E4,"Sexy::ResourceManager_824BD7C8; 824BD7E4 lwz r11, 0x124(r3); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,current,0x128,ResourceIterator,0x824BD7F0,"Sexy::ResourceManager_824BD7C8; 824BD7F0 addi r30, r3, 0x128; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceManager,mutex,0x130,GuestPtr,0x824C0078,"Sexy::ResourceManager_824C0000; 824C0078 lwz r3, 0x130(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceObject,vtable,0x0,GuestPtr,0x824C0C98,"Sexy::ResourceManager_824C0C50; 824C0C98 stw r11, 0(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceObject,kind,0x4,rex::be<uint32_t>,0x824BD894,"Sexy::ResourceManager_824BD7C8; 824BD894 lwz r11, 4(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceObject,name,0x8,DataString,0x824C085C,"Sexy::ResourceManager_824C0580; 824C085C addi r3, r27, 8; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceObject,group,0x24,DataString,0x824C0848,"Sexy::ResourceManager_824C0580; 824C0848 addi r3, r27, 0x24; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceObject,path,0x40,DataString,0x824C066C,"Sexy::ResourceManager_824C0580; 824C066C addi r28, r27, 0x40; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceObject,attributes,0x5c,ResourceMap,0x824C0628,"Sexy::ResourceManager_824C0580; 824C0628 addi r3, r27, 0x5c; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceObject,from_program,0x7c,uint8_t,0x824BD888,"Sexy::ResourceManager_824BD7C8; 824BD888 lbz r11, 0x7c(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceObject,payload,0x80,GuestPtr,0x824BD8AC,"Sexy::ResourceManager_824BD7C8; 824BD8AC lwz r11, 0x80(r31); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SoundResource,volume,0x88,rex::be<double>,0x824BF550,"Sexy::ResourceManager_824BF438; 824BF550 lfd f1, 0x88(r27); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SoundResource,pan,0x90,rex::be<int32_t>,0x824BF580,"Sexy::ResourceManager_824BF438; 824BF580 lwz r5, 0x90(r27); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SoundResource,flag_94,0x94,uint8_t,0x824BF4BC,"Sexy::ResourceManager_824BF438; 824BF4BC lbz r11, 0x94(r27); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+FontResource,image,0x84,GuestPtr,0x824C23AC,"Sexy::ResourceManager_824C2368; 824C23AC stw r23, 0x84(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+FontResource,font_name,0x88,DataString,0x824C2504,"Sexy::ResourceManager_824C2368; 824C2504 addi r3, r28, 0x88; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+FontResource,tags,0xa4,DataString,0x824C25AC,"Sexy::ResourceManager_824C2368; 824C25AC addi r3, r28, 0xa4; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+FontResource,system,0xc0,uint8_t,0x824C261C,"Sexy::ResourceManager_824C2368; 824C261C stb r11, 0xc0(r28); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+FontResource,bold,0xc1,uint8_t,0x824C27C8,"Sexy::ResourceManager_824C2368; 824C27C8 stb r11, 0xc1(r28); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+FontResource,italic,0xc2,uint8_t,0x824C282C,"Sexy::ResourceManager_824C2368; 824C282C stb r11, 0xc2(r28); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+FontResource,shadow,0xc3,uint8_t,0x824C28F4,"Sexy::ResourceManager_824C2368; 824C28F4 stb r11, 0xc3(r28); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+FontResource,underline,0xc4,uint8_t,0x824C2890,"Sexy::ResourceManager_824C2368; 824C2890 stb r11, 0xc4(r28); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+FontResource,point_size,0xc8,rex::be<int32_t>,0x824C2738,"Sexy::ResourceManager_824C2368; 824C2738 stw r3, 0xc8(r28); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceAnimation,type,0x0,rex::be<int32_t>,0x824C1A9C,"Sexy::ResourceManager_824C1018; 824C1A9C stw r11, 0xf4(r24); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceAnimation,delay,0x4,rex::be<int32_t>,0x824C1BFC,"Sexy::ResourceManager_824C1018; 824C1BFC stw r3, 0xf8(r24); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceAnimation,frame_map,0xc,DataVector,0x824C1DEC,"Sexy::ResourceManager_824C1018; 824C1DEC addi r4, r24, 0x100; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceAnimation,frame_delays,0x24,DataVector,0x824C1E7C,"Sexy::ResourceManager_824C1018; 824C1E7C addi r4, r24, 0x118; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,alpha,0x8c,DataString,0x824C15C8,"Sexy::ResourceManager_824C1018; 824C15C8 addi r3, r24, 0x8c; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,alpha_grid,0xa8,DataString,0x824C1824,"Sexy::ResourceManager_824C1018; 824C1824 addi r3, r24, 0xa8; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,variant,0xc4,DataString,0x824C175C,"Sexy::ResourceManager_824C1018; 824C175C addi r3, r24, 0xc4; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,flag_E0,0xe0,uint8_t,0x824C1504,"Sexy::ResourceManager_824C1018; 824C1504 stb r11, 0xe0(r24); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,flag_E1,0xe1,uint8_t,0x824C1168,"Sexy::ResourceManager_824C1018; 824C1168 stb r11, 0xe1(r24); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,flag_E2,0xe2,uint8_t,0x824C11CC,"Sexy::ResourceManager_824C1018; 824C11CC stb r11, 0xe2(r24); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,flag_E3,0xe3,uint8_t,0x824C143C,"Sexy::ResourceManager_824C1018; 824C143C stb r11, 0xe3(r24); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,flag_E4,0xe4,uint8_t,0x824C1230,"Sexy::ResourceManager_824C1018; 824C1230 stb r11, 0xe4(r24); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,flag_E5,0xe5,uint8_t,0x824C1398,"Sexy::ResourceManager_824C1018; 824C1398 stb r11, 0xe5(r24); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,flag_E6,0xe6,uint8_t,0x824C14A0,"Sexy::ResourceManager_824C1018; 824C14A0 stb r11, 0xe6(r24); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,rows,0xe8,rex::be<int32_t>,0x824C190C,"Sexy::ResourceManager_824C1018; 824C190C stw r3, 0xe8(r24); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,columns,0xec,rex::be<int32_t>,0x824C19C8,"Sexy::ResourceManager_824C1018; 824C19C8 stw r3, 0xec(r24); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,color,0xf0,rex::be<uint32_t>,0x824C1600,"Sexy::ResourceManager_824C1018; 824C1600 stw r11, 0xf0(r24); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,animation,0xf4,ResourceAnimation,0x824C1A98,"Sexy::ResourceManager_824C1018; 824C1A98 addi r25, r24, 0xf4; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceMask,vtable,0x0,GuestPtr,0x824BF040,"Sexy::ResourceManager_824BEE48; 824BF040 lwz r11, 0(r23); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceMask,width,0x4,rex::be<int32_t>,0x824BEEF0,"Sexy::ResourceManager_824BEE48; 824BEEF0 lwz r7, 4(r23); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceMask,height,0x8,rex::be<int32_t>,0x824BEF20,"Sexy::ResourceManager_824BEE48; 824BEF20 lwz r10, 8(r23); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceMask,pixels,0xc,GuestPtr,0x824BEF9C,"Sexy::ResourceManager_824BEE48; 824BEF9C lwz r10, 0xc(r23); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,vtable,0x0,GuestPtr,0x824BF02C,"Sexy::ResourceManager_824BEE48; 824BF02C lwz r11, 0(r25); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,width,0x24,rex::be<int32_t>,0x824BEED4,"Sexy::ResourceManager_824BEE48; 824BEED4 lwz r11, 0x24(r25); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,height,0x28,rex::be<int32_t>,0x824BEED8,"Sexy::ResourceManager_824BEE48; 824BEED8 lwz r8, 0x28(r25); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,rows,0x2c,rex::be<int32_t>,0x824C0448,"Sexy::ResourceManager_824C0248; 824C0448 stw r11, 0x2c(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,columns,0x30,rex::be<int32_t>,0x824C0450,"Sexy::ResourceManager_824C0248; 824C0450 stw r11, 0x30(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,animation,0x34,GuestPtr,0x824C0438,"Sexy::ResourceManager_824C0248; 824C0438 stw r3, 0x34(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,bits,0x38,GuestPtr,0x824BEF2C,"Sexy::ResourceManager_824BEE48; 824BEF2C lwz r30, 0x38(r25); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,hardware,0x44,GuestPtr,0x824BEF30,"Sexy::ResourceManager_824BEE48; 824BEF30 lwz r21, 0x44(r25); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,flag_56,0x56,uint8_t,0x824C03BC,"Sexy::ResourceManager_824C0248; 824C03BC lbz r11, 0x56(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,flag_58,0x58,uint8_t,0x824C0398,"Sexy::ResourceManager_824C0248; 824C0398 stb r11, 0x58(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,flag_59,0x59,uint8_t,0x824C0400,"Sexy::ResourceManager_824C0248; 824C0400 stb r26, 0x59(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,field_74,0x74,GuestPtr,0x824C03DC,"Sexy::ResourceManager_824C0248; 824C03DC lwz r11, 0x74(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceImageObject,flag_7C,0x7c,uint8_t,0x824C03C8,"Sexy::ResourceManager_824C0248; 824C03C8 stb r26, 0x7c(r29); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceFontObject,data,0x14,GuestPtr,0x824BF890,"Sexy::ResourceManager_824BF628; 824BF890 lwz r11, 0x14(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ResourceFontData,ready,0x88,uint8_t,0x824BF89C,"Sexy::ResourceManager_824BF628; 824BF89C lbz r11, 0x88(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SexyApp,sound_manager,0x57c,GuestPtr,0x824BF454,"Sexy::ResourceManager_824BF438; 824BF454 lwz r11, 0x57c(r11); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+Attachment,vtable,0x0,GuestPtr,0x82126DA8,"Attachment_82126D78; 82126DA8 stw r10, 0(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+HesitationBracket,label,0x0,char,0x8227F728,"TodHesitationBracket_8227F6C8; 8227F728 mr r4, r31; self is the diagnostic label pointer; anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+SoundResource,resource,0x0,ResourceObject,0x824C0C98,"Sexy::ResourceManager_824C0C50; 824C0C98 stw r11, 0(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+FontResource,resource,0x0,ResourceObject,0x824C2448,"Sexy::ResourceManager_824C2368; 824C2448 lwz r11, 0(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout
+ImageResource,resource,0x0,ResourceObject,0x824C10FC,"Sexy::ResourceManager_824C1018; 824C10FC lwz r11, 0(r30); anchored Xbox object alias",verified Xbox access; T18 anchored partial layout

@@ -22,6 +22,13 @@ configure_file(src/game_content_lock.h.in ${CMAKE_CURRENT_BINARY_DIR}/game_conte
 # Sources
 set(PVZ_SOURCES
     src/native/b001_widget.cpp
+    src/native/b009_sexy_app.cpp
+    src/native/b020_resource_manager.cpp
+    src/native/b028_parsers.cpp
+    src/native/b036_sexy_perf.cpp
+    src/native/b037_hesitation.cpp
+    src/native/b038_attachment.cpp
+    src/native/b040_more_games.cpp
     src/native/b002_gamepad.cpp
     src/native/b003_widget_container.cpp
     src/native/b005_scrollbar.cpp
@@ -134,7 +141,7 @@ if(BUILD_TESTING)
         target_link_libraries(b001_synthetic_test PRIVATE rex::runtime)
         rexglue_apply_target_settings(b001_synthetic_test)
         add_test(NAME b001_synthetic COMMAND b001_synthetic_test ${CMAKE_CURRENT_BINARY_DIR}/b001_synthetic.json)
-        foreach(batch b002 b003 b005 b008 b010 b013 b014 b017 b018)
+        foreach(batch b002 b003 b005 b008 b009 b010 b013 b014 b017 b018 b020 b028)
             file(GLOB batch_sources RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} src/native/${batch}_*.cpp)
             list(LENGTH batch_sources batch_source_count)
             if(NOT batch_source_count EQUAL 1)

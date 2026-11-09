@@ -27,6 +27,7 @@ param(
     [string]$Baseline = 'runtime-data/zen-shop-probe-user',
     [string]$ReplayDirectory = 'tests/replays/native-proof',
     [string]$OutputRoot,
+    [string]$TimingJournal,
     [string[]]$AdditionalGameArgs = @(),
     [hashtable]$CoverageNotes = @{},
     [switch]$Record,
@@ -481,6 +482,13 @@ function SyntheticProof {
     $script:synthetic=@{}
     $proofs=[ordered]@{}
     foreach ($batchName in $batchNames) {
+    $leafCount=[regex]::Matches((Get-Content $batchSources[$batchName] -Raw),'(?m)^LEAF\(').Count
+    if ($leafCount -eq 0) {
+        $declared=@(Import-Csv docs/native-port/data/native-replacements.csv | Where-Object {$_.batch -eq $batchName -and $_.proof_kind -eq 'synthetic'})
+        Criterion "synthetic/$batchName/not_applicable" ($declared.Count -eq 0) 'No DeclaredOutputsOnly leaves; every body requires process snapshots'
+        $proofs[$batchName]=@{not_applicable=$true;source_sha256=(Hash $batchSources[$batchName])}
+        continue
+    }
     $path=Join-Path $OutputRoot "synthetic-$batchName.json"
     & "./build/$($batchName)_synthetic_test.exe" $path
     if ($LASTEXITCODE -ne 0) {throw "Synthetic $batchName comparison failed"}
@@ -655,7 +663,10 @@ function RenderProof {
         @('b002','b003',$allSeven)
     } elseif ($batchNames -contains 'b005' -or $batchNames -contains 'b010' -or
               $batchNames -contains 'b013' -or $batchNames -contains 'b017' -or
-              $batchNames -contains 'b008' -or $batchNames -contains 'b014' -or $batchNames -contains 'b018') {
+              $batchNames -contains 'b008' -or $batchNames -contains 'b014' -or $batchNames -contains 'b018' -or
+              $batchNames -contains 'b009' -or $batchNames -contains 'b020' -or $batchNames -contains 'b028' -or
+              $batchNames -contains 'b036' -or $batchNames -contains 'b037' -or $batchNames -contains 'b038' -or
+              $batchNames -contains 'b040') {
         @($Batch,$allSeven)
     } else {@($Batch)}
     foreach($group in $groups) {
@@ -876,6 +887,15 @@ function Supplemental-Definitions {
         $supplementalDefinitions.oct7_chooser = @{replay='oct7_chooser.csv';seconds=68;fresh=$false}
         $supplementalDefinitions.input_ownership = @{replay='input_ownership.csv';seconds=60;fresh=$true}
     }
+    if ($batchNames | Where-Object {$_ -in @('b009','b020','b028','b036','b037','b038','b040')}) {
+        $supplementalDefinitions.adventure_entry = @{replay='adventure_entry.csv';seconds=20;fresh=$true}
+        $supplementalDefinitions.services_almanac_regression = @{replay='services_almanac_regression.csv';seconds=46;fresh=$false}
+        $supplementalDefinitions.minis_chooser_ui = @{replay='minis_chooser_ui.csv';seconds=85;fresh=$false}
+        $supplementalDefinitions.game_settings = @{replay='game_settings.csv';seconds=58;fresh=$true}
+        $supplementalDefinitions.services_settings_pad = @{replay='services_settings_pad.csv';seconds=43;fresh=$true}
+        $supplementalDefinitions.menu_panels = @{replay='menu_panels.csv';seconds=32;fresh=$true}
+        $supplementalDefinitions.level_5_mouse = @{replay='level_5_mouse.csv';seconds=70;fresh=$false}
+    }
     return $supplementalDefinitions
 }
 function SupplementalPhase([string]$Name, [string[]]$Flags) {
@@ -960,6 +980,10 @@ function SupplementalPhase([string]$Name, [string[]]$Flags) {
 }
 if ($Batch) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
+    if ($TimingJournal) {
+        @{event='phase_start';phase='full_proof';at=[DateTimeOffset]::Now.ToString('o');output_root=$OutputRoot} |
+            ConvertTo-Json -Compress | Add-Content -LiteralPath $TimingJournal
+    }
     try {
         if ($Record) { throw 'Batch proof uses existing replay CSVs; -Record is not supported' }
         $inventoryPath = 'docs/native-port/data/native-replacements.csv'
@@ -995,13 +1019,14 @@ if ($Batch) {
                 'CMakeLists.txt','src/controller_assets.cpp','src/native/render_trace.h',
                 'src/deterministic_replay.cpp','src/challenge_mouse.cpp','src/mouse_bridge.cpp',
                 'tests/render_resource_test.cpp','config/pc_defaults.toml','config/game.lock.json')) { $summary.inputs[$file] = Hash $file }
-        foreach ($file in @($batchNames|ForEach-Object {$batchSources[$_];"tests/$($_)_synthetic_test.cpp"})+@(
+        foreach ($file in @($batchNames|ForEach-Object {$batchSources[$_];if(Test-Path "tests/$($_)_synthetic_test.cpp"){"tests/$($_)_synthetic_test.cpp"}})+@(
             'tests/batch_synthetic.h','tests/batch_synthetic_sources.py','src/xbox/Gamepad.h','src/xbox/BaseGamepadControls.h',
             'src/xbox/WidgetContainer.h','src/xbox/ScrollbarWidget.h',
             'src/xbox/DataObjects.h','src/xbox/WidgetManager.h','src/xbox/BigInt.h',
             'src/xbox/Dialog.h','src/xbox/Buttons.h','src/xbox/EditWidget.h')) {
             $summary.inputs[$file]=Hash $file
         }
+        foreach ($layout in Get-ChildItem -LiteralPath 'src/xbox' -Filter '*.h' -File) {$summary.inputs["src/xbox/$($layout.Name)"]=Hash $layout.FullName}
         foreach ($file in Get-ChildItem -LiteralPath $Baseline -File -Recurse) {
             $summary.inputs["baseline/$($file.FullName.Substring(([IO.Path]::GetFullPath($Baseline)).Length))"] = Hash $file.FullName
         }
@@ -1149,6 +1174,13 @@ if ($Batch) {
         $summary.passed = @($summary.criteria | Where-Object {-not $_.passed}).Count -eq 0
     } catch { $summary.failure = $_.Exception.Message; $summary['failure_details'] = $_.ScriptStackTrace; $summary['failure_position'] = $_.InvocationInfo.PositionMessage; $summary.passed = $false }
     $summary['elapsed_seconds'] = $watch.Elapsed.TotalSeconds
+    if ($TimingJournal) {
+        $watch.Stop()
+        # Publish the completed interval before final summary serialization.
+        @{event='phase_end';phase='full_proof';at=[DateTimeOffset]::Now.ToString('o');output_root=$OutputRoot;
+          elapsed_seconds=$watch.Elapsed.TotalSeconds;passed=$summary.passed} |
+            ConvertTo-Json -Compress | Add-Content -LiteralPath $TimingJournal
+    }
     Save-Summary
     Write-Output "Batch proof: $OutputRoot/summary.json (passed=$($summary.passed))"
     if (-not $summary.passed) { exit 1 }; exit 0
