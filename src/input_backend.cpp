@@ -8,7 +8,9 @@
 #include <rex/logging.h>
 #include <rex/input/input_system.h>
 #include <rex/input/sdl/sdl_input_driver.h>
+#ifdef _WIN32
 #include <rex/input/xinput/xinput_input_driver.h>
+#endif
 #include <rex/input/mnk/mnk_input_driver.h>
 #include <rex/input/nop/nop_input_driver.h>
 #include <unordered_map>
@@ -176,8 +178,10 @@ std::unique_ptr<rex::system::IInputSystem> CreatePvzInputSystem(bool tool_mode) 
     std::unique_ptr<InputDriver> driver;
     if (REXCVAR_GET(pvz_replay_controller) && !rex::cvar::Query<std::string>("pvz_input_replay").empty())
       driver = std::make_unique<ReplayPad>();
+#ifdef _WIN32
     else if (rex::cvar::Query<std::string>("input_backend") == "xinput")
       driver = std::make_unique<xinput::XinputInputDriver>(nullptr, 0);
+#endif
     else driver = std::make_unique<sdl::SDLInputDriver>(nullptr, 0);
     auto observed = std::make_unique<ObservedDriver>(std::move(driver), pad);
     if (observed->Setup() == X_STATUS_SUCCESS) input->AddDriver(std::move(observed));

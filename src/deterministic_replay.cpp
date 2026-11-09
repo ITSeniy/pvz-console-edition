@@ -8,7 +8,13 @@
 #include <fstream>
 #include <filesystem>
 #include <mutex>
+#ifdef _WIN32
 #include <Windows.h>
+#else
+#include <sys/syscall.h>
+#include <unistd.h>
+static long GetCurrentThreadId() { return syscall(SYS_gettid); }
+#endif
 
 // An empty string is disabled; decimal zero is a valid MT seed.
 REXCVAR_DEFINE_STRING(pvz_deterministic_seed, "", "Diagnostics", "Override the local Sexy RNG seed wrapper with a decimal u32");

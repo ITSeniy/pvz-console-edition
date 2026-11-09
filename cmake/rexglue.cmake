@@ -108,6 +108,13 @@ macro(rexglue_setup_target target_name)
     rexglue_configure_target(${target_name} ${ARGN})
 endmacro()
 
+# A cross build cannot run the target's rexglue; its toolchain names a host one.
+if(REXGLUE_CODEGEN_EXECUTABLE)
+    set(REXGLUE_CODEGEN_COMMAND "${REXGLUE_CODEGEN_EXECUTABLE}")
+else()
+    set(REXGLUE_CODEGEN_COMMAND "$<TARGET_FILE:rex::rexglue>")
+endif()
+
 # Codegen runs as part of the build, re-running only when an input in codegen.d
 # changes. Build it alone with 'cmake --build . --target pvz_codegen'.
 # Listing the sources as outputs orders any target that compiles them after
@@ -117,7 +124,7 @@ endmacro()
 add_custom_command(
     OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/codegen.build.stamp"
            ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
-    COMMAND $<TARGET_FILE:rex::rexglue> codegen ${CMAKE_CURRENT_SOURCE_DIR}/pvz_manifest.toml
+    COMMAND ${REXGLUE_CODEGEN_COMMAND} codegen ${CMAKE_CURRENT_SOURCE_DIR}/pvz_manifest.toml
     DEPFILE "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/codegen.d"
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "Generating recompiled code for pvz"

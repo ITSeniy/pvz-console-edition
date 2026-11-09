@@ -105,6 +105,9 @@ if(BUILD_TESTING)
         add_test(NAME native_proof_parser COMMAND ${PVZ_POWERSHELL} -NoProfile
             -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_native_proof.ps1 -SelfTest)
     endif()
+    add_executable(portable_hash_test tests/portable_hash_test.cpp)
+    target_include_directories(portable_hash_test PRIVATE src)
+    add_test(NAME portable_hash COMMAND portable_hash_test)
     add_executable(xbox_layout_test tests/xbox_layout_test.cpp)
     target_include_directories(xbox_layout_test PRIVATE src
         $<TARGET_PROPERTY:rex::runtime,INTERFACE_INCLUDE_DIRECTORIES>)
@@ -213,6 +216,12 @@ add_custom_command(TARGET pvz POST_BUILD
         ${CMAKE_CURRENT_SOURCE_DIR}/resources/mouse/vs_mouse_player1.ptx
         ${CMAKE_CURRENT_SOURCE_DIR}/resources/mouse/vs_mouse_player2.ptx
         $<TARGET_FILE_DIR:pvz>/mouse)
+if(UNIX AND NOT APPLE)
+    # The executable's $ORIGIN RPATH expects the SDK runtime beside it.
+    add_custom_command(TARGET pvz POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:rex::runtime> $<TARGET_FILE_DIR:pvz>)
+endif()
 
 add_executable(pvz_inspect EXCLUDE_FROM_ALL scripts/inspect_xex.cpp)
 target_link_libraries(pvz_inspect PRIVATE rex::runtime)

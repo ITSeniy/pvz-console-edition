@@ -7,6 +7,8 @@
 /logs/
 /.cache/
 /tools/rexglue-sdk/
+/tools/linux-sysroot/
+/tools/linux-sysroot.partial/
 /tools/python/
 /research/
 /save/
