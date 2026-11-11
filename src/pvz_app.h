@@ -52,6 +52,10 @@ class PvzApp : public rex::ReXApp {
   }
 
   void OnConfigurePaths(rex::PathConfig& paths) override {
+    // Started without the launcher: keep the game files in their own folder,
+    // not in the working directory.
+    if (paths.game_data_root.empty())
+      paths.game_data_root = rex::filesystem::GetExecutableFolder() / "assets";
     std::filesystem::create_directories(paths.user_data_root);
     const auto config = paths.user_data_root / "pvz.toml";
     const auto defaults = rex::filesystem::GetExecutableFolder() / "pc_defaults.toml";
