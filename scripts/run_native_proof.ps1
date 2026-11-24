@@ -666,7 +666,8 @@ function RenderProof {
               $batchNames -contains 'b008' -or $batchNames -contains 'b014' -or $batchNames -contains 'b018' -or
               $batchNames -contains 'b009' -or $batchNames -contains 'b020' -or $batchNames -contains 'b028' -or
               $batchNames -contains 'b036' -or $batchNames -contains 'b037' -or $batchNames -contains 'b038' -or
-              $batchNames -contains 'b040') {
+              $batchNames -contains 'b040' -or $batchNames -contains 'b006' -or $batchNames -contains 'b012' -or
+              $batchNames -contains 'b035' -or $batchNames -contains 'b039') {
         @($Batch,$allSeven)
     } else {@($Batch)}
     foreach($group in $groups) {
@@ -894,6 +895,19 @@ function Supplemental-Definitions {
         $supplementalDefinitions.game_settings = @{replay='game_settings.csv';seconds=58;fresh=$true}
         $supplementalDefinitions.services_settings_pad = @{replay='services_settings_pad.csv';seconds=43;fresh=$true}
         $supplementalDefinitions.menu_panels = @{replay='menu_panels.csv';seconds=32;fresh=$true}
+        $supplementalDefinitions.level_5_mouse = @{replay='level_5_mouse.csv';seconds=70;fresh=$false}
+    }
+    if ('b006' -in $batchNames) {
+        $supplementalDefinitions.game_settings = @{replay='game_settings.csv';seconds=58;fresh=$true}
+        $supplementalDefinitions.services_settings_pad = @{replay='services_settings_pad.csv';seconds=43;fresh=$true}
+        $supplementalDefinitions.menu_panels = @{replay='menu_panels.csv';seconds=32;fresh=$true}
+    }
+    if ('b012' -in $batchNames) {
+        $supplementalDefinitions.menu_panels_actions = @{replay='menu_panels_actions.csv';seconds=66;fresh=$true}
+        $supplementalDefinitions.menu_hover = @{replay='menu_hover.csv';seconds=82;fresh=$false}
+    }
+    if ('b035' -in $batchNames) {
+        $supplementalDefinitions.adventure_entry = @{replay='adventure_entry.csv';seconds=20;fresh=$true}
         $supplementalDefinitions.level_5_mouse = @{replay='level_5_mouse.csv';seconds=70;fresh=$false}
     }
     return $supplementalDefinitions
