@@ -1,11 +1,12 @@
-# Шов рендера Xbox: T21
+# Шов рендера Xbox: T21 / T21b
 
 Исходный образ: SHA-256
 `27e8e044a0b7e232ce43e1de2cf06b377040f3d24e67a86047b337bb46d257ea`.
 Поведение и ABI сверяются с Xbox, не переносятся из Android/PC.
-Текущая реализация — диагностический регистратор; бэкенда здесь нет.
-Непроверенные части перечислены явно. **Формат пока объявляет
-`replayable:false`: независимое воспроизведение полного кадра не доказано.**
+Текущая реализация — диагностический регистратор самодостаточного потока команд (schema 4,
+`replayable:true`) и автономный оффлайн-проигрыватель (`tools/render_seam_player.cpp`).
+Реальное окно T23 выполняется отдельным этапом: принято решение строить **собственный тонкий слой
+D3D12 + Vulkan поверх провайдеров SDK без правки самого SDK**.
 
 ## Граница и доказательство полноты
 
@@ -263,15 +264,50 @@ Guest pointer в ID не входит. Каждое использование �
 Кэш хеша не полагается на одни dirty-флаги игры. Повторное использование
 адреса с тем же описанием и теми же пикселями корректно даёт тот же content ID.
 
-Поддержаны базовые уровни linear format 2 (8-bit, в частности атласы шрифтов),
-6 (RGBA8), 18 (BC1), 19 (BC2), 20 (BC3). Format 2 подтверждён как `k_8`
-в `rexglue-sdk/include/rex/graphics/xenos.h:447`; канал выбирает сохранённый
-swizzle, байты не преобразуются в предполагаемый RGBA. Endian хранится
-отдельно, BC-блоки не выдаются за RGBA.
-Pitch из fetch0 — в пикселях /32; в blob строки уплотняются с учётом размера
-блока 4×4. Это сохраняет исходные блоки без повторного lossy encode.
-Tiled/другие форматы получают явный `unsupported_format`; strict replay
-не должен их пропускать. Остались mip chains, GPU-only contents и синхронизация resolve.
+Поддержаны все реально встречающиеся в PvZ форматы, detiling по схеме Xenos и mip chains:
+linear и tiled **format 2** (`k_8`, атласы шрифтов), **format 6** (`k_8_8_8_8`, RGBA8 и tiled
+EDRAM/Resolve поверхности), **format 18/19/20** (`k_DXT1/3/5`), а также вспомогательные
+форматы 3/4/5/8/9/15/16/25 для автономного проигрывателя. Канал выбирает сохранённый
+swizzle `(swizzle >> 1) & 0xFFF`, байты сохраняются с исходным endian и не перекодируются
+с потерями.
+Pitch из fetch0 — в пикселях /32 (`tiled` в тайлах 32×32, с упаковкой линейных 4×4-блоков по
+формулам Xenos SDK); в `.blobs/data.bin` извлекаются точные используемые байты базового уровня
+и mip-цепочки (отдельные уровни и packed mip tail). В итоговой матрице из 12 сценариев (плюс
+Zombiquarium) число `unsupported_format` равно **0**.
+
+### Каталог host-шейдеров для T23
+
+Из `.cache/pvz-image.bin` (`824E643C..824E656C`, а также встроенные Bink `82008578..82008848`)
+верифицированы и занесены по SHA-256 микрокода Xenos **все 18 шейдеров** (3 VS и 15 PS):
+
+| Имя | Тип | Семантика входов, констант и выходов |
+|---|---|---|
+| `vs0` | VS | Позиция `xy*c0.zw + c0.xy`, `zw`, цвет `AARRGGBB`, `uv0`; `vport_scale`/`pix_center` по PA regs |
+| `vs1` | VS | Прямой pass-through clip/screen-space позиции, `uv0` и цвета |
+| `bink_vs` | VS | Pass-through позиции (`xyz1`) и `uv0` для полноэкранного декода Bink |
+| `ps0` | PS | Основной textured blit: `c50.x > 0 ? float4(vc.rgb, tex0.a * vc.a) : tex0 * vc` |
+| `ps1` | PS | Чистый vertex color `vc` (без выборки текстуры) |
+| `ps2` | PS | Десатурация/яркость над `tex0*vc`: `lerp(luma, rgb, 1 - 2*c1.z) * (2*c1.y)` |
+| `ps3` | PS | Планарный BT.601 Y/Cb/Cr (`tf0/tf1/tf2`) → RGB * `vc` |
+| `ps4` | PS | Упакованный BT.601 Y/Cb/Cr из `tf0` → RGB * `vc.rgb`, alpha = `vc.a` |
+| `ps5` | PS | 16-tap box filter по `c0..c15.xy` (усреднение `1/16`) |
+| `ps6` | PS | 13-tap взвешенная свёртка (`offsets c0..c12`, веса `c16..c28`) |
+| `ps7` | PS | 16-tap направленный шаг по `c0.xy * k`, `k=0..15` |
+| `ps8` | PS | Билинейная выборка в `pool`/`clamp`-окне `c64..c67` с границей `0` (PoolEffect) |
+| `ps9` | PS | Спецэффект: `tex0.rgb * 0.3 * vc.rgb + dot(tex0.rgb * vc.rgb, 0.495)` |
+| `ps10` | PS | Затемнённый/усиленный эффект: `tex0.rgb * 0.2 * vc.rgb + dot(tex0.rgb * vc.rgb, 0.33)` |
+| `ps11` | PS | Маска альфы: `float4(vc.rgb, tex0.a * vc.a)` |
+| `ps12` | PS | Вспышка/подмешивание цвета `c0`: `lerp(tex0.rgb * vc.rgb, c0.rgb, c0.a)`, alpha = `tex0.a * vc.a` |
+| `bink_ps0` | PS | Bink планарный YCbCr (BT.601), opaque alpha = 1 |
+| `bink_ps1` | PS | Bink планарный YCbCr (BT.709 / studio), opaque alpha = 1 |
+
+В 12 сценариях матрицы фактически используются пары `vs0` с `ps0`, `ps1`, `ps10`, `ps12`.
+На выходе кадра Xenos `Present` применяет дефолтную кривую **Xbox 360 Display Gamma PWL**
+(`type=2`, `sRGB → Linear → BT.709`, 128 PWL-сегментов с нормировкой `/ 65472.0` по DXBC
+`@1801504`); слой T23 должен учитывать это при сравнении с Xenos или выводе на хост.
+Референсное эталонное декодирование BC1/BC3 на хосте следует спецификации D3D10 `(2*c0+c1)/3`
+(известная аппаратная дельта NVIDIA RTX в младших битах интерполяции зелёного даёт до ±6 LSB
+при 100%-совпадении `vs0/ps*` геометрии и PWL-гаммы; `--nvidia-bc-quirk` в плеере подтверждает её).
 
 | Путь | Где доступны байты | Как узнавать об изменении |
 |---|---|---|
@@ -299,29 +335,22 @@ texture binding покрывает **CPU-доступные** версии ре�
 `824E56F0` передаёт кадр через `822B2138` (существующий startup_video hook).
 `824A31F0/3298` создают/освобождают поверхности; эти функции в T11 — middleware.
 
-`822BC9A8` — Resolve, а не Clear: его r6 разыменовывается как texture header
-(`822BCA58..CABC`), source Rect лежит в r5, destination Point — в r7.
-`824A0960` передаёт туда interface texture+28, `824A2990` — texture+24,
-`824A4818` — отдельные tile headers. Команда `resolve` сохраняет flags,
-resource ID `rt/N`, header descriptor без GPU-адресов, развёрнутые source Rect /
-destination Point, level/slice, f1 и два используемых stack words +5C/+64.
-Null surface r10 обозначен `default_surface:true`; ненулевая surface пока
-явно не поддержана. При последующем draw из этой texture передаётся
-`render_target_texture:"rt/N"` вместе с CPU snapshot, который нельзя считать
-доказанным GPU readback.
+`822BC9A8` — Resolve (`Source → DestTexture`): `rt_specs` отслеживает все `ColorSurface`,
+`DepthSurface` (`822C7670`) и `ResolveTexture` (`822C7550` в `824DE320`/`824E5E40`) и
+выдаёт явный жизненный цикл `rt_create` / `rt_destroy` через ID `rt/N` без гостевых указателей.
+Команда `resolve` сохраняет `seam`, `flags`, `source`, `destination`, `descriptor`,
+`source_rect_be`, `destination_point_be`, `dest_slice`, `dest_mip`, `clear_color_f32_be`,
+`clear_depth_bits`, `clear_stencil` и `clear_surface` (`rt/N` либо `null`).
+`clear` (`822B1740`, вызываемый из `822B1868` и `824DDC38`) записывает `target`, `depth`, `flags`,
+`color_f32_be`, `depth_bits`, `stencil` и `rects_be`.
 
-Реальный XDK Clear — `822B1868`. Его ABI: r4=rectCount, r5=Rect array,
-r6=flags, r7=ARGB, f1=depth, r9=stencil. Это видно в `8249FA98..FAB8` и
-в XDK-обёртке. Записываются typed operands и сами Rect, без guest pointers.
-
-Текущему формату ещё недостаёт полной проверенной модели render targets,
-resolve/копирования между target и texture, модели lifetime и
-подтверждённого момента видимости GPU-записей на CPU. Поэтому snapshot
-physical bytes не считается доказательством GPU-only содержимого.
-Семантика всех extended Resolve operands и нестандартных surfaces также
-не закреплена; их поддержка не подменяется сырыми pointer operands.
-Это конкретные причины `replayable:false`. Нельзя отдавать T23 этот формат
-как принятый самодостаточный поток или проверять его одним наличием draw records.
+Включены `prelude` (хронологический повтор пред-`StartStep` offscreen `Canvas`/`Resolve`
+проходов, исключая временные loading swapchain resolves) и `teardown` (`rt_destroy` всех
+живых `rt/N`). Если игра читает свежевыделенную `resolve_texture` до её первого `Resolve`
+(подтверждено в `versus` на шаге `3851` для `rt/335` перед первым `Resolve` на шаге `3852`),
+регистратор вставляет явный нулевой `clear` перед чтением, фиксируя поведение неиспорченной
+нулевой VRAM (что подтверждено сравнением `poison=0` vs `poison=165`). Тем самым поток
+описывает все offscreen/GPU-only поверхности на уровне команд рендера без CPU readback.
 
 В SDK уже существует отдельный путь CPU readback:
 `rexglue-sdk/src/graphics/command_processor.cpp:48..55` задаёт
@@ -434,19 +463,20 @@ python -I scripts/analyze_render_seam.py --compare-traces `
   отсутствие дубликатов и лишнего хвоста. Недостающий или повреждённый blob — ошибка.
 * `<file>.audit.json` — независимые lifetime counters и все LR вне шва.
 
-Текущая schema 3 использует pack, проверенную декларацию вершин и typed Clear/Resolve.
-Чтение schema 1/2 оставлено для исследования ранних результатов.
-Draw содержит primitive/count/stride, адрес операции шва (это адрес кода,
-не texture pointer), хеш вершин, texture ID/pixels SHA, sampler и хеш state.
-Clear/Resolve содержат typed operands, с ограничениями выше. JSON числа не
-используются для преобразования float: вершины/state остаются точными BE blobs.
-Порядок raster records сохраняется. Счётчики загрузки отделены, так как
-невыбранные redraw и фоновые вызовы зависят от планирования потоков.
+Текущая **schema 4** использует pack, проверенную декларацию вершин, полный жизненный цикл
+`rt_create` / `rt_destroy`, `prelude` / `teardown`, typed `clear` / `resolve` / `present`,
+tiled + mip-chain текстуры и верифицированный каталог 18 шейдеров (`replayable:true`).
+Чтение schema 1/2/3 оставлено в валидаторе для диагностики ранних трасс.
+`draw` содержит `seam`, `vs`, `ps`, `target`, `depth`, `primitive`, `count`, `stride`,
+`vertices_sha256`, `texture`, `sampler`, `state_sha256`, `viewport_be` и `render_target_texture`.
+JSON числа не используются для преобразования float: вершины/state/viewport остаются точными BE blobs.
+Порядок raster records сохраняется.
 
-`--check-trace --require-replayable` **намеренно отвергает** текущую версию.
-Обычный validator проверяет целостность и полноту записи, а не доказывает
-возможность воспроизведения. Два файла сравниваются по полному SHA-256;
-неудача не превращается в успех исключением полей в скрипте сравнения.
+`--check-trace ... --require-replayable` проверяет не только целостность JSON/blobs, но и
+`schema >= 4`, `replayable == true`, полный жизненный цикл и запись каждого `rt/N`,
+принадлежность всех `vs`/`ps` каталогу 18 шейдеров и `0` `unsupported_format` на всех рисуемых
+текстурах. Дополнительно автономный проигрыватель `tools/render_seam_player.cpp` воспроизводит
+поток команд и сверяет выходные кадры PPM с эталоном Xenos через `scripts/compare_frames.py`.
 
 Интеграция с существующими hooks сделана через compile definitions только
 для соответствующих TU в CMake. Прежние root draw, clip, present и alpha-resource
@@ -493,12 +523,15 @@ SHA-256 `immediate_drawer.h` —
 | Внешняя библиотека рендера | Один общий draw/resource API возможен, но нужны выбор лицензии/зависимости, совместимость с уже созданным device/presenter, передача final texture, два графических API или дополнительная копия. Сосуществование двух владельцев окна/устройства не решается самой библиотекой |
 
 Оценки даны в компонентах работы, не в неподтверждённых днях.
-Выбор бэкенда, лицензии и допустимости расширения SDK остаётся владельцу.
+**Принятое решение владельца для T23:** реализуется **собственный тонкий слой D3D12 + Vulkan
+поверх провайдеров SDK без правки SDK**. Спецификация `rt/N`, форматов, mip chains,
+перечень 18 шейдеров и Display Gamma PWL выше определяют минимальный контракт этого слоя.
 
 ## Проверки и воспроизведение исследования
 
-Точные результаты запусков и состояние критериев — в [reports/T21.md](reports/T21.md).
-Большие blobs, кадры, профили и журналы хранятся только в `runtime-data/t21/`.
+Точные результаты запусков и состояние критериев T21b — в [reports/T21b.md](reports/T21b.md)
+(исторические данные T21 — в [reports/T21.md](reports/T21.md)).
+Большие blobs, кадры, профили и журналы хранятся только в `runtime-data/t21/` и `runtime-data/t21b/`.
 `static.json` содержит SHA входов, все найденные ветви и вызывающие операции.
 
 ```powershell
