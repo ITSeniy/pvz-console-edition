@@ -104,15 +104,15 @@ bool RenderTracing() {static const bool on=!REXCVAR_GET(pvz_native_render_trace)
 int64_t RenderClockSeconds() {
   // T12's logical tick is 10 ms. Preserve the real atlas alternation and its
   // one-second period, but make the diagnostic independent of process timing.
-  if(RenderTracing()) return TraceClockSeconds(pvz::replay_step.load());
+  if(RenderTracing() || StepCaptureEnabled()) return TraceClockSeconds(pvz::replay_step.load());
   return std::chrono::duration_cast<std::chrono::seconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 RenderScope::RenderScope(const char* name):previous(scope) {scope=name;}
 RenderScope::~RenderScope() {scope=previous;}
 bool HoldRenderUpdate() {
-  return RenderTracing() && REXCVAR_GET(pvz_replay_frame_locked) &&
-      pvz::replay_step.load()>drawn_step.load();
+  return HoldStepCaptureUpdate() || (RenderTracing() && REXCVAR_GET(pvz_replay_frame_locked) &&
+      pvz::replay_step.load()>drawn_step.load());
 }
 void TraceGraphics(uint32_t address, const PPCContext& context, uint8_t* base) {
   if(RenderTracing()) Primitive(address,context,base);
@@ -120,10 +120,11 @@ void TraceGraphics(uint32_t address, const PPCContext& context, uint8_t* base) {
 }
 REX_EXTERN(__imp__sub_824A7190);
 REX_HOOK_RAW(sub_824A7190) {
-  if(!pvz::native::RenderTracing()) {__imp__sub_824A7190(ctx,base);return;}
+  if(!pvz::native::RenderTracing() && !pvz::native::StepCaptureEnabled()) {__imp__sub_824A7190(ctx,base);return;}
   if(!REXCVAR_GET(pvz_replay_frame_locked)) throw std::runtime_error("render trace requires frame-locked replay");
   const auto step=pvz::replay_step.load();
-  const bool take=step>drawn_step.load() && frames<REXCVAR_GET(pvz_native_render_steps);
+  pvz::native::BeginStepCaptureDraw(step);
+  const bool take=pvz::native::RenderTracing() && step>drawn_step.load() && frames<REXCVAR_GET(pvz_native_render_steps);
   recording=take;calls.clear();
   __imp__sub_824A7190(ctx,base);
   recording=false;drawn_step.store(step);
