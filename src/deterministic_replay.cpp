@@ -5,9 +5,11 @@
 #include "native/render_trace.h"
 #include <atomic>
 #include <charconv>
+#include <cmath>
 #include <fstream>
 #include <filesystem>
 #include <mutex>
+#include <map>
 #ifdef _WIN32
 #include <Windows.h>
 #else
@@ -141,6 +143,59 @@ REX_HOOK_RAW(sub_824943A0) {
     REXLOG_INFO("PvZ deterministic seed wrapper 824943A0 seed {}", value);
   }
   __imp__sub_824943A0(ctx, base);
+}
+
+// T22 pixel diagnostics also need the separate CRT generator. Xbox startup
+// 82482114 seeds it from ticks; particle noise 8228170C/76C multiplies a heap
+// address by a particle tick. T21 established both inputs on this exact image.
+// Substitute stable diagnostic inputs; keep the original CRT generator/body.
+// With capture_steps empty the incoming context is passed through unchanged.
+REX_EXTERN(__imp__sub_825F9810);
+REX_HOOK_RAW(sub_825F9810) {
+  if (pvz::native::StepCaptureEnabled()) {
+    const auto caller = uint32_t(ctx.lr);
+    if (caller == 0x82482118) {
+      const auto text = REXCVAR_GET(pvz_deterministic_seed);
+      uint32_t value = 0;
+      const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+      if (text.empty() || error != std::errc{} || end != text.data() + text.size())
+        throw std::runtime_error("T22 requires a decimal u32 deterministic seed");
+      ctx.r3.u64 = value;
+    } else if (caller == 0x82281714 || caller == 0x82281784) {
+      static std::mutex mutex;
+      static std::map<uint32_t, uint32_t> particle_ids;
+      std::lock_guard lock(mutex);
+      const auto particle = ctx.r31.u32;
+      const auto id = particle_ids.try_emplace(particle, uint32_t(particle_ids.size() + 1)).first->second;
+      auto multiplier = pvz::guest::Read(base, particle + 0x24);
+      if (caller == 0x82281714) {
+        --multiplier;
+        if (multiplier == UINT32_MAX) multiplier = pvz::guest::Read(base, particle + 0x20) - 1;
+      }
+      ctx.r3.u64 = multiplier * id;
+    }
+  }
+  __imp__sub_825F9810(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_825F9350);
+REX_HOOK_RAW(sub_825F9350) {
+  if (pvz::native::StepCaptureEnabled()) {
+    const auto step = pvz::replay_step.load();
+    if (ctx.lr == 0x822188E8) {
+      // TitleScreen::Draw uses a counter started after asynchronous loading.
+      // Change only the sine argument used to blend the title artwork.
+      ctx.f1.f64 = float(step) * pvz::guest::Float(base, 0x820B5664);
+    } else if (ctx.lr == 0x82218174) {
+      // StartButton redraws the prompt with alpha sin(phase) * 255. Its
+      // original phase advances by 0.03 per draw and wraps at pi. Both the
+      // guest implementation and B014 use this return address for the sine.
+      const auto increment = pvz::guest::Float(base, 0x820B53F4);
+      const auto period = pvz::guest::Float(base, 0x820B53F8);
+      ctx.f1.f64 = float(std::fmod(double(step) * increment, period));
+    }
+  }
+  __imp__sub_825F9350(ctx, base);
 }
 
 // Xbox 8247FFE8 checks app+5A7, then 8247FFF4 calls 824A6140, whose

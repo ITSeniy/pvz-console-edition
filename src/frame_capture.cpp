@@ -2,6 +2,9 @@
 #include <rex/runtime.h>
 #include <rex/ui/presenter.h>
 #include <rex/logging.h>
+#include <rex/hook.h>
+#include <rex/graphics/graphics_system.h>
+#include <rex/system/kernel_state.h>
 #include <fstream>
 #include <filesystem>
 #include <thread>
@@ -11,6 +14,14 @@
 #include <cstdio>
 #include <ctime>
 #include <vector>
+#include <array>
+#include <bit>
+#include <charconv>
+#include <set>
+#include <mutex>
+#include "portable_hash.h"
+#include "native/render_trace.h"
+#include "guest_memory.h"
 #include "replay_fixtures.h"
 #include "bridge_mnk_driver.h"
 #ifdef _WIN32
@@ -23,6 +34,144 @@ REXCVAR_DEFINE_UINT32(pvz_capture_delay, 8, "Diagnostics", "Seconds before guest
 REXCVAR_DEFINE_UINT32(pvz_capture_count, 1, "Diagnostics", "Number of guest frames to capture (1-16)");
 REXCVAR_DEFINE_UINT32(pvz_capture_interval, 4, "Diagnostics", "Seconds between diagnostic frame captures");
 REXCVAR_DEFINE_BOOL(pvz_screenshots, true, "PvZ", "F12 saves the game picture as a PNG in the screenshots folder");
+REXCVAR_DEFINE_STRING(pvz_capture_steps, "", "Diagnostics", "T22 comma-separated logical steps to capture at their first Present")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_STRING(pvz_capture_step_directory, "", "Diagnostics", "T22 new output directory for step PPMs and manifest.jsonl")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DECLARE(bool, pvz_replay_frame_locked);
+namespace pvz { extern std::atomic<uint64_t> replay_step; }
+
+namespace t22 {
+std::atomic<uint64_t> drawn{0}, presented{0};
+std::atomic<uint32_t> read_pointer_physical{0};
+std::mutex mutex;
+std::ofstream manifest;
+size_t saved = 0;
+const std::set<uint64_t>& Steps() {
+  static const auto steps = [] {
+    std::set<uint64_t> result;
+    const auto text = REXCVAR_GET(pvz_capture_steps);
+    size_t begin = 0;
+    while (begin < text.size()) {
+      const auto comma = text.find(',', begin);
+      const auto end = comma == std::string::npos ? text.size() : comma;
+      uint64_t value = 0;
+      const auto [last, error] = std::from_chars(text.data() + begin, text.data() + end, value);
+      if (error != std::errc{} || last != text.data() + end || !value || !result.insert(value).second)
+        throw std::runtime_error("T22 capture steps must be unique positive integers");
+      if (comma == text.size() - 1) throw std::runtime_error("T22 empty final capture step");
+      begin = end + 1;
+    }
+    return result;
+  }();
+  return steps;
+}
+std::filesystem::path Directory() {
+  const std::filesystem::path path(REXCVAR_GET(pvz_capture_step_directory));
+  if (path.empty()) throw std::runtime_error("T22 requires pvz_capture_step_directory");
+  return path;
+}
+void Open() {
+  if (manifest.is_open()) return;
+  if (!REXCVAR_GET(pvz_replay_frame_locked)) throw std::runtime_error("T22 requires frame-locked replay");
+  const auto path = Directory();
+  // Existing artifacts must never be replaced by a partial retry.
+  if (std::filesystem::exists(path) && !std::filesystem::is_empty(path))
+    throw std::runtime_error("T22 capture directory must be new or empty");
+  std::filesystem::create_directories(path);
+  manifest.open(path / "manifest.jsonl", std::ios::binary);
+  if (!manifest) throw std::runtime_error("T22 cannot create capture manifest");
+  manifest << "{\"record\":\"header\",\"schema\":1,\"width\":1280,\"height\":720,"
+      "\"selection\":\"first-present-after-logical-step\","
+      "\"rng_policy\":\"crt-initial-seed-and-particle-encounter-id\","
+      "\"title_pulse\":\"logical-step-sine-inputs\",\"steps\":[";
+  bool comma = false;
+  for (auto step : Steps()) { manifest << (comma ? "," : "") << step; comma = true; }
+  manifest << "]}\n"; manifest.flush();
+}
+rex::graphics::GraphicsSystem* Graphics() {
+  auto* runtime = rex::Runtime::instance();
+  auto* graphics = runtime ? dynamic_cast<rex::graphics::GraphicsSystem*>(runtime->graphics_system()) : nullptr;
+  if (!graphics) throw std::runtime_error("T22 requires the Xenos graphics system");
+  return graphics;
+}
+uint32_t Submitted(rex::graphics::GraphicsSystem* graphics) {
+  return graphics->register_file()->values[0x1c5]; // CP_RB_WPTR
+}
+void Capture(uint64_t step, rex::graphics::GraphicsSystem* graphics, uint32_t before) {
+  auto* presenter = graphics->presenter();
+  const auto physical = read_pointer_physical.load();
+  if (!presenter || !physical || (physical & 3)) throw std::runtime_error("T22 GPU writeback is unavailable");
+  // Use the Xbox driver's aligned big-endian ring read-pointer writeback.
+  // SDK CP writes this only AFTER ExecutePrimaryBuffer (including XE_SWAP).
+  // CP_RB_WPTR is published by the guest thread before Present returns.
+  // This thread cannot submit a later frame while waiting/copying. The
+  // presenter's copy submits after IssueSwap and waits its host GPU fence.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  const auto submitted = Submitted(graphics);
+  if (submitted == before) throw std::runtime_error("T22 selected Present did not submit GPU commands");
+  const auto* consumed = reinterpret_cast<const volatile uint32_t*>(rex::system::kernel_memory()->TranslatePhysical(physical));
+  uint32_t read = 0;
+  rex::ui::RawImage frame;
+  while ((read = std::byteswap(*consumed)) != submitted) {
+    if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("T22 timed out draining GPU commands");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  if (!presenter->CaptureGuestOutput(frame)) throw std::runtime_error("T22 frame readback failed");
+  if (frame.width != 1280 || frame.height != 720 || frame.stride < frame.width * 4 ||
+      frame.data.size() < size_t(frame.stride) * frame.height)
+    throw std::runtime_error("T22 requires a complete 1280x720 image (render scale 1)");
+  std::vector<uint8_t> rgb(size_t(frame.width) * frame.height * 3);
+  for (uint32_t y = 0; y < frame.height; ++y)
+    for (uint32_t x = 0; x < frame.width; ++x)
+      std::copy_n(frame.data.data() + y * frame.stride + x * 4, 3, rgb.data() + (size_t(y) * frame.width + x) * 3);
+  const auto filename = fmt::format("step-{:08}.ppm", step);
+  std::ofstream out(Directory() / filename, std::ios::binary);
+  out << "P6\n1280 720\n255\n";
+  out.write(reinterpret_cast<const char*>(rgb.data()), rgb.size()); out.close();
+  if (!out) throw std::runtime_error("T22 cannot write frame");
+  pvz::PortableHasher hash(pvz::HashAlgorithm::kSha256); hash.Update(rgb.data(), rgb.size());
+  manifest << fmt::format("{{\"record\":\"frame\",\"step\":{},\"file\":\"{}\",\"rgb_sha256\":\"{}\",\"queue_before\":{},\"queue_read\":{},\"queue_write\":{}}}\n",
+      step, filename, hash.Hex(), before, read, submitted);
+  if (++saved == Steps().size()) {
+    manifest << "{\"record\":\"complete\",\"frames\":" << saved << "}\n";
+    REXLOG_INFO("PvZ step capture completed frames {} final_step {}", saved, step);
+  }
+  manifest.flush();
+  if (!manifest) throw std::runtime_error("T22 cannot write manifest");
+}
+}
+namespace pvz::native {
+bool StepCaptureEnabled() { static const bool enabled = !REXCVAR_GET(pvz_capture_steps).empty(); return enabled; }
+bool HoldStepCaptureUpdate() { return StepCaptureEnabled() && pvz::replay_step.load() > t22::presented.load(); }
+void BeginStepCaptureDraw(uint64_t step) {
+  if (!StepCaptureEnabled()) return;
+  std::lock_guard lock(t22::mutex); t22::Open(); t22::drawn.store(step);
+}
+}
+REX_EXTERN(__imp__sub_822B5E78);
+REX_HOOK_RAW(sub_822B5E78) {
+  const auto device = ctx.r3.u32;
+  __imp__sub_822B5E78(ctx, base);
+  if (!pvz::native::StepCaptureEnabled()) return;
+  // Xbox 822B6098..60B4 constructs VdEnableRingBufferRPtrWriteBack's
+  // physical argument from the allocation at device+2A90, plus 60 bytes.
+  const uint32_t pointer = pvz::guest::Read(base, device + 0x2a90) + 60;
+  const uint32_t correction = ((std::rotl(pointer, 12) & 0xfff) + 512) & 0x1000;
+  t22::read_pointer_physical.store((pointer & 0x1fffffff) + correction);
+}
+REX_EXTERN(t22_original_present);
+REX_HOOK_RAW(sub_822B2138) {
+  if (!pvz::native::StepCaptureEnabled()) { t22_original_present(ctx, base); return; }
+  std::lock_guard lock(t22::mutex);
+  const auto step = t22::drawn.load();
+  const bool first = step > t22::presented.load();
+  auto* graphics = first && t22::Steps().contains(step) ? t22::Graphics() : nullptr;
+  const auto before = graphics ? t22::Submitted(graphics) : 0;
+  t22_original_present(ctx, base);
+  if (graphics) t22::Capture(step, graphics, before);
+  if (first) t22::presented.store(step);
+}
 
 namespace {
 // Frames requested by the input replay's capture action, taken ~50 ms apart.

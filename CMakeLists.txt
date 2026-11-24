@@ -72,6 +72,10 @@ set(PVZ_SOURCES
     src/startup_video.cpp
 )
 
+# T22 wraps the existing paced Present body without editing its source.
+set_source_files_properties(src/startup_video.cpp PROPERTIES COMPILE_DEFINITIONS
+    "sub_822B2138=t22_original_present")
+
 if(WIN32)
     enable_language(RC)
     configure_file(resources/app.rc.in ${CMAKE_CURRENT_BINARY_DIR}/app.rc @ONLY)
@@ -130,6 +134,8 @@ if(BUILD_TESTING)
     add_test(NAME replay_event COMMAND replay_event_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/replays)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME frame_compare COMMAND ${Python3_EXECUTABLE} -I
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_frames_test.py)
         add_test(NAME render_trace_parser COMMAND ${Python3_EXECUTABLE} -I
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_render_traces.py --self-test)
         file(GLOB PVZ_SYNTHETIC_GENERATED CONFIGURE_DEPENDS generated/default/pvz_recomp.*.cpp)
