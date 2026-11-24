@@ -258,6 +258,17 @@ endif()
 add_executable(pvz_inspect EXCLUDE_FROM_ALL scripts/inspect_xex.cpp)
 target_link_libraries(pvz_inspect PRIVATE rex::runtime)
 rexglue_apply_target_settings(pvz_inspect)
+
+add_executable(render_seam_player tools/render_seam_player.cpp)
+target_compile_features(render_seam_player PRIVATE cxx_std_23)
+if(MSVC)
+  target_compile_options(render_seam_player PRIVATE /EHsc /O2)
+else()
+  target_compile_options(render_seam_player PRIVATE -O2)
+endif()
+if(BUILD_TESTING)
+  add_test(NAME render_seam_player_self_test COMMAND render_seam_player --self-test)
+endif()
 if(WIN32)
     add_custom_command(TARGET pvz_inspect POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different

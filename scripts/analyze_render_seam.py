@@ -105,22 +105,61 @@ def check_audit(path):
     return result
 
 
+KNOWN_SHADERS = frozenset(
+    ['vs0', 'vs1', 'bink_vs'] + [f'ps{i}' for i in range(13)] + ['bink_ps0', 'bink_ps1']
+)
+RT_RE = re.compile(r'rt/[1-9][0-9]*')
+
+
+def _check_blob(digest, checked, packed, trace_path):
+    if not re.fullmatch('[0-9a-f]{64}', digest):
+        raise ValueError('invalid content hash')
+    if digest not in checked:
+        if packed:
+            raise ValueError('missing packed blob ' + digest)
+        blob = Path(str(trace_path) + '.blobs') / (digest + '.bin')
+        if sha(blob) != digest:
+            raise ValueError('corrupt blob ' + digest)
+        checked[digest] = blob.stat().st_size
+
+
+def _validate_texture_obj(texture, checked, packed, trace_path, live_rts, written_rts):
+    if texture is None:
+        return 0
+    if not isinstance(texture, dict):
+        raise ValueError('invalid texture record')
+    if 'unsupported_format' in texture:
+        return 1
+    if 'rt' in texture:
+        rt = texture['rt']
+        if not isinstance(rt, str) or not RT_RE.fullmatch(rt) or rt not in live_rts or rt not in written_rts:
+            raise ValueError('invalid or unwritten render_target texture reference: ' + str(rt))
+        return 0
+    if 'pixels_sha256' in texture:
+        _check_blob(texture['pixels_sha256'], checked, packed, trace_path)
+    for mip in texture.get('mips', []):
+        _check_blob(mip['pixels_sha256'], checked, packed, trace_path)
+    return 0
+
+
 def check_trace(path, require_replayable=False):
-    """Validate complete frames, ordered scopes and referenced content bytes."""
+    """Validate complete frames, ordered scopes, RT lifecycle and referenced content bytes."""
     checked = {}
-    frames = draws = unsupported = previous = 0
-    totals = False
+    frames = draws = unsupported = 0
+    totals = prelude_seen = teardown_seen = False
+    created_rts, live_rts, written_rts = set(), set(), set()
     with path.open(encoding='utf-8') as f:
         header = json.loads(next(f))
-        if header.get('record') != 'header' or header.get('schema') not in (1, 2, 3):
+        schema = header.get('schema')
+        if header.get('record') != 'header' or schema not in (1, 2, 3, 4):
             raise ValueError('invalid header')
-        if require_replayable and not header.get('replayable'):
+        if require_replayable and (not header.get('replayable') or schema < 4):
             raise ValueError('trace explicitly declares unresolved replay semantics')
         first = header.get('first_step', 1)
         if not isinstance(first, int) or first < 1:
             raise ValueError('invalid first logical step')
         previous = first - 1
-        packed = header['schema'] >= 2
+        packed = schema >= 2
         if packed:
             folder = Path(str(path) + '.blobs')
             end = 0
@@ -137,70 +176,166 @@ def check_trace(path, require_replayable=False):
                     end += size
                 if data.read(1):
                     raise ValueError('unindexed blob data')
-        for line in f:
-            record = json.loads(line)
-            if totals:
-                raise ValueError('records after totals')
-            if record.get('record') == 'totals':
-                totals = True
-                if record['frames'] != frames:
-                    raise ValueError('wrong frame count')
-                continue
-            if record.get('record') != 'frame' or record['step'] != previous + 1:
-                raise ValueError('missing/duplicate/out-of-order logical step')
-            previous = record['step']
-            frames += 1
+
+        def check_commands(commands, allow_lifecycle):
+            nonlocal draws, unsupported
             stack = []
-            for command in record['commands']:
+            for command in commands:
                 op = command['op']
                 if op == 'enter':
                     stack.append(command['address'])
                 elif op == 'leave':
                     if not stack or stack.pop() != command['address']:
                         raise ValueError('unbalanced seam scopes')
+                elif op == 'rt_create':
+                    if schema < 4 or not allow_lifecycle:
+                        raise ValueError('unexpected rt_create')
+                    required = {'target', 'role', 'width', 'height', 'format', 'tiled', 'pitch_pixels', 'msaa', 'edram_base'}
+                    if not required <= command.keys():
+                        raise ValueError('incomplete rt_create')
+                    rt = command['target']
+                    if not RT_RE.fullmatch(rt) or rt in created_rts or command['role'] not in ('color_surface', 'depth_surface', 'resolve_texture'):
+                        raise ValueError('invalid/duplicate rt_create')
+                    created_rts.add(rt)
+                    live_rts.add(rt)
+                elif op == 'rt_destroy':
+                    if schema < 4 or not allow_lifecycle:
+                        raise ValueError('unexpected rt_destroy')
+                    rt = command.get('target')
+                    if not isinstance(rt, str) or rt not in live_rts:
+                        raise ValueError('rt_destroy on unknown/non-live target')
+                    live_rts.remove(rt)
+                elif op == 'present':
+                    if schema < 4:
+                        raise ValueError('unexpected present')
+                    src = command.get('source')
+                    if not isinstance(src, str) or src not in live_rts or src not in written_rts:
+                        raise ValueError('present from non-live or unwritten source')
                 elif op == 'draw':
                     draws += 1
                     texture = command['texture']
-                    unsupported += bool(texture and 'unsupported_format' in texture)
-                    refs = [command['vertices_sha256'], command['state_sha256']]
-                    if texture and 'pixels_sha256' in texture:
-                        refs.append(texture['pixels_sha256'])
-                    for digest in refs:
-                        if not re.fullmatch('[0-9a-f]{64}', digest):
-                            raise ValueError('invalid content hash')
-                        if digest not in checked:
-                            if packed:
-                                raise ValueError('missing packed blob ' + digest)
-                            blob = Path(str(path) + '.blobs') / (digest + '.bin')
-                            if sha(blob) != digest:
-                                raise ValueError('corrupt blob ' + digest)
-                            checked[digest] = blob.stat().st_size
-                    if checked[refs[0]] != command['count'] * command['stride']:
+                    unsupported += _validate_texture_obj(texture, checked, packed, path, live_rts, written_rts)
+                    for extra in command.get('textures', []):
+                        unsupported += _validate_texture_obj(extra, checked, packed, path, live_rts, written_rts)
+                    _check_blob(command['vertices_sha256'], checked, packed, path)
+                    _check_blob(command['state_sha256'], checked, packed, path)
+                    if checked[command['vertices_sha256']] != command['count'] * command['stride']:
                         raise ValueError('vertex byte count differs')
+                    if schema >= 4:
+                        vs, ps = command.get('vs'), command.get('ps')
+                        if require_replayable and (vs not in KNOWN_SHADERS or ps not in KNOWN_SHADERS):
+                            raise ValueError(f'uncatalogued shader pair {vs}/{ps}')
+                        rt = command.get('target')
+                        if not isinstance(rt, str) or not RT_RE.fullmatch(rt) or rt not in live_rts:
+                            raise ValueError('draw without live target')
+                        written_rts.add(rt)
+                        depth = command.get('depth')
+                        if depth is not None:
+                            if not isinstance(depth, str) or depth not in live_rts:
+                                raise ValueError('draw with non-live depth')
+                        rt_tex = command.get('render_target_texture')
+                        if rt_tex is not None:
+                            if not isinstance(rt_tex, str) or rt_tex not in live_rts or rt_tex not in written_rts:
+                                raise ValueError('draw sampling non-live/unwritten rt texture')
+                            if not isinstance(texture, dict) or texture.get('rt') != rt_tex:
+                                raise ValueError('mismatched render_target_texture descriptor')
+                        if not re.fullmatch('[0-9a-f]{48}', command.get('viewport_be', '')):
+                            raise ValueError('invalid viewport_be')
                 elif op == 'clear':
-                    if header['schema'] < 3 and len(command['args']) != 7:
+                    if schema < 3 and len(command['args']) != 7:
                         raise ValueError('invalid clear arguments')
-                    if header['schema'] == 3:
+                    elif schema == 3:
                         required = {'flags', 'color_argb', 'depth_bits', 'stencil', 'rects_be'}
                         if not required <= command.keys() or not re.fullmatch('(?:[0-9a-f]{32})*', command['rects_be']):
                             raise ValueError('invalid typed clear')
+                    elif schema >= 4:
+                        required = {'target', 'depth', 'flags', 'color_f32_be', 'depth_bits', 'stencil', 'rects_be'}
+                        if (not required <= command.keys()
+                                or not re.fullmatch('[0-9a-f]{32}', command['color_f32_be'])
+                                or not re.fullmatch('(?:[0-9a-f]{32})*', command['rects_be'])):
+                            raise ValueError('invalid schema 4 clear')
+                        if command['target'] is not None:
+                            if command['target'] not in live_rts:
+                                raise ValueError('clear target not live')
+                            written_rts.add(command['target'])
+                        if command['depth'] is not None:
+                            if command['depth'] not in live_rts:
+                                raise ValueError('clear depth not live')
+                            written_rts.add(command['depth'])
                 elif op == 'resolve':
-                    required = {'flags', 'destination', 'descriptor', 'source_rect_be', 'destination_point_be',
-                                'level', 'slice', 'default_surface', 'f1_bits', 'stack_5c', 'stack_64'}
-                    if header['schema'] != 3 or not required <= command.keys():
-                        raise ValueError('incomplete typed resolve')
-                    if not re.fullmatch('rt/[1-9][0-9]*', command['destination']) or len(command['descriptor']) != 6:
-                        raise ValueError('invalid resolve destination')
-                    if not re.fullmatch('(?:[0-9a-f]{32})?', command['source_rect_be']) or not re.fullmatch('(?:[0-9a-f]{16})?', command['destination_point_be']):
-                        raise ValueError('invalid resolve rectangles')
+                    if schema == 3:
+                        required = {'flags', 'destination', 'descriptor', 'source_rect_be', 'destination_point_be',
+                                    'level', 'slice', 'default_surface', 'f1_bits', 'stack_5c', 'stack_64'}
+                        if not required <= command.keys():
+                            raise ValueError('incomplete typed resolve')
+                        if not RT_RE.fullmatch(command['destination']) or len(command['descriptor']) != 6:
+                            raise ValueError('invalid resolve destination')
+                        if not re.fullmatch('(?:[0-9a-f]{32})?', command['source_rect_be']) or not re.fullmatch('(?:[0-9a-f]{16})?', command['destination_point_be']):
+                            raise ValueError('invalid resolve rectangles')
+                    elif schema >= 4:
+                        required = {'seam', 'flags', 'source', 'destination', 'descriptor', 'source_rect_be',
+                                    'destination_point_be', 'dest_slice', 'dest_mip', 'clear_color_f32_be',
+                                    'clear_depth_bits', 'clear_stencil', 'clear_surface'}
+                        if not required <= command.keys():
+                            raise ValueError('incomplete schema 4 resolve')
+                        src, dst = command['source'], command['destination']
+                        if src not in live_rts or dst not in live_rts or len(command['descriptor']) != 6:
+                            raise ValueError('invalid schema 4 resolve source/destination')
+                        if (not re.fullmatch('(?:[0-9a-f]{32})?', command['source_rect_be'])
+                                or not re.fullmatch('(?:[0-9a-f]{16})?', command['destination_point_be'])
+                                or not re.fullmatch('(?:[0-9a-f]{32})?', command['clear_color_f32_be'])):
+                            raise ValueError('invalid schema 4 resolve payloads')
+                        written_rts.add(dst)
+                        cs = command['clear_surface']
+                        if cs is not None:
+                            if cs not in live_rts:
+                                raise ValueError('resolve clear_surface not live')
+                            written_rts.add(cs)
+                    else:
+                        raise ValueError('unexpected resolve in old schema')
                 else:
                     raise ValueError('unknown command')
             if stack:
                 raise ValueError('unclosed scope')
+
+        for line in f:
+            record = json.loads(line)
+            if totals:
+                raise ValueError('records after totals')
+            rtype = record.get('record')
+            if rtype == 'totals':
+                totals = True
+                if record['frames'] != frames:
+                    raise ValueError('wrong frame count')
+                continue
+            if schema >= 4 and rtype == 'prelude':
+                if prelude_seen or frames or teardown_seen:
+                    raise ValueError('prelude out of order')
+                prelude_seen = True
+                check_commands(record['commands'], True)
+                continue
+            if schema >= 4 and rtype == 'teardown':
+                if teardown_seen:
+                    raise ValueError('duplicate teardown')
+                teardown_seen = True
+                check_commands(record['commands'], True)
+                continue
+            if rtype != 'frame' or teardown_seen or record['step'] != previous + 1:
+                raise ValueError('missing/duplicate/out-of-order logical step')
+            previous = record['step']
+            frames += 1
+            check_commands(record['commands'], schema >= 4)
     if not totals or not frames:
         raise ValueError('incomplete stream')
+    if schema >= 4:
+        if live_rts:
+            raise ValueError('undestroyed render targets: ' + ', '.join(sorted(live_rts)))
+        if created_rts - written_rts:
+            raise ValueError('unwritten render targets: ' + ', '.join(sorted(created_rts - written_rts)))
+    if require_replayable and unsupported:
+        raise ValueError(f'unsupported_format draws remain: {unsupported}')
     return dict(frames=frames, draws=draws, blobs=len(checked), unsupported_textures=unsupported,
-                replayable=bool(header.get('replayable')), sha256=sha(path))
+                rts=len(created_rts), replayable=bool(header.get('replayable')), sha256=sha(path))
 
 
 def self_test():
@@ -308,6 +443,55 @@ def self_test():
             pass
         else:
             raise AssertionError('non-contiguous pack accepted')
+        # Schema 4 replayable checks: full RT lifecycle, valid shaders, zero unsupported_format.
+        index_entries[1]['offset'] -= 1
+        (blobs / 'index.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in index_entries))
+        s4_cmd = dict(op='draw', seam='824A0D50', vs='vs0', ps='ps1', target='rt/1', depth=None,
+                      primitive=6, count=3, stride=32, vertices_sha256=vh, texture=None, sampler=[0]*6,
+                      state_sha256=sh, viewport_be='00'*24, render_target_texture=None)
+        s4_records = [
+            dict(record='header', schema=4, first_step=338, replayable=True),
+            dict(record='prelude', commands=[]),
+            dict(record='frame', step=338, commands=[
+                dict(op='rt_create', target='rt/1', role='color_surface', width=1280, height=720,
+                     format=6, tiled=0, pitch_pixels=1280, msaa=0, edram_base=0),
+                dict(op='rt_create', target='rt/2', role='resolve_texture', width=1280, height=720,
+                     format=6, tiled=1, pitch_pixels=1280, msaa=0, edram_base=0),
+                dict(op='clear', target='rt/1', depth=None, flags=1, color_f32_be='00'*16,
+                     depth_bits=0, stencil=0, rects_be=''),
+                s4_cmd,
+                dict(op='resolve', seam='824A2990', flags=0, source='rt/1', destination='rt/2',
+                     descriptor=[0]*6, source_rect_be='', destination_point_be='', dest_slice=0,
+                     dest_mip=0, clear_color_f32_be='', clear_depth_bits=0, clear_stencil=0, clear_surface=None),
+                dict(op='present', source='rt/2'),
+            ]),
+            dict(record='teardown', commands=[
+                dict(op='rt_destroy', target='rt/1'),
+                dict(op='rt_destroy', target='rt/2'),
+            ]),
+            dict(record='totals', frames=1),
+        ]
+        path.write_text(''.join(json.dumps(r) + '\n' for r in s4_records))
+        assert check_trace(path, require_replayable=True)['rts'] == 2
+        bad_s4 = [dict(r) for r in s4_records]
+        bad_s4[3] = dict(record='teardown', commands=[dict(op='rt_destroy', target='rt/1')])
+        path.write_text(''.join(json.dumps(r) + '\n' for r in bad_s4))
+        try:
+            check_trace(path, require_replayable=True)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('undestroyed rt/2 accepted')
+        bad_unsup = [dict(r) for r in s4_records]
+        bad_unsup[2] = dict(record='frame', step=338, commands=list(s4_records[2]['commands']))
+        bad_unsup[2]['commands'][3] = dict(s4_cmd, ps='ps0', texture=dict(unsupported_format=99, tiled=0, dim=1, width=8, height=8))
+        path.write_text(''.join(json.dumps(r) + '\n' for r in bad_unsup))
+        try:
+            check_trace(path, require_replayable=True)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('unsupported_format accepted under --require-replayable')
     print('T21 parser: complete stream, bad steps/counts/scopes/truncation, strict replay gate passed')
 
 
@@ -417,7 +601,7 @@ def run_case(args):
             trace = dest / 'seam.jsonl'
             if sha(trace) != entry['trace_sha256']:
                 raise SystemExit('Resume trace changed')
-            entry['validation'] = check_trace(trace)
+            entry['validation'] = check_trace(trace, getattr(args, 'require_replayable', False))
             entry['audit'] = check_audit(Path(str(trace) + '.audit.json'))
             if entry['audit']['outside']:
                 raise SystemExit('XDK calls outside measured seam')
@@ -481,7 +665,7 @@ def run_case(args):
         print(json.dumps(entry), flush=True)
         if not complete:
             raise SystemExit('Incomplete T21 capture: inspect ' + str(log))
-        entry['validation'] = check_trace(trace)
+        entry['validation'] = check_trace(trace, getattr(args, 'require_replayable', False))
         entry['audit'] = check_audit(Path(str(trace) + '.audit.json'))
         if entry['audit']['outside']:
             raise SystemExit('XDK calls outside measured seam')
@@ -590,7 +774,8 @@ def run_suite(args):
         case_args = SimpleNamespace(run_case=name, replay=replay, baseline=args.baseline if saved else None,
                                     output=args.output / name, steps=args.steps, timeout=args.timeout, resume=args.resume,
                                     extra_game_arg=args.extra_game_arg, poison_plan=args.poison_plan,
-                                    load_repeat=args.load_repeat)
+                                    load_repeat=args.load_repeat,
+                                    require_replayable=getattr(args, 'require_replayable', False))
         try:
             run_case(case_args)
             status = dict(passed=True)
