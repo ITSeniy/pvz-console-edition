@@ -40,6 +40,7 @@ set(PVZ_SOURCES
     src/native/b017_bigint.cpp
     src/native/replacement.cpp
     src/native/render_trace.cpp
+    src/native/render_seam_trace.cpp
     src/native/tool_rect.cpp
     src/native/pixel_to_grid_x.cpp
     src/gamepad_repeat.cpp
@@ -71,6 +72,15 @@ set(PVZ_SOURCES
     src/seed_image_fixes.cpp
     src/startup_video.cpp
 )
+
+# T21 composes with the existing hooks through private names in these TUs.
+# Their bodies and the T14 on-disk schema remain unchanged.
+set_source_files_properties(src/native/render_trace.cpp PROPERTIES COMPILE_DEFINITIONS
+    "sub_824A7190=t21_original_root;sub_8249C4E0=t21_original_clip;HoldRenderUpdate=T14HoldRenderUpdate;RenderClockSeconds=T14RenderClockSeconds")
+set_source_files_properties(src/startup_video.cpp PROPERTIES COMPILE_DEFINITIONS
+    "sub_822B2138=t21_original_present")
+set_source_files_properties(src/native/b020_resource_manager.cpp PROPERTIES COMPILE_DEFINITIONS
+    "sub_824BEE48=t21_original_alpha_grid;sub_824BF168=t21_original_alpha")
 
 if(WIN32)
     enable_language(RC)
@@ -130,6 +140,10 @@ if(BUILD_TESTING)
     add_test(NAME replay_event COMMAND replay_event_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/replays)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME render_seam_parser COMMAND ${Python3_EXECUTABLE} -I
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/analyze_render_seam.py --self-test)
+        add_test(NAME render_seam_static COMMAND ${Python3_EXECUTABLE} -I
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/analyze_render_seam.py --check)
         add_test(NAME render_trace_parser COMMAND ${Python3_EXECUTABLE} -I
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_render_traces.py --self-test)
         file(GLOB PVZ_SYNTHETIC_GENERATED CONFIGURE_DEPENDS generated/default/pvz_recomp.*.cpp)
