@@ -940,8 +940,11 @@ def evaluate_golden(named, path, min_entries=40):
     negatives = []
     for entry in golden.get('negative_cases', []):
         row = named.get(int(entry['xbox'], 16))
-        negatives.append({'xbox': entry['xbox'], 'rejected_name': entry['rejected_name'],
-                          'passes': not row or row['confidence'] == 'low' or row['name'] != entry['rejected_name']})
+        if entry.get('no_counterpart') or entry.get('rejected_name') == '*':
+            passes = not row or row['confidence'] == 'low'
+        else:
+            passes = not row or row['confidence'] == 'low' or row['name'] != entry['rejected_name']
+        negatives.append({'xbox': entry['xbox'], 'rejected_name': entry['rejected_name'], 'passes': passes})
     accepted = len(checks) >= min_entries and all(n['passes'] for n in negatives) and all(
         metrics.get(level, {}).get('evaluated', 0) > 0 and
         metrics[level]['accuracy'] >= threshold for level, threshold in [('high', 1.0), ('medium', 0.9)])
@@ -949,15 +952,23 @@ def evaluate_golden(named, path, min_entries=40):
             'thresholds_met': accepted, 'checks': checks, 'negative_cases': negatives}
 
 
-def input_hashes(golden_path, golden2_path=None, source_root=None):
+def input_hashes(golden_path, golden2_path=None, golden3_path=None, classes_path=None, source_root=None):
     paths = [ROOT / '.cache/pvz-image.bin', ROOT / 'generated/default/pvz_funcs.h',
+             ROOT / 'generated/default/pvz_pch.h',
              OUT / 'android-symbols.json', ROOT / 'Chinese Android TV Image/lib/armeabi/libGameMain.so',
              Path(__file__).resolve(), ROOT / 'scripts/analyze_cross_platform.py',
              ROOT / 'scripts/confirm_xbox_vtables.py',
+             ROOT / 'scripts/propagate_xbox_names.py',
+             ROOT / 'scripts/classify_xbox_functions.py',
+             ROOT / 'docs/native-port/data/xbox-layouts.csv',
              ROOT / 'research/pvz-pc/SexyAppFramework/Widget.cpp',
              ROOT / 'research/pvz-pc/Lawn/GridItem.cpp']
-    paths.extend(p for p in sorted((source_root or ROOT / 'src').glob('*')) if p.suffix in ('.cpp', '.h'))
-    paths.extend(p for p in (OUT / 'challenge-tables.json', golden_path, golden2_path) if p and p.exists())
+    paths.extend(
+        p for p in sorted((source_root or ROOT / 'src').glob('*'))
+        if p.suffix in ('.cpp', '.h') and p.name != 'xbox_names.h'
+    )
+    paths.extend(p for p in (OUT / 'challenge-tables.json', golden_path, golden2_path, golden3_path)
+                 if p and p.exists())
     return {p.relative_to(ROOT).as_posix() if p.is_relative_to(ROOT) else p.as_posix(): sha(p.read_bytes())
             for p in sorted(set(paths))}
 
@@ -966,10 +977,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=OUT / 'xbox-android-names.json')
     parser.add_argument('--csv', type=Path, default=ROOT / 'docs/native-port/data/xbox-names.csv')
+    parser.add_argument('--hints', type=Path, default=ROOT / 'docs/native-port/data/xbox-name-hints.csv')
+    parser.add_argument('--classes', type=Path, default=ROOT / 'docs/native-port/data/xbox-function-classes.csv')
     parser.add_argument('--golden', type=Path, default=ROOT / 'docs/native-port/data/name-map-golden.json')
     parser.add_argument('--golden2', type=Path, default=ROOT / 'docs/native-port/data/name-map-golden-2.json')
+    parser.add_argument('--golden3', type=Path, default=ROOT / 'docs/native-port/data/name-map-golden-3.json')
     parser.add_argument('--source-snapshot', type=Path, help='Read-only src snapshot for concurrent analyses; validation only')
     parser.add_argument('--without-t01b', action='store_true', help='Reproduce T01 baseline with unchanged predictors')
+    parser.add_argument('--without-t24', action='store_true', help='Reproduce T01+T01b baseline without T24 structural propagation')
     parser.add_argument('--self-test', action='store_true', help='Check reachable-code exclusion of inline data')
     parser.add_argument('--inspect', type=lambda s: int(s, 16), help='Disassemble one Xbox function; writes no files')
     parser.add_argument('--android', type=lambda s: int(s, 16), help='Optional ARM counterpart for --inspect')
@@ -980,6 +995,8 @@ def main():
     from confirm_xbox_vtables import confirm, self_test
     if args.self_test:
         self_test()
+        from propagate_xbox_names import self_test as propagate_self_test
+        propagate_self_test()
         return
     namer = Namer()
     if args.inspect is not None:
@@ -1023,6 +1040,42 @@ def main():
     # Gap propagation remains disabled: similar call counts are not identity.
     namer.corroborate(named)
     confirmation = confirm(namer, named) if not args.without_t01b else {'disabled': True}
+    t24_result = {'disabled': True}
+    if not args.without_t01b and not args.without_t24:
+        from propagate_xbox_names import propagate as propagate_t24
+        t24_result = propagate_t24(namer, named, args.classes)
+        namer.x_strings = t24_result.pop('x_strings')
+        namer.a_strings = t24_result.pop('a_strings')
+        for x, prow in t24_result['propagated'].items():
+            old = named.get(x)
+            if old and old['confidence'] in ('high', 'medium'):
+                continue
+            merged_ev = list(old.get('evidence', [])) if old else []
+            existing_kinds = {e.get('kind') for e in merged_ev}
+            for sig in prow['evidence']:
+                if sig.get('kind') not in existing_kinds:
+                    merged_ev.append(sig)
+            named[x] = {
+                'name': prow['name'],
+                'method': prow['method'],
+                'confidence': prow['confidence'],
+                'android': prow['android'],
+                'contexts': old.get('contexts', []) if old else [],
+                'evidence': merged_ev,
+                't24_families': prow['families'],
+                't24_round': prow['round'],
+            }
+        for x, hrow in t24_result['low_hints'].items():
+            if x not in named:
+                named[x] = {
+                    'name': hrow['name'],
+                    'method': hrow['method'],
+                    'confidence': 'low',
+                    'android': hrow['android'],
+                    'contexts': [],
+                    'evidence': hrow['evidence'],
+                    't24_families': hrow['families'],
+                }
     checks, widget_slots = validate(named, namer, args.source_snapshot)
 
     rows, string_checks = [], defaultdict(Counter)
@@ -1064,10 +1117,11 @@ def main():
         'widget_input_slots_agree': sum(s['agrees'] for s in widget_slots),
         'string_overlap_checks': {k: dict(v) for k, v in sorted(string_checks.items())},
     }
-    hashes = input_hashes(args.golden, args.golden2, args.source_snapshot)
+    hashes = input_hashes(args.golden, args.golden2, args.golden3, args.classes, args.source_snapshot)
     manifest_hash = sha(json.dumps(hashes, sort_keys=True).encode('utf-8'))
     golden = evaluate_golden(named, args.golden)
     golden2 = evaluate_golden(named, args.golden2, min_entries=30)
+    golden3 = evaluate_golden(named, args.golden3, min_entries=40)
     if golden.get('available') and golden2.get('available'):
         overlap = sorted({r['xbox'] for r in golden['checks']} & {r['xbox'] for r in golden2['checks']})
         from confirm_xbox_vtables import CONSOLE_CLASSES
@@ -1075,14 +1129,23 @@ def main():
                             for c in golden2['checks'])
         golden2.update({'overlap_with_T01': overlap, 'requested_class_functions': console_count})
         golden2['thresholds_met'] &= not overlap and console_count >= 15
+    if golden3.get('available'):
+        g12_addrs = ({r['xbox'] for r in golden.get('checks', [])}
+                     | {r['xbox'] for r in golden2.get('checks', [])})
+        overlap3 = sorted(g12_addrs & {r['xbox'] for r in golden3['checks']})
+        golden3.update({'overlap_with_T01_T01b': overlap3})
+        golden3['thresholds_met'] &= not overlap3
     save_json(args.output, {
         'inputs': hashes,
         'input_manifest_sha256': manifest_hash,
         'method': __doc__.strip().splitlines()[0],
         'summary': summary,
         'validation': {'challenge_table': challenge_anchor(namer), 'widget_input_slots': widget_slots,
-                       'source_comments': checks, 'golden': golden, 'golden2': golden2},
+                       'source_comments': checks, 'golden': golden, 'golden2': golden2, 'golden3': golden3},
         'T01b_confirmation': confirmation,
+        'T24_propagation': {k: v for k, v in t24_result.items() if k not in ('propagated', 'low_hints')}
+                           | {'propagated_count': len(t24_result.get('propagated', {})),
+                              'low_hints_count': len(t24_result.get('low_hints', {}))},
         'excluded_xbox_classes': sorted(c for c in xbox_classes if c.startswith(('std::', 'excluded-msvc-template:'))),
         'unmatched_xbox_classes': sorted(c for c in xbox_classes - set(namer.a.vtables)
                                          if not c.startswith(('std::', 'excluded-msvc-template:'))),
@@ -1092,21 +1155,27 @@ def main():
         'functions': rows})
 
     args.csv.parent.mkdir(parents=True, exist_ok=True)
+    args.hints.parent.mkdir(parents=True, exist_ok=True)
     xbox_hash = hashes['.cache/pvz-image.bin']
     android_hash = hashes['Chinese Android TV Image/lib/armeabi/libGameMain.so']
-    with args.csv.open('w', encoding='utf-8', newline='') as stream:
-        fields = ['xbox_address', 'size', 'name', 'confidence', 'method', 'android_address', 'evidence']
+    fields = ['xbox_address', 'size', 'name', 'confidence', 'method', 'android_address', 'evidence']
+    with args.csv.open('w', encoding='utf-8', newline='') as stream, \
+         args.hints.open('w', encoding='utf-8', newline='') as hint_stream:
         writer = csv.DictWriter(stream, fieldnames=fields, lineterminator='\n')
+        hint_writer = csv.DictWriter(hint_stream, fieldnames=fields, lineterminator='\n')
         writer.writeheader()
+        hint_writer.writeheader()
         for row in rows:
-            if row['confidence'] not in ('high', 'medium'):
-                continue
-            writer.writerow(dict(zip(fields, [row['xbox'], row['size'], row['name'], row['confidence'],
-                                              row['method'], row['android'],
-                                              json.dumps({'input_manifest_sha256': manifest_hash,
-                                                  'xbox_image_sha256': xbox_hash,
-                                                  'android_sha256': android_hash,
-                                                  'signals': row['evidence']}, ensure_ascii=False, sort_keys=True)])))
+            ev_json = json.dumps({'input_manifest_sha256': manifest_hash,
+                                  'xbox_image_sha256': xbox_hash,
+                                  'android_sha256': android_hash,
+                                  'signals': row.get('evidence', [])}, ensure_ascii=False, sort_keys=True)
+            csv_row = dict(zip(fields, [row['xbox'], row['size'], row['name'], row['confidence'],
+                                        row['method'], row['android'], ev_json]))
+            if row['confidence'] in ('high', 'medium'):
+                writer.writerow(csv_row)
+            else:
+                hint_writer.writerow(csv_row)
 
     if not args.quiet:
         print('%-34s %5s %5s %5s %5s %5s' % ('class', 'xbox', 'andr', 'align', 'named', 'high'))
@@ -1119,11 +1188,14 @@ def main():
         print('%s: %s' % (k, v))
     print('golden: %s' % json.dumps({k: v for k, v in golden.items() if k != 'checks'}, ensure_ascii=True))
     print('golden2: %s' % json.dumps({k: v for k, v in golden2.items() if k != 'checks'}, ensure_ascii=True))
+    print('golden3: %s' % json.dumps({k: v for k, v in golden3.items() if k != 'checks'}, ensure_ascii=True))
     print('T01b promotions: %s' % json.dumps({k: v for k, v in confirmation.items() if k != 'tested'}, ensure_ascii=True))
     if (args.check or args.check_t01b) and (not golden.get('thresholds_met')
-                       or (args.check_t01b and not golden2.get('thresholds_met')) or not all(s['agrees'] for s in widget_slots)
+                       or (args.check_t01b and not golden2.get('thresholds_met'))
+                       or (not args.without_t24 and golden3.get('available') and not golden3.get('thresholds_met'))
+                       or not all(s['agrees'] for s in widget_slots)
                        or any(r['confidence'] == 'high' and r.get('strings') == 'contradicted' for r in rows)):
-        raise SystemExit('T01 validation failed (see JSON validation/golden and string checks)')
+        raise SystemExit('T01/T24 validation failed (see JSON validation/golden and string checks)')
     if args.quiet:
         return
     bad = [c for c in checks if not c['agrees']]

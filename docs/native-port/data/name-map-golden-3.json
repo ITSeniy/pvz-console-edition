@@ -1,0 +1,332 @@
+{
+  "schema": 1,
+  "purpose": "T24 holdout: 40 non-seed Xbox<->Android pairs (25 non-vtable, 15 vtable) and 13 Xbox-only negative cases; manually verified by PPC/Thumb disassembly before changing naming algorithm.",
+  "frozen_utc": "2026-11-24T07:16:52+00:00",
+  "prechange_analyzer_sha256": "4e8f6408046b25c5518a68381d33d230f2a4fde45daaee1df6cd762e11261459",
+  "selection": "40 functions outside golden-1, golden-2 and the 150 baseline seeds across 20+ classes/namespaces (25 direct-call/non-vtable functions and 15 vtable methods), plus 13 Xbox-only functions without Android counterparts.",
+  "functions": [
+    {
+      "xbox": "0x8214ae18",
+      "android": "0x1552b4",
+      "name": "Board::IteratePlants(Plant*&)",
+      "evidence": "PPC 8214ae18 iterates DataArray<Plant> (+0xf8/+0xfc, stride 0x184), checks active ID high 16 bits and dead byte +0x108, resets ptr=-1. Thumb 1552b4 iterates +0x134/+0x138 stride 0x160, checks +0x15e/+0x151."
+    },
+    {
+      "xbox": "0x8214aea8",
+      "android": "0x154ec8",
+      "name": "Board::IterateZombies(Zombie*&)",
+      "evidence": "PPC 8214aea8 iterates DataArray<Zombie> (+0x114/+0x118, stride 0x16c), checks ID high 16 bits and dead byte +0x15d. Thumb 154ec8 iterates +0x118/+0x11c stride 0x188, checks +0x186/+0xfc."
+    },
+    {
+      "xbox": "0x8214af38",
+      "android": "0x15655c",
+      "name": "Board::IterateCoins(Coin*&)",
+      "evidence": "PPC 8214af38 iterates DataArray<Coin> (+0x130/+0x134, stride 0xb0), checks ID high 16 bits and dead byte +0x6c. Thumb 15655c iterates +0x16c/+0x170 stride 0xcc, checks +0xca/+0x50."
+    },
+    {
+      "xbox": "0x8214afc8",
+      "android": "0x1564e8",
+      "name": "Board::IterateProjectiles(Projectile*&)",
+      "evidence": "PPC 8214afc8 iterates DataArray<Projectile> (+0x14c/+0x150, stride 0xc8), checks ID high 16 bits and dead byte +0x5c. Thumb 1564e8 iterates +0x150/+0x154 stride 0xa4, checks +0xa2/+0x60."
+    },
+    {
+      "xbox": "0x821323f8",
+      "android": "0x153a50",
+      "name": "Board::ChooseSeedsOnCurrentLevel()",
+      "evidence": "PPC 821323f8 checks IsChallengeWithoutSeedBank (821a89f0), HasConveyorBeltSeedBank (821489d8), and game_mode +0x9cc against 0x2b/0x2c/0x33/0x15/0x19/0x18/0x14. Thumb 153a50 runs identical checks against +0x8fc."
+    },
+    {
+      "xbox": "0x8227f618",
+      "android": "0x207990",
+      "name": "TodHesitationBracket::TodHesitationBracket(char const*, ...)",
+      "evidence": "PPC 8227f618 checks trace flag +0x28, formats 0x100 bytes via 8227a998, calls TodHesitationTrace (8227f4c0), bumps depth +0x24. Thumb 207990 checks +0x28, calls TodVsnprintf(0x100) and TodHesitationTrace."
+    },
+    {
+      "xbox": "0x8227b4c8",
+      "android": "0x1fcb50",
+      "name": "TodAnimateCurve(int, int, int, int, int, TodCurves)",
+      "evidence": "PPC 8227b4c8 converts int bounds r6/r7 to float, calls TodAnimateCurveFloat (8227b408), rounds with +/-0.5 around 0.0. Thumb 1fcb50 converts r3/stack to float, calls 1fcb28, rounds with +/-0.5."
+    },
+    {
+      "xbox": "0x821e2550",
+      "android": "0x1fb1c0",
+      "name": "Reanimation::PlayReanim(char const*, ReanimLoopType, int, float)",
+      "evidence": "PPC 821e2550 calls StartBlend (821e1ba0) if blend>0, stores rate +0x24 if !=0, sets loop +0x2c, clears +0x78, calls SetFramesForLayer (821e1a28). Thumb 1fb1c0 does StartBlend/SetAnimRate, stores +0x20/+0x6c, tail-calls 1faa2c."
+    },
+    {
+      "xbox": "0x821e24e8",
+      "android": "0x1fb16c",
+      "name": "Reanimation::ShouldTriggerTimedEvent(float)",
+      "evidence": "PPC 821e24e8 guards +0x38 != 0, +0xb0 >= 0, +0x24 > 0, compares f1 against [+0xb0, +0x20) with wrap. Thumb 1fb16c checks +0x2c, +0xa4, +0x18, +0x14 identically."
+    },
+    {
+      "xbox": "0x821e3118",
+      "android": "0x1fb628",
+      "name": "Reanimation::IsAnimPlaying(char const*)",
+      "equivalent_names": [
+        "Reanimation::IsAnimPlaying(char*)"
+      ],
+      "evidence": "PPC 821e3118 calls GetFramesForLayer (821e1a28), compares +0x34/+0x38 with outputs and checks +0x24 > 0.0. Thumb 1fb628 calls 1fa980, compares +0x28/+0x2c and +0x18 > 0.0."
+    },
+    {
+      "xbox": "0x821e3188",
+      "android": "0x1fb67c",
+      "name": "Reanimation::FindSubReanim(ReanimationType)",
+      "evidence": "PPC 821e3188 checks +0x1c == type, loops +0x28/+0x74 calling FindReanimAttachment (82128390) and recursing. Thumb 1fb67c checks +0x10, loops +0x1c/+0x68 calling 1f5b60 and recursing."
+    },
+    {
+      "xbox": "0x821e1cc8",
+      "android": "0x1fabdc",
+      "name": "Reanimation::ReanimationDie()",
+      "evidence": "PPC 821e1cc8 guards/sets dead byte +0x30, iterates +0x28/+0x74 track instances calling AttachmentDie (82127d60). Thumb 1fabdc guards/sets +0x24 and iterates calling 1f5ac8."
+    },
+    {
+      "xbox": "0x821a8258",
+      "android": "0x2b507c",
+      "name": "LawnApp::PlayFoley(FoleyType)",
+      "evidence": "PPC 821a8258 checks mute byte +0xaac, looks up foley table stride 0x34 and +0x938, calls PlayFoleyPitch (8227f888). Thumb 2b507c checks +0xa74, loads +0x8d8, tail-calls TodFoley::PlayFoley (1ffb54)."
+    },
+    {
+      "xbox": "0x821a9000",
+      "android": "0x2b6110",
+      "name": "LawnApp::ReanimationTryToGet(ReanimationID)",
+      "evidence": "PPC 821a9000 reads EffectSystem +0x9f4 -> +8 DataArray (stride 0xcc, ID +0xc8), validates low-16 index and full ID. Thumb 2b6110 reads +0x924 -> +8 DataArray (stride 0xdc, ID +0xd8)."
+    },
+    {
+      "xbox": "0x821ce7e8",
+      "android": "0x16f254",
+      "name": "Plant::FindSquashTarget()",
+      "evidence": "PPC 821ce7e8 calls GetDamageRangeFlags(0), GetPlantAttackRect(..., 0), iterates Board::IterateZombies (8214ae18/aea8), checks row or type 0x19. Thumb 16f254 calls 169428, 16e890, 154ec8 with type 0x19."
+    },
+    {
+      "xbox": "0x8229d800",
+      "android": "0x1aa4b0",
+      "name": "Zombie::ZombieTargetLeadX(float)",
+      "evidence": "PPC 8229d800 scales +0x50 by 0.5 if chilled +0xc8>0, negates if IsWalkingBackwards (8229fcc8), zeroes if ZombieNotWalking (8229d8b8), subtracts from GetZombieRect center. Thumb 1aa4b0 matches all steps."
+    },
+    {
+      "xbox": "0x822a79c8",
+      "android": "0x1aaca8",
+      "name": "Zombie::AddAttachedParticle(int, int, ParticleEffect)",
+      "evidence": "PPC 822a79c8 checks !mDead +0x108, attachment capacity +0x12c, calls AddTodParticle (821a8f48) and AttachParticle (82128520). Thumb 1aaca8 checks +0xfc, calls IsFullOfAttachments, 2b60e8, 1f5ecc."
+    },
+    {
+      "xbox": "0x8216c5c8",
+      "android": "0x199344",
+      "name": "Coin::Update()",
+      "evidence": "PPC 8216c5c8 increments age +0x70, checks game_scene 3/5 and upsell board (0x48/0x49), calls UpdateCollected (8216b330), AttachmentUpdateAndMove, UpdateFall, Collect. Thumb 199344 matches sequence."
+    },
+    {
+      "xbox": "0x82217e40",
+      "android": "0x1906dc",
+      "name": "StoreScreen::SetupPage()",
+      "evidence": "PPC 82217e40 frees old slot images at +0x240, calls GetStoreItemType (822142e0), allocates MemoryImage, creates Graphics, calls ZenGarden::DrawPottedPlant (8228c478), SetSelectedSlot. Thumb 1906dc loops 8 slots with identical calls."
+    },
+    {
+      "xbox": "0x82216370",
+      "android": "0x18e300",
+      "name": "StoreScreen::StorePreLoad()",
+      "evidence": "PPC 82216370 preloads reanims 0x61 and 0x6b (821e1e88), calls CrazyDaveEnter (821a99a0), checks profile +0x9fc and preloads plant definitions. Thumb 18e300 calls 1fb9f4(0x61/0x6b), CrazyDaveEnter, HasFinishedAdventure, PreloadPlantResources."
+    },
+    {
+      "xbox": "0x82175640",
+      "android": "0x1baae0",
+      "name": "CreditScreen::UpdateBlink()",
+      "evidence": "PPC 82175640 decrements blink timer +0xec, resets to 0x2bc, calls FindSubReanim(..., 7) (821e3188), uses anim_blink/anim_idle. Thumb 1baae0 decrements +0x118, resets to 0x2bc, calls FindSubReanim(7)."
+    },
+    {
+      "xbox": "0x82176d58",
+      "android": "0x1bab9c",
+      "name": "CreditScreen::TurnOffTongues(Reanimation*, int)",
+      "evidence": "PPC 82176d58 loops tracks (+0x28/+0x74), checks type 0x7c and arg % 4 != 1, matches anim_tongue, recurses via FindReanimAttachment (82128390). Thumb 1bab9c matches exact logic."
+    },
+    {
+      "xbox": "0x821c55d8",
+      "android": "0x19c7dc",
+      "name": "MainMenu::CancelCrowTalk()",
+      "evidence": "PPC 821c55d8 looks up crow reanim +0x138, calls IsAnimPlaying('anim_talk') (821e3118), plays 'anim_idle' (821e2550), clamps timer +0x180 (230..750->775). Thumb 19c7dc calls 2b6110, 1fb628('anim_talk'), 1fb1c0('anim_idle')."
+    },
+    {
+      "xbox": "0x824918e0",
+      "android": "0x3078d4",
+      "name": "Sexy::Color::Color(int, int, int)",
+      "evidence": "PPC 824918e0 clamps r4,r5,r6 to <= 0xff and stores r,g,b,a=0xff into [r3+0..0xc]. Thumb 3078d4 stores r1,r2,r3,0xff into [r0+0..0xc]."
+    },
+    {
+      "xbox": "0x82185b60",
+      "android": "0x205188",
+      "name": "EffectSystem::Update()",
+      "evidence": "PPC 82185b60 iterates TodParticleSystem DataArray (stride 0x48), updates non-dead systems (82281ff0), then updates Reanimation (821dfc78) and Trail. Thumb 205188 iterates stride 0x3c, calls 20a75c, 1fc08c, 201394."
+    },
+    {
+      "xbox": "0x82121050",
+      "android": "0x13bb74",
+      "name": "AlmanacDialog::AddedToManager(Sexy::WidgetManager*)",
+      "evidence": "PPC 82121050 calls WidgetContainer::AddedToManager (824922f0), adds child +0x1d0, sets up +0x1c4; RTTI AlmanacDialog slot 7. Thumb 13bb74 calls 3ad07c and adds children."
+    },
+    {
+      "xbox": "0x8212bfe0",
+      "android": "0x146acc",
+      "name": "AwardScreen::Update()",
+      "evidence": "PPC 8212bfe0 calls Widget::Update (82472bf8), checks child +0xe0 vcall +0x14c > 0, calls +0xd8 vcall +0x24 and sets +0x75=1; RTTI AwardScreen slot 9. Thumb 146acc calls 3b0e34, +0x10c/+0x1b4, +0x104/+0x7c, sets +0x79=1."
+    },
+    {
+      "xbox": "0x82136368",
+      "android": "0x164a38",
+      "name": "Board::RemovedFromManager(Sexy::WidgetManager*)",
+      "evidence": "PPC 82136368 removes focus/children and calls WidgetContainer::RemovedFromManager (824923c8); RTTI Board slot 8. Thumb 164a38 calls 3ad0b4 and checks/removes LawnApp +0xb0c/+0xb10."
+    },
+    {
+      "xbox": "0x821691f8",
+      "android": "0x18c684",
+      "name": "ChallengeScreen::AddedToManager(Sexy::WidgetManager*)",
+      "evidence": "PPC 821691f8 calls WidgetContainer::AddedToManager (824922f0), loops 0x5e buttons from +0xd4 adding widgets, initializes +0x250; RTTI ChallengeScreen slot 7. Thumb 18c684 loops buttons +0x100..+0x278 adding widgets."
+    },
+    {
+      "xbox": "0x82171a40",
+      "android": "0x1b79fc",
+      "name": "ContinueDialog::Resize(int, int, int, int)",
+      "evidence": "PPC 82171a40 calls LawnDialog::Resize (821b21d0), positions child +0x1c0 relative to button +0x1b4 (+0x190-0x14, +0x1a4/2+10); RTTI ContinueDialog slot 31. Thumb 1b79fc calls 13f3b8 and computes identical relative layout."
+    },
+    {
+      "xbox": "0x82172890",
+      "android": "0x1b90d4",
+      "name": "CreditScreen::AddedToManager(Sexy::WidgetManager*)",
+      "evidence": "PPC 82172890 calls WidgetContainer::AddedToManager (824922f0) and AddWidget(this+0xf0); RTTI CreditScreen slot 7. Thumb 1b90d4 calls 3ad07c and AddWidget(this+0x11c)."
+    },
+    {
+      "xbox": "0x82177e00",
+      "android": "0x167d04",
+      "name": "CustomScrollbarWidget::ResizeScrollbar(int, int, int, int)",
+      "evidence": "PPC 82177e00 calls virtual Resize, checks orientation +0x100 and min thumb +0x104, resizes child +0xd8; RTTI CustomScrollbarWidget. Thumb 167d04 calls vslot +0xc8, checks +0x130, resizes +0x104/+0x108."
+    },
+    {
+      "xbox": "0x82188018",
+      "android": "0x1a1f7c",
+      "name": "GameButton::SetFont(Sexy::Font*)",
+      "evidence": "PPC 82188018 deletes old font +0xf4, calls arg->Duplicate() (vslot +0x2c), stores in +0xf4; RTTI GameButton. Thumb 1a1f7c deletes +0x2b0, calls arg->Duplicate() (vslot +0x54), stores in +0x2b0."
+    },
+    {
+      "xbox": "0x82189220",
+      "android": "0x1a3acc",
+      "name": "StretchableGameButton::DrawButtonImage(Sexy::Graphics*, Sexy::Image*, Sexy::TRect<int> const&, int, int)",
+      "evidence": "PPC 82189220 shifts +0x1bc/+0x1c0 by x/y, reads +0x1a4/+0x1a8, tail-calls DrawImageBox; RTTI StretchableGameButton. Thumb 1a3acc adds +0x36c/+0x370 and calls DrawStretchableGameButton."
+    },
+    {
+      "xbox": "0x82189800",
+      "android": "0x1b7b80",
+      "name": "GameObject::BeginDraw(Sexy::Graphics*)",
+      "evidence": "PPC 82189800 checks mVisible +0x34, converts mX/mY (+0x24/+0x28) to float and adds to Graphics mTransX/mTransY (+8/+0xc); RTTI GameObject. Thumb 1b7b80 checks +0x28 and adds +0x18/+0x1c to g+8/+0xc."
+    },
+    {
+      "xbox": "0x8218d0f8",
+      "android": "0x1c0444",
+      "name": "GamepadControls::Draw(Sexy::Graphics*)",
+      "evidence": "PPC 8218d0f8 checks player +0xa0 != -1, checks game_mode != 0x19 and != 0x14, draws cursor/preview/transforms; RTTI GamepadControls slot 14. Thumb 1c0444 checks +0x98 != -1 and mode != 0x19/0x14."
+    },
+    {
+      "xbox": "0x821962f0",
+      "android": "0x148f10",
+      "name": "HelpBarWidget::Update()",
+      "evidence": "PPC 821962f0 calls Widget::Update (82472bf8), accumulates float +0xd4 clamped to 1.0, updates items +0xf0; RTTI HelpBarWidget slot 9. Thumb 148f10 calls 3b0e34, clamps +0x100 to 1.0, updates +0x110."
+    },
+    {
+      "xbox": "0x82198850",
+      "android": "0x168b88",
+      "name": "HelpOptionsDialog::AddedToManager(Sexy::WidgetManager*)",
+      "evidence": "PPC 82198850 calls Dialog::AddedToManager (824a8140), adds 4 child widgets (+0x1c4/+0x1c8/+0x1d4/+0x1cc), checks game_scene == 1; RTTI HelpOptionsDialog slot 7. Thumb 168b88 calls 301fec and adds 4+ widgets."
+    },
+    {
+      "xbox": "0x8219a0e8",
+      "android": "0x189a2c",
+      "name": "HelpTextScreen::Update()",
+      "evidence": "PPC 8219a0e8 compares floats +0x118/+0x114, steps countdown +0x11c by frame dt, calls MenuWidget::Update (824e3ef8); RTTI HelpTextScreen slot 9. Thumb 189a2c compares +0x12c/+0x128, steps +0x130, calls 2af588."
+    },
+    {
+      "xbox": "0x821b1ed8",
+      "android": "0x1410fc",
+      "name": "LawnDialog::AddedToManager(Sexy::WidgetManager*)",
+      "evidence": "PPC 821b1ed8 calls Dialog::AddedToManager (824a8140), adds +0x1ac and optional +0x1b4/+0x1b8, calls 821b0040; RTTI LawnDialog slot 7. Thumb 1410fc calls 301fec, adds +0x2e8/+0x2f0/+0x2f4, tail-calls +0x2e0."
+    }
+  ],
+  "negative_cases": [
+    {
+      "xbox": "0x821b9338",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox LeaderboardMenu::Update() (RTTI LeaderboardMenu slot 9; calls Xbox Live query helpers 824e79f0+). LeaderboardMenu does not exist in Android libGameMain.so."
+    },
+    {
+      "xbox": "0x821b81a0",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox LeaderboardMenu::Draw(Sexy::Graphics*) (RTTI LeaderboardMenu slot 14; calls Widget::Draw then 821b8818/821b8208). LeaderboardMenu absent in Android."
+    },
+    {
+      "xbox": "0x8219ae98",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox HouseLeaderboardTransition scalar deleting dtor (RTTI HouseLeaderboardTransition slot 0). HouseLeaderboardTransition absent in Android."
+    },
+    {
+      "xbox": "0x8219d0e0",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox HouseMenu virtual method (RTTI HouseMenu slot 9; checks Xbox profile +0x9fc/+0x920 and calls 821a2d30). HouseMenu absent in Android."
+    },
+    {
+      "xbox": "0x82558288",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox Sexy::FModMusicInterface virtual method (RTTI slot 2; string 'FMOD_Channel_SetPaused failed with error: \"%s\"\\n'). Android has no FMod classes."
+    },
+    {
+      "xbox": "0x8254a7b8",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox Sexy::FModSoundManager virtual method (RTTI slot 3; string 'FMOD_Sound_SetSoundGroup failed with error: \"%s\"\\n'). Android has no FModSoundManager."
+    },
+    {
+      "xbox": "0x82592e90",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox Sexy::FModSoundInstance virtual method (RTTI slot 4; calls FMOD channel 823b7aa0). Android has no FModSoundInstance."
+    },
+    {
+      "xbox": "0x824e7410",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox Sexy::Xbox360ProfileMgr virtual method (RTTI slot 4; calls XDK helper 8275a5ec). Android has no Xbox360ProfileMgr."
+    },
+    {
+      "xbox": "0x8254ad88",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox Sexy::Xbox360PlayerInfo virtual method (RTTI slot 7; checks XUID/slot +0x38 and calls XDK 82657790). Android has no Xbox360PlayerInfo."
+    },
+    {
+      "xbox": "0x824a5a30",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox Sexy::D3DInterface scalar deleting dtor (RTTI Sexy::D3DInterface slot 0). Android uses OpenGL ES and has no D3DInterface."
+    },
+    {
+      "xbox": "0x824c7af0",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox Sexy::DDImage virtual method (RTTI slot 2; reads DirectDraw/D3D surface +0x70). Android has no DDImage."
+    },
+    {
+      "xbox": "0x82211c18",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox StorageManager::StorageFileOperation scalar deleting dtor (RTTI slot 0). Android has no StorageFileOperation."
+    },
+    {
+      "xbox": "0x8259c5c8",
+      "rejected_name": "*",
+      "no_counterpart": true,
+      "evidence": "Xbox FEAST::CPrsParser virtual method (RTTI slot 4; loads 'start' and calls 8259c3e0). Android has no FEAST parser."
+    }
+  ]
+}

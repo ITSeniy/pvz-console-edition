@@ -561,11 +561,15 @@ def extend_classes(image, features, seeds, layouts, baseline=None, libraries=Non
     for row in layouts:
         cls = 'Sexy::Widget' if row['class'] == 'Widget' else row['class']
         off = int(row['offset'], 16)
-        key = access(int(row['evidence_address'], 16), off)
-        if off > 0x20 and key[1]:
-            signatures[cls].add(key)
-            witnesses[cls][key].append({'layout_instruction': row['evidence_address'],
-                                         'layout_function': row['evidence_function']})
+        for addr_str in row['evidence_address'].split('|'):
+            addr_str = addr_str.strip()
+            if not addr_str:
+                continue
+            key = access(int(addr_str, 16), off)
+            if off > 0x20 and key[1]:
+                signatures[cls].add(key)
+                witnesses[cls][key].append({'layout_instruction': addr_str,
+                                             'layout_function': row['evidence_function']})
     for a, seed in seeds.items():
         if a in libraries or seed['class'] in ('unknown', '<global>') or adjustments(seed) != {0}:
             continue
@@ -1497,18 +1501,31 @@ def main():
                              if split_name(r['name'])[0] in ('', 'Sexy')})
     pc_classes, pc_methods = pc_index(inputs, global_methods)
     print('Analyzing reachable PPC code...', flush=True)
-    # Freeze the accepted T11 analysis, including its conservative call effects.
+    # Freeze the accepted T11 analysis (150 pre-T24 names), including its conservative call effects.
+    t24_kinds = {
+        'ordered-named-callees', 'shared-named-callees', 'vtable-base-or-rare-callee',
+        'vtable-rare-callee', 'aligned-caller-sequence', 'shared-matched-callers',
+        'unique-reachable-strings', 'shared-reachable-strings',
+        'unique-semantic-integers', 'unique-semantic-integer-pair',
+        'unique-semantic-floats', 'unique-semantic-float-pair',
+        'intrinsic-xbox-class-match',
+    }
+    pre_t24_names = {
+        a: r for a, r in names.items()
+        if r['method'] != 'propagated' and not ({s.get('kind') for s in json.loads(r['evidence']).get('signals', [])} & t24_kinds)
+    }
     seed_features = {a: seed_analyze(image, a) for a in image.funcs}
+    t11_seeds = classify(image, seed_features, pre_t24_names)
     seeds = classify(image, seed_features, names)
     previous_low_contexts = defaultdict(set)
-    for a, seed in seeds.items():
+    for a, seed in t11_seeds.items():
         if seed['class'] in ('unknown', '<global>'):
             continue
         for _, target in seed_features[a]['this_calls']:
             if target != a:
                 previous_low_contexts[target].add(seed['class'])
     previous_low = {a: next(iter(owners)) for a, owners in previous_low_contexts.items()
-                    if len(owners) == 1 and seeds[a]['class'] == 'unknown' and region(a) in ('game', 'sexy')}
+                    if len(owners) == 1 and t11_seeds[a]['class'] == 'unknown' and region(a) in ('game', 'sexy')}
     # Save routines are shared assembly sequences: bl often enters their
     # INTERIOR (e.g. 825FC808), absent from pvz_funcs.h. Test all direct bl
     # targets, not just generated function starts.
@@ -1523,8 +1540,8 @@ def main():
             anchors[a] = seed
     libraries, library_stats = library_regions(image, features, anchors, names)
     print('Embedded libraries: '+packed(library_stats['families']), flush=True)
-    classified, classification_stats = extend_classes(image, features, anchors, layouts, seeds, libraries)
-    classification_stats['new_vtable_store_anchors'] = sum(seeds[a]['class'] == 'unknown' and
+    classified, classification_stats = extend_classes(image, features, anchors, layouts, t11_seeds, libraries)
+    classification_stats['new_vtable_store_anchors'] = sum(t11_seeds[a]['class'] == 'unknown' and
                                                           anchors[a]['class'] != 'unknown' for a in image.funcs)
     for a, item in classified.items():
         if a in previous_low:
