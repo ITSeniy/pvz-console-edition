@@ -1,7 +1,7 @@
 [CmdletBinding(DefaultParameterSetName='Deterministic')]
 param([ValidateRange(1,3)][int]$Repeats = 2, [string[]]$Modes = @('pc','console'),
     [string]$Baseline = 'runtime-data/zen-shop-probe-user',
- [ValidateSet('b001','b002','b003','b005','b008','b010','b013','b014','b017','b018','b009','b020','b028','b036','b037','b038','b040')][string[]]$NativeBatches=@(),
+ [ValidateSet('b001','b002','b003','b005','b008','b010','b013','b014','b017','b018','b009','b020','b028','b036','b037','b038','b040','b006','b012','b035','b039')][string[]]$NativeBatches=@(),
  [Parameter(ParameterSetName='Deterministic')][switch]$Deterministic,
  [Parameter(Mandatory=$true,ParameterSetName='WallClock')][switch]$WallClock)
 $ErrorActionPreference = 'Stop'
