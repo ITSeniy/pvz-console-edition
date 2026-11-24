@@ -91,7 +91,8 @@ void Open() {
 }
 rex::graphics::GraphicsSystem* Graphics() {
   auto* runtime = rex::Runtime::instance();
-  auto* graphics = runtime ? dynamic_cast<rex::graphics::GraphicsSystem*>(runtime->graphics_system()) : nullptr;
+  // static_cast avoids RTTI typeinfo dependency on librexruntime.so (Linux -fno-rtti).
+  auto* graphics = runtime ? static_cast<rex::graphics::GraphicsSystem*>(runtime->graphics_system()) : nullptr;
   if (!graphics) throw std::runtime_error("T22 requires the Xenos graphics system");
   return graphics;
 }

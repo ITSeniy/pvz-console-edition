@@ -27,6 +27,7 @@ if errorlevel 1 exit /b 1
 set "PVZ_CMAKE=%PVZ_VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 set "PVZ_NINJA=%PVZ_VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
 set "PVZ_CLANG=%PVZ_VS%\VC\Tools\Llvm\x64\bin\clang-cl.exe"
+if not exist "%PVZ_CLANG%" if exist "%ProgramFiles%\LLVM\bin\clang-cl.exe" set "PVZ_CLANG=%ProgramFiles%\LLVM\bin\clang-cl.exe"
 if "%1"=="configure" (
     "%PVZ_CMAKE%" -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DCMAKE_CXX_COMPILER=%PVZ_CLANG%" "-DCMAKE_MAKE_PROGRAM=%PVZ_NINJA%" "-DCMAKE_PREFIX_PATH=%CD%\tools\rexglue-sdk\win-amd64" -DREXSDK_VERSION=0.10.0
 ) else if "%1"=="test" (
