@@ -79,6 +79,11 @@ set(PVZ_SOURCES
     src/pc_game_fixes.cpp
     src/audio_fixes.cpp
     src/audio_diagnostics.cpp
+    src/audio/audio_seam.cpp
+    src/audio/xma_decoder.cpp
+    src/audio/xm_decoder.cpp
+    src/audio/ogg_decoder.cpp
+    src/audio/sdl_mixer.cpp
     src/seed_image_fixes.cpp
     src/startup_video.cpp
 )
@@ -90,7 +95,49 @@ set_source_files_properties(src/native/render_trace.cpp PROPERTIES COMPILE_DEFIN
 # Present chain: render_seam_trace.cpp (T21 counters) -> frame_capture.cpp
 # (T22 step capture) -> startup_video.cpp (paced body). One hook per address.
 set_source_files_properties(src/startup_video.cpp PROPERTIES COMPILE_DEFINITIONS
-    "sub_822B2138=pvz_present_body")
+    "sub_822B2138=pvz_present_body;sub_822DB228=pvz_wmv_create_body;sub_822DAC58=pvz_wmv_render_body")
+set_source_files_properties(src/audio_diagnostics.cpp PROPERTIES COMPILE_DEFINITIONS
+    "__imp__XAudioSubmitRenderDriverFrame=pvz_xaudio_submit_body")
+
+# T30 audio seam wrappers on generated guest audio & FMOD functions (non-invasive to generated/).
+set_source_files_properties(generated/default/pvz_recomp.0.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82592D90=pvz_orig_82592D90")
+set_source_files_properties(generated/default/pvz_recomp.7.cpp PROPERTIES COMPILE_DEFINITIONS "sub_821C7638=pvz_orig_821C7638")
+set_source_files_properties(generated/default/pvz_recomp.8.cpp PROPERTIES COMPILE_DEFINITIONS "sub_825580C0=pvz_orig_825580C0")
+set_source_files_properties(generated/default/pvz_recomp.11.cpp PROPERTIES COMPILE_DEFINITIONS "sub_8254A668=pvz_orig_8254A668")
+set_source_files_properties(generated/default/pvz_recomp.15.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82558BB0=pvz_orig_82558BB0")
+set_source_files_properties(generated/default/pvz_recomp.16.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82558668=pvz_orig_82558668")
+set_source_files_properties(generated/default/pvz_recomp.17.cpp PROPERTIES COMPILE_DEFINITIONS "sub_823B7700=pvz_orig_823B7700")
+set_source_files_properties(generated/default/pvz_recomp.33.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82559C10=pvz_orig_82559C10")
+set_source_files_properties(generated/default/pvz_recomp.35.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82558418=pvz_orig_82558418")
+set_source_files_properties(generated/default/pvz_recomp.37.cpp PROPERTIES COMPILE_DEFINITIONS "sub_825587E0=pvz_orig_825587E0;sub_823B76A0=pvz_orig_823B76A0")
+set_source_files_properties(generated/default/pvz_recomp.38.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82557FE8=pvz_orig_82557FE8")
+set_source_files_properties(generated/default/pvz_recomp.39.cpp PROPERTIES COMPILE_DEFINITIONS "sub_8254A7B8=pvz_orig_8254A7B8")
+set_source_files_properties(generated/default/pvz_recomp.43.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82558A50=pvz_orig_82558A50")
+set_source_files_properties(generated/default/pvz_recomp.50.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82592BD8=pvz_orig_82592BD8;sub_82557E78=pvz_orig_82557E78")
+set_source_files_properties(generated/default/pvz_recomp.58.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82558288=pvz_orig_82558288")
+set_source_files_properties(generated/default/pvz_recomp.60.cpp PROPERTIES COMPILE_DEFINITIONS "sub_8254A2E8=pvz_orig_8254A2E8;sub_8254A4E8=pvz_orig_8254A4E8")
+set_source_files_properties(generated/default/pvz_recomp.62.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82558898=pvz_orig_82558898;sub_823B7AD0=pvz_orig_823B7AD0")
+set_source_files_properties(generated/default/pvz_recomp.64.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82592DF0=pvz_orig_82592DF0")
+set_source_files_properties(generated/default/pvz_recomp.73.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82593148=pvz_orig_82593148")
+set_source_files_properties(generated/default/pvz_recomp.74.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82592E90=pvz_orig_82592E90")
+set_source_files_properties(generated/default/pvz_recomp.84.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82593038=pvz_orig_82593038")
+set_source_files_properties(generated/default/pvz_recomp.86.cpp PROPERTIES COMPILE_DEFINITIONS "sub_823B7A20=pvz_orig_823B7A20")
+set_source_files_properties(generated/default/pvz_recomp.87.cpp PROPERTIES COMPILE_DEFINITIONS "sub_824E50C0=pvz_orig_824E50C0")
+set_source_files_properties(generated/default/pvz_recomp.88.cpp PROPERTIES COMPILE_DEFINITIONS "sub_825584D8=pvz_orig_825584D8")
+set_source_files_properties(generated/default/pvz_recomp.89.cpp PROPERTIES COMPILE_DEFINITIONS "sub_823B78E0=pvz_orig_823B78E0")
+set_source_files_properties(generated/default/pvz_recomp.90.cpp PROPERTIES COMPILE_DEFINITIONS "sub_822DAC48=pvz_orig_822DAC48")
+set_source_files_properties(generated/default/pvz_recomp.94.cpp PROPERTIES COMPILE_DEFINITIONS "sub_821C81F0=pvz_orig_821C81F0")
+set_source_files_properties(generated/default/pvz_recomp.95.cpp PROPERTIES COMPILE_DEFINITIONS "sub_8254ACD8=pvz_orig_8254ACD8;sub_8254A360=pvz_orig_8254A360;sub_82592E58=pvz_orig_82592E58")
+set_source_files_properties(generated/default/pvz_recomp.97.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82592FB8=pvz_orig_82592FB8")
+set_source_files_properties(generated/default/pvz_recomp.103.cpp PROPERTIES COMPILE_DEFINITIONS "sub_823B7A38=pvz_orig_823B7A38;sub_823B79A8=pvz_orig_823B79A8")
+set_source_files_properties(generated/default/pvz_recomp.106.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82592F48=pvz_orig_82592F48;sub_82558AE8=pvz_orig_82558AE8")
+set_source_files_properties(generated/default/pvz_recomp.107.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82592AF8=pvz_orig_82592AF8")
+set_source_files_properties(generated/default/pvz_recomp.109.cpp PROPERTIES COMPILE_DEFINITIONS "sub_823B7520=pvz_orig_823B7520")
+set_source_files_properties(generated/default/pvz_recomp.110.cpp PROPERTIES COMPILE_DEFINITIONS "sub_8254ABD8=pvz_orig_8254ABD8;sub_8254A558=pvz_orig_8254A558;sub_8254A3C0=pvz_orig_8254A3C0;sub_82558978=pvz_orig_82558978")
+set_source_files_properties(generated/default/pvz_recomp.111.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82592B80=pvz_orig_82592B80")
+set_source_files_properties(generated/default/pvz_recomp.112.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82557F50=pvz_orig_82557F50")
+set_source_files_properties(generated/default/pvz_recomp.113.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82558598=pvz_orig_82558598")
+set_source_files_properties(generated/default/pvz_recomp.116.cpp PROPERTIES COMPILE_DEFINITIONS "sub_82558DE0=pvz_orig_82558DE0")
 set_source_files_properties(src/frame_capture.cpp PROPERTIES COMPILE_DEFINITIONS
     "sub_822B2138=pvz_present_capture;t22_original_present=pvz_present_body")
 set_source_files_properties(src/native/b020_resource_manager.cpp PROPERTIES COMPILE_DEFINITIONS
@@ -170,6 +217,16 @@ if(BUILD_TESTING)
     add_executable(replay_event_test tests/replay_event_test.cpp)
     target_include_directories(replay_event_test PRIVATE src)
     add_test(NAME replay_event COMMAND replay_event_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/replays)
+    add_executable(native_audio_test
+        tests/native_audio_test.cpp
+        src/audio/xma_decoder.cpp
+        src/audio/xm_decoder.cpp
+        src/audio/ogg_decoder.cpp
+        src/audio/sdl_mixer.cpp)
+    target_include_directories(native_audio_test PRIVATE src)
+    target_link_libraries(native_audio_test PRIVATE rex::runtime)
+    rexglue_apply_target_settings(native_audio_test)
+    add_test(NAME native_audio COMMAND native_audio_test)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME frame_compare COMMAND ${Python3_EXECUTABLE} -I
@@ -178,6 +235,8 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/analyze_render_seam.py --self-test)
         add_test(NAME render_seam_static COMMAND ${Python3_EXECUTABLE} -I
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/analyze_render_seam.py --check)
+        add_test(NAME audio_seam_static COMMAND ${Python3_EXECUTABLE} -I
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/analyze_audio_seam.py --check)
         add_test(NAME render_trace_parser COMMAND ${Python3_EXECUTABLE} -I
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_render_traces.py --self-test)
         file(GLOB PVZ_SYNTHETIC_GENERATED CONFIGURE_DEPENDS generated/default/pvz_recomp.*.cpp)

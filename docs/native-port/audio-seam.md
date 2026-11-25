@@ -132,3 +132,38 @@ XAudio Render Driver Client. Вступительный ролик WMV испо�
 3. **Аудит обходов на запуске:** runtime-счётчик входов XDK (`XAudioSubmitRenderDriverFrame`,
    `XMACreateContext`, `XMedia2CreateXmvPlayer`) вне стека нативного шва — аналог `--check-audit`
    из T21.
+
+## 7. Реализация шва и верификация T30
+
+В задаче T30 выбранный командный шов (`Sexy::FModSoundManager`, `Sexy::FModSoundInstance`,
+`Sexy::FModMusicInterface`, `0x821C7638`, `0x821C81F0`, `0x824E50C0` и граница WMV
+`0x822DB228`/`0x822DAC58`/`0x822DAC48`) реализован под флагом `--pvz_native_audio=true`
+(по умолчанию `false`, либо переменная окружения `PVZ_NATIVE_AUDIO=1` для неизменяемых скриптов регрессии) в `src/audio/`:
+
+- **Stage A (трасса и аудит):** `src/audio/audio_seam.cpp` пишет детерминированный JSONL через
+  `--pvz_audio_seam_trace=<file>` (+ `--pvz_audio_seam_max_step=<N>`) с шаговыми метками и
+  учётом потоков (`LoadingThread` при `step=0`), а `--pvz_audio_audit=true` выводит счётчики
+  `PvZ AudioSeam Audit` (`seam_calls`, `fmod_bypass`, `xaudio_submit`, `xma_create`, `wmv_*`).
+- **Stage B (нативный SDL3-бэкенд):**
+  - `src/audio/xma_decoder.cpp` — парсер RIFF/WAVE (`0x0166` XMA2, `0x0165` XMA1, `0x0001` PCM)
+    с декодированием через `rex::audio::XmaContext` из ReXGlue SDK без правки SDK.
+  - `src/audio/xm_decoder.cpp` — чистая реализация парсера и 48 кГц микшера FastTracker II XM
+    (1.04) с поддержкой per-channel gain (`0x821C7638`) и `GetOrder`/`SetOrder` (`0x821C81F0`).
+  - `src/audio/ogg_decoder.cpp` — чистая реализация декодера Ogg Vorbis I без сторонних
+    GPL/LGPL-зависимостей (`N/4`-FFT IMDCT).
+  - `src/audio/sdl_mixer.cpp` — потокобезопасный микшер `MixerCore` (32 SFX-голоса, громкость,
+    панорама, `pitch`, зацикливание, музыкальные треки + fade) на `SDL_AudioStream` (`48000 Hz`,
+    stereo `f32`). При активном `--pvz_native_audio=true` вызовы инициализации/потоков FMOD Ex
+    (`0x823B7520..0x823B7AD0`) глушатся во избежание параллельного воспроизведения и эха.
+- **Уточнённые ABI в ходе T30:**
+  - `PakInterface::GetFilePtr` (`0x824B2D20`) использует глобальный указатель `0x828A3498`.
+  - В `FModSoundManager` (vtable `0x82071A5C`) слоты 7, 8, 10 (`0x8261DF00`) являются no-op заглушками;
+    `0x824E50C0` создаёт мастеринг-голос XAudio2 до `FMOD::System_Create` (`0x823B7520`).
+  - В `Music::GetMusicOrder` / `0x821C81F0` старшие 16 бит — `row`, младшие — `order`;
+    `sub_82558668` (`FadeIn`), `sub_825587E0` (`FadeOut`) и `sub_82557F50` проверены по генерату.
+- **Fallback для вступительного WMV (`PopCap_Logo_MedQual_720p.wmv`):**
+  декодирование и аудио-вывод интро остаются на встроенной связке XMedia2 → `SDLAudioSystem`
+  (через `XAudioSubmitRenderDriverFrame` во время `WmvStart..WmvStop`). В окне проигрывания
+  ролика (`--pvz_skip_intro=false`) нативный `SDL_AudioStream` выводит тишину (`rms=0.000000`),
+  а после `WmvStop ("ended")` музыка и SFX меню сразу стартуют через нативный SDL3-бэкенд без наложения.
+
