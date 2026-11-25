@@ -59,10 +59,11 @@ struct HostVertex {
   float uv[2];   // u, v
 };
 
-// Converts big-endian 32-byte Xenos vertices to host-endian HostVertex triangles
-// (expanding primitive 4=trilist, 5=trifan, 6=tristrip into a flat triangle list).
+// Converts big-endian Xenos vertices (32-byte standard or 20-byte XMV) to host-endian HostVertex
+// triangles (expanding primitive 4=trilist, 5=trifan, 6=tristrip into a flat triangle list).
 void ExpandVerticesToTriangleList(const uint8_t* vertices_be, uint32_t vertex_count,
-                                  uint32_t primitive_type, std::vector<HostVertex>& out_vertices);
+                                  uint32_t primitive_type, std::vector<HostVertex>& out_vertices,
+                                  uint32_t vertex_stride = 32);
 
 // Decoded blend & depth state from gp_regs[0..1].
 struct DecodedBlendState {
@@ -111,5 +112,11 @@ inline float ReadBEF32(const uint8_t* p) {
 
 // Fast 64-bit FNV-1a hash for in-process texture content caching.
 uint64_t FastHash64(const void* data, size_t size, uint64_t seed = 14695981039346656037ull);
+
+// Dirty-tracking cache reuse predicate for live texture extraction.
+inline bool ShouldReuseLiveTexture(bool dirty, const std::array<uint32_t, 6>& cached_fetch,
+                                   const std::array<uint32_t, 6>& current_fetch, bool has_spans) {
+  return !dirty && has_spans && cached_fetch == current_fetch;
+}
 
 }  // namespace pvz::render

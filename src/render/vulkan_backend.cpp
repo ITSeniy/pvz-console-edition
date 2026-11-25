@@ -298,7 +298,8 @@ class VulkanBackend final : public ISeamSink {
 
     // Decode vertices, uniforms, blend, depth, and upload any new textures through the
     // portable Xenos pipeline so resource management and state mapping match D3D12.
-    ExpandVerticesToTriangleList(cmd.vertices_be, cmd.vertex_count, cmd.primitive_type, verts_scratch_);
+    ExpandVerticesToTriangleList(cmd.vertices_be, cmd.vertex_count, cmd.primitive_type,
+                                 verts_scratch_, cmd.vertex_stride);
     DrawUniforms uniforms{};
     FillDrawUniforms(cmd, inject_error_, uniforms);
     (void)MapVkBlendFactor(DecodeBlendState(cmd.gp_regs[1]).c_src, false);

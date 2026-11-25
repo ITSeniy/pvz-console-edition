@@ -181,6 +181,40 @@ int main() {
           "MockSeamSink call counts");
   }
 
+  // 9. 20-byte WMV/XMV vertex layout (FLOAT3 pos @ 0, FLOAT2 uv @ 12; vertex_stride=20).
+  {
+    std::vector<uint8_t> vb20;
+    const float coords[4][5] = {
+        {-1.0f, 1.0f, 0.0f, 0.0f, 0.0f},
+        {1.0f, 1.0f, 0.0f, 1.0f, 0.0f},
+        {1.0f, -1.0f, 0.5f, 1.0f, 1.0f},
+        {-1.0f, -1.0f, 0.5f, 0.0f, 1.0f},
+    };
+    for (const auto& v : coords) {
+      for (float f : v) PushBEF32(vb20, f);
+    }
+    std::vector<HostVertex> out;
+    ExpandVerticesToTriangleList(vb20.data(), 4, 5, out, 20);  // Triangle fan -> 6 verts
+    Check(out.size() == 6, "20B XMV fan of 4 expands to 6 vertices");
+    Check(out[0].pos[0] == -1.0f && out[0].pos[1] == 1.0f && out[0].pos[2] == 0.0f && out[0].pos[3] == 1.0f,
+          "20B XMV vertex 0 position + w=1");
+    Check(out[0].col[0] == 1.0f && out[0].col[1] == 1.0f && out[0].col[2] == 1.0f && out[0].col[3] == 1.0f,
+          "20B XMV vertex 0 defaults to opaque white color");
+    Check(out[4].uv[0] == 1.0f && out[4].uv[1] == 1.0f && out[5].uv[0] == 0.0f && out[5].uv[1] == 1.0f,
+          "20B XMV UV mapping on second triangle");
+    Check(DrawCmd{}.vertex_stride == 32, "DrawCmd default vertex_stride == 32");
+  }
+
+  // 10. Dirty-tracking texture cache reuse predicate.
+  {
+    const std::array<uint32_t, 6> f0{0x10u, 0x20u, 0x30u, 0x40u, 0x50u, 0x60u};
+    const std::array<uint32_t, 6> f1{0x10u, 0x21u, 0x30u, 0x40u, 0x50u, 0x60u};
+    Check(!ShouldReuseLiveTexture(true, f0, f0, true), "Dirty entry forces re-extract");
+    Check(ShouldReuseLiveTexture(false, f0, f0, true), "Clean entry with matching fetch reuses cache");
+    Check(!ShouldReuseLiveTexture(false, f0, f1, true), "Header change invalidates clean entry");
+    Check(!ShouldReuseLiveTexture(false, f0, f0, false), "Empty spans invalidates clean entry");
+  }
+
   if (g_failures > 0) {
     std::cerr << "native_render_test FAILED with " << g_failures << " errors\n";
     return 1;

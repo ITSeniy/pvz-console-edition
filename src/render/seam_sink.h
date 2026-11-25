@@ -157,7 +157,8 @@ struct DrawCmd {
   uint64_t depth_id = 0;
   uint32_t primitive_type = 4;  // 4=trilist, 5=trifan, 6=tristrip
   uint32_t vertex_count = 0;
-  const uint8_t* vertices_be = nullptr;  // 32-byte stride big-endian vertices
+  uint32_t vertex_stride = 32;  // 32-byte standard or 20-byte XMV (FLOAT3 + FLOAT2)
+  const uint8_t* vertices_be = nullptr;  // Big-endian vertices
   uint32_t texture_count = 0;
   std::array<TextureBinding, 3> textures{};
   SamplerState sampler{};

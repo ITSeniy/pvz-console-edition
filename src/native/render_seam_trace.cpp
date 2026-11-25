@@ -136,7 +136,7 @@ std::map<uint64_t, uint32_t> live_rt_by_id;  // rt/<id> -> guest ptr (or 0 if fi
 
 struct LiveTextureCacheEntry {
   std::array<uint32_t, 6> fetch{};
-  uint64_t raw_hash = 0;
+  bool dirty = true;
   uint64_t content_key = 0;
   uint32_t width = 0, height = 0, format = 0, endian = 0, swizzle = 0, mip_min = 0, mip_max = 0;
   bool tiled = false;
@@ -145,6 +145,13 @@ struct LiveTextureCacheEntry {
   std::vector<Span> spans;
 };
 std::unordered_map<uint32_t, LiveTextureCacheEntry> live_textures;
+
+void MarkLiveTextureDirty(uint32_t texture) {
+  if (!texture) return;
+  if (auto it = live_textures.find(texture); it != live_textures.end()) {
+    it->second.dirty = true;
+  }
+}
 
 bool LiveSinkActive() {
   return pvz::render::IsNativeRenderActive();
@@ -930,16 +937,12 @@ pvz::render::TextureBinding BuildLiveTexture(pvz::render::ISeamSink* sink, uint8
   const auto* base_src = rex::system::kernel_memory()->TranslatePhysical(base_phys);
 
   const std::array<uint32_t, 6> fetch_arr{fetch0, fetch1, size, fetch3, fetch4, fetch5};
-  // Fast raw guest-memory hash avoids redundant detiling when pixels have not changed.
-  const uint32_t raw_rows_for_hash = tiled ? AlignUp(rows, 32) : rows;
-  const size_t hash_len = static_cast<size_t>(std::min<uint64_t>(uint64_t(base_stride_check) * raw_rows_for_hash, 64 * 1024 * 1024));
-  uint64_t raw_h = pvz::render::FastHash64(base_src, hash_len);
   const uint32_t max_possible_mip = Log2Ceil(std::max(width, height));
   const uint32_t clamped_mip_max = std::min(mip_max, max_possible_mip);
   const uint32_t mip_addr_bits = fetch5 >> 12;
 
   auto& entry = live_textures[texture];
-  if (entry.fetch == fetch_arr && entry.raw_hash == raw_h && !entry.spans.empty()) {
+  if (pvz::render::ShouldReuseLiveTexture(entry.dirty, entry.fetch, fetch_arr, !entry.spans.empty())) {
     out.valid = true;
     out.content_key = entry.content_key;
     out.mips.reserve(entry.spans.size());
@@ -950,7 +953,7 @@ pvz::render::TextureBinding BuildLiveTexture(pvz::render::ISeamSink* sink, uint8
   }
 
   entry.fetch = fetch_arr;
-  entry.raw_hash = raw_h;
+  entry.dirty = false;
   entry.width = width;
   entry.height = height;
   entry.format = format;
@@ -1052,12 +1055,34 @@ void LiveClear(const PPCContext& c, uint8_t* b) {
   sink->OnClear(cmd);
 }
 
-void LiveDraw(const PPCContext& c, uint8_t* b) {
+void LiveDraw(const PPCContext& c, uint8_t* b, bool from_vb) {
   auto* sink = pvz::render::GetNativeRenderSink();
   if (!sink) return;
-  const uint64_t size = uint64_t(c.r5.u32) * c.r7.u32;
-  if (size > 16 * 1024 * 1024 || !c.r6.u32 || c.r7.u32 != 32 || c.r5.u32 < 3) return;
   const uint32_t device = c.r3.u32;
+  const uint32_t prim_type = c.r4.u32;
+  uint32_t vertex_count = 0;
+  uint32_t stride = 32;
+  const uint8_t* verts_be = nullptr;
+  if (!from_vb) {
+    vertex_count = c.r5.u32;
+    stride = c.r7.u32;
+    const uint64_t size = uint64_t(vertex_count) * stride;
+    if (size > 16 * 1024 * 1024 || !c.r6.u32 || stride != 32 || vertex_count < 3) return;
+    verts_be = b + c.r6.u32;
+  } else {
+    const uint32_t start_vertex = c.r5.u32;
+    vertex_count = c.r6.u32;
+    if (vertex_count < 3) return;
+    const uint32_t vb = Read(b, device + 0x315c);
+    stride = uint32_t(b[device + 0x31a0]) * 4;
+    if (!vb || (stride != 20 && stride != 32)) return;
+    const uint64_t size = uint64_t(vertex_count) * stride;
+    if (size > 16 * 1024 * 1024) return;
+    const uint32_t fetch0 = Read(b, device + 0x778);
+    const uint32_t vb_phys = (fetch0 & ~3u) + start_vertex * stride;
+    verts_be = rex::system::kernel_memory()->TranslatePhysical(vb_phys);
+    if (!verts_be) return;
+  }
   const uint32_t active_rt0 = Read(b, device + 0x3148);
   if (!active_rt0) return;
 
@@ -1079,9 +1104,10 @@ void LiveDraw(const PPCContext& c, uint8_t* b) {
   cmd.ps = ps_id;
   cmd.target_id = EnsureLiveRt(sink, b, active_rt0, RtSpec::Role::ColorSurface);
   cmd.depth_id = active_ds ? EnsureLiveRt(sink, b, active_ds, RtSpec::Role::DepthSurface) : 0;
-  cmd.primitive_type = c.r4.u32;
-  cmd.vertex_count = c.r5.u32;
-  cmd.vertices_be = b + c.r6.u32;
+  cmd.primitive_type = prim_type;
+  cmd.vertex_count = vertex_count;
+  cmd.vertex_stride = stride;
+  cmd.vertices_be = verts_be;
   cmd.constants_be = b + device + 0x780;
   for (uint32_t i = 0; i < 12; ++i) cmd.gp_regs[i] = Read(b, device + 0x2934 + i * 4);
   if ((depth_ctrl & 7) == 0) cmd.gp_regs[3] = 0;
@@ -1197,8 +1223,33 @@ void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) {
   const bool tracing = pvz::native::RenderSeamTracing();
   const bool live = LiveSinkActive();
   if (!tracing && !live) { body(c, b); return; }
-  struct Depth { Depth() { ++xdk_depth; } ~Depth() { --xdk_depth; } } guard;
+  const bool bypass_xenos = !tracing && pvz::render::IsBypassXenos();
   const uint32_t in_r3 = c.r3.u32;
+  if (bypass_xenos) {
+    auto sync_writeback = [&](uint32_t device) {
+      if (!device) return;
+      const uint32_t wb = Read(b, device + 10896);
+      if (wb) {
+        const uint32_t fence = Read(b, device + 10908);
+        *reinterpret_cast<volatile uint32_t*>(b + wb) = std::byteswap(fence);
+      }
+    };
+    if constexpr (Address == 0x822B5B00) {
+      sync_writeback(in_r3);
+      c.r3.u64 = in_r3 ? Read(b, in_r3 + 48) : 0;
+      return;
+    } else if constexpr (Address == 0x822B5C00) {
+      const uint32_t fence = in_r3 ? Read(b, in_r3 + 10908) : 0;
+      if (in_r3) *reinterpret_cast<volatile uint32_t*>(b + in_r3 + 10928) = std::byteswap(fence);
+      sync_writeback(in_r3);
+      c.r3.u64 = fence;
+      return;
+    } else if constexpr (Address == 0x822B4D00) {
+      sync_writeback(in_r3);
+      return;
+    }
+  }
+  struct Depth { Depth() { ++xdk_depth; } ~Depth() { --xdk_depth; } } guard;
   const bool in_canvas_or_tex_ctor = (scopes.end() != std::find(scopes.begin(), scopes.end(), 0x824DE320)) ||
                                      (scopes.end() != std::find(scopes.begin(), scopes.end(), 0x824E5E40));
   const uint32_t present_tex = (Address == 0x822B2138) ? c.r4.u32 : 0;
@@ -1208,9 +1259,9 @@ void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) {
       auto& n = xdk_counts[Address]; ++n.calls;
       if (scopes.empty() && xdk_depth == 1) { ++n.outside; ++n.outside_lr[uint32_t(c.lr)]; }
     }
-    if constexpr (Address == 0x826156D0) {
-      if (tracing) Draw(c, b);
-      if (live) LiveDraw(c, b);
+    if constexpr (Address == 0x826156D0 || Address == 0x82615718) {
+      if (tracing && Address == 0x826156D0) Draw(c, b);
+      if (live) LiveDraw(c, b, Address == 0x82615718);
     }
     if constexpr (Address == 0x822AFE30) {
       if (!c.r4.u32) throw std::runtime_error("T21 null viewport");
@@ -1352,6 +1403,11 @@ void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) {
     }
   }
 
+  if constexpr (Address == 0x826156D0 || Address == 0x82615718 ||
+                Address == 0x822B1740 || Address == 0x822BC9A8) {
+    if (bypass_xenos) return;
+  }
+
   // Capture shader binary hash before CreateVertexShader/CreatePixelShader constructs the object.
   std::string pending_shader;
   if constexpr (Address == 0x822B4478) {
@@ -1364,6 +1420,10 @@ void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) {
   const uint32_t cs_fmt = (Address == 0x822C7670) ? (c.r5.u32 & 0x3f) : 0;
   const uint32_t cs_msaa = (Address == 0x822C7670) ? c.r6.u32 : 0;
   const uint32_t cs_edram = (Address == 0x822C7670 && c.r7.u32) ? Read(b, c.r7.u32) : 0;
+  const uint32_t dirty_tex =
+      (Address == 0x822C5B28 || Address == 0x82617C48 || Address == 0x82617CB8) ? in_r3
+      : (Address == 0x822C5B40 && in_r3) ? Read(b, in_r3 + 24)
+      : 0;
 
   body(c, b);
 
@@ -1380,9 +1440,13 @@ void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) {
       RegisterRt(c.r3.u32, std::move(spec));
     }
   } else if constexpr (Address == 0x822C7550) {
+    if (live && c.r3.u32) MarkLiveTextureDirty(c.r3.u32);
     if (c.r3.u32 && in_canvas_or_tex_ctor) {
       RegisterRt(c.r3.u32, SpecFromTexture(b, c.r3.u32));
     }
+  } else if constexpr (Address == 0x822C5B28 || Address == 0x822C5B40 ||
+                       Address == 0x82617C48 || Address == 0x82617CB8) {
+    if (live && dirty_tex) MarkLiveTextureDirty(dirty_tex);
   } else if constexpr (Address == 0x822B7928) {
     if (in_r3 && c.r3.u32 == 0) {
       vs_names.erase(in_r3);
@@ -1595,6 +1659,7 @@ XDK(822B3EF0)
 XDK(822B3FF8)
 XDK(822B4290)
 XDK(822B4478)
+XDK(822B4D00)
 XDK(822B4E30)
 XDK(822B5B00)
 XDK(822B5C00)
@@ -1613,6 +1678,7 @@ XDK(822C77A8)
 XDK(822C7840)
 XDK(822C78B0)
 XDK(826156D0)
+XDK(82615718)
 XDK(82617A38)
 XDK(82617C48)
 XDK(82617CB8)
