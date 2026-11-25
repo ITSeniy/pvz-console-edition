@@ -21,9 +21,7 @@ namespace pvz::render {
 
 namespace {
 
-constexpr uint32_t kShadowWidth = 1280;
-constexpr uint32_t kShadowHeight = 720;
-constexpr VkDeviceSize kStagingSize = 16 * 1024 * 1024;  // 16 MiB
+constexpr VkDeviceSize kStagingSize = 64 * 1024 * 1024;  // 64 MiB (fits up to 4K RGBA8 readback)
 
 VkBlendFactor MapVkBlendFactor(uint32_t factor, bool is_alpha) {
   switch (factor) {
@@ -204,12 +202,9 @@ class VulkanBackend final : public ISeamSink {
     if (dfn.vkCreatePipelineLayout(dev, &pl_ci, nullptr, &pipeline_layout_) != VK_SUCCESS)
       return false;
 
-    // 1280x720 shadow output image.
-    if (!CreateImage2D(kShadowWidth, kShadowHeight, 1, VK_FORMAT_R8G8B8A8_UNORM,
-                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                           VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                       VK_IMAGE_ASPECT_COLOR_BIT, VK_COMPONENT_SWIZZLE_IDENTITY,
-                       shadow_output_)) {
+    // Output image sized dynamically to TargetViewport.
+    active_tv_ = GetTargetViewport();
+    if (!EnsurePresentResources(active_tv_)) {
       return false;
     }
 
@@ -222,35 +217,19 @@ class VulkanBackend final : public ISeamSink {
     if (!initialized_ || desc.id == 0 || desc.width == 0 || desc.height == 0) return;
     if (rts_.contains(desc.id)) OnRtDestroyUnlocked(desc.id);
 
-    const bool is_depth = (desc.role == RtRole::kDepthSurface);
-    GpuImage img{};
-    const VkFormat fmt = is_depth ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_R8G8B8A8_UNORM;
-    const VkImageUsageFlags usage =
-        is_depth ? (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
-                 : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    const VkImageAspectFlags aspect =
-        is_depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
-                 : VK_IMAGE_ASPECT_COLOR_BIT;
-    if (!CreateImage2D(desc.width, desc.height, 1, fmt, usage, aspect,
-                       VK_COMPONENT_SWIZZLE_IDENTITY, img)) {
-      return;
-    }
+    const TargetViewport tv = GetTargetViewport();
+    active_tv_ = tv;
+    const bool is_main = IsMainScreenRt(desc);
+    const uint32_t phys_w = (is_main && !tv.IsNative720p()) ? tv.vp_w : desc.width;
+    const uint32_t phys_h = (is_main && !tv.IsNative720p()) ? tv.vp_h : desc.height;
 
-    EnsureCmdOpen();
-    TransitionImage(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, aspect);
-    if (is_depth) {
-      VkClearDepthStencilValue cdv{1.0f, 0};
-      VkImageSubresourceRange range{aspect, 0, 1, 0, 1};
-      pfn_cmd_clear_depth_stencil_(
-          cmd_buf_, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cdv, 1, &range);
-    } else {
-      VkClearColorValue ccv{};
-      VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-      vk_dev_->functions().vkCmdClearColorImage(
-          cmd_buf_, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &ccv, 1, &range);
-    }
-    rts_.emplace(desc.id, GpuRt{desc, img});
+    GpuRt rt{};
+    rt.desc = desc;
+    rt.phys_w = phys_w;
+    rt.phys_h = phys_h;
+    rt.is_main = is_main;
+    if (!InitRtResources(rt, /*clear_initial=*/true)) return;
+    rts_.emplace(desc.id, std::move(rt));
   }
 
   void OnRtDestroy(uint64_t rt_id) override {
@@ -262,6 +241,7 @@ class VulkanBackend final : public ISeamSink {
   void OnClear(const ClearCmd& cmd) override {
     std::lock_guard lock(mutex_);
     if (!initialized_) return;
+    EnsureMainRtSizesLocked(GetTargetViewport());
     EnsureCmdOpen();
     const auto& dfn = vk_dev_->functions();
 
@@ -302,6 +282,11 @@ class VulkanBackend final : public ISeamSink {
                                  verts_scratch_, cmd.vertex_stride);
     DrawUniforms uniforms{};
     FillDrawUniforms(cmd, inject_error_, uniforms);
+    const auto& rt = rt_it->second;
+    const PhysicalViewport pv = (rt.is_main && !active_tv_.IsNative720p())
+        ? ScaleLogicalViewport(active_tv_, cmd.vp_x, cmd.vp_y, cmd.vp_w, cmd.vp_h, rt.phys_w, rt.phys_h)
+        : PhysicalViewport{};
+    (void)pv;
     (void)MapVkBlendFactor(DecodeBlendState(cmd.gp_regs[1]).c_src, false);
     (void)MapVkBlendOp(DecodeBlendState(cmd.gp_regs[1]).c_op);
     (void)MapVkCompareOp(DecodeDepthState(cmd.gp_regs[0]).z_func);
@@ -325,24 +310,36 @@ class VulkanBackend final : public ISeamSink {
     GpuRt& src = sit->second;
     GpuRt& dst = dit->second;
     int32_t sx0 = 0, sy0 = 0;
-    int32_t copy_w = static_cast<int32_t>(std::min(src.desc.width, dst.desc.width));
-    int32_t copy_h = static_cast<int32_t>(std::min(src.desc.height, dst.desc.height));
+    int32_t copy_w = static_cast<int32_t>(std::min(src.phys_w, dst.phys_w));
+    int32_t copy_h = static_cast<int32_t>(std::min(src.phys_h, dst.phys_h));
     if (cmd.has_src_rect) {
-      sx0 = cmd.src_rect[0];
-      sy0 = cmd.src_rect[1];
-      copy_w = std::max(0, cmd.src_rect[2] - sx0);
-      copy_h = std::max(0, cmd.src_rect[3] - sy0);
+      if (src.is_main && !active_tv_.IsNative720p()) {
+        int32_t sx1 = 0, sy1 = 0;
+        ScaleLogicalRect(cmd.src_rect[0], cmd.src_rect[1], cmd.src_rect[2], cmd.src_rect[3],
+                         src.phys_w, src.phys_h, sx0, sy0, sx1, sy1);
+        copy_w = std::max(0, sx1 - sx0);
+        copy_h = std::max(0, sy1 - sy0);
+      } else {
+        sx0 = cmd.src_rect[0];
+        sy0 = cmd.src_rect[1];
+        copy_w = std::max(0, cmd.src_rect[2] - sx0);
+        copy_h = std::max(0, cmd.src_rect[3] - sy0);
+      }
     }
     int32_t dx0 = cmd.has_dst_point ? cmd.dst_point[0] : 0;
     int32_t dy0 = cmd.has_dst_point ? cmd.dst_point[1] : 0;
+    if (cmd.has_dst_point && dst.is_main && !active_tv_.IsNative720p()) {
+      int32_t dummy_x1 = 0, dummy_y1 = 0;
+      ScaleLogicalRect(dx0, dy0, dx0, dy0, dst.phys_w, dst.phys_h, dx0, dy0, dummy_x1, dummy_y1);
+    }
     if (sx0 < 0) { dx0 -= sx0; copy_w += sx0; sx0 = 0; }
     if (sy0 < 0) { dy0 -= sy0; copy_h += sy0; sy0 = 0; }
     if (dx0 < 0) { sx0 -= dx0; copy_w += dx0; dx0 = 0; }
     if (dy0 < 0) { sy0 -= dy0; copy_h += dy0; dy0 = 0; }
-    copy_w = std::min<int32_t>(copy_w, std::min<int32_t>(int32_t(src.desc.width) - sx0,
-                                                         int32_t(dst.desc.width) - dx0));
-    copy_h = std::min<int32_t>(copy_h, std::min<int32_t>(int32_t(src.desc.height) - sy0,
-                                                         int32_t(dst.desc.height) - dy0));
+    copy_w = std::min<int32_t>(copy_w, std::min<int32_t>(int32_t(src.phys_w) - sx0,
+                                                         int32_t(dst.phys_w) - dx0));
+    copy_h = std::min<int32_t>(copy_h, std::min<int32_t>(int32_t(src.phys_h) - sy0,
+                                                         int32_t(dst.phys_h) - dy0));
 
     if (copy_w > 0 && copy_h > 0) {
       TransitionImage(src.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -376,27 +373,38 @@ class VulkanBackend final : public ISeamSink {
   void OnPresent(const PresentCmd& cmd) override {
     std::lock_guard lock(mutex_);
     if (!initialized_) return;
+    const TargetViewport tv = GetTargetViewport();
+    EnsurePresentResources(tv);
     auto it = rts_.find(cmd.source_id);
     if (it != rts_.end()) {
       EnsureCmdOpen();
-      const uint32_t cw = std::min(it->second.desc.width, kShadowWidth);
-      const uint32_t ch = std::min(it->second.desc.height, kShadowHeight);
+      const uint32_t sw = it->second.phys_w ? it->second.phys_w : it->second.desc.width;
+      const uint32_t sh = it->second.phys_h ? it->second.phys_h : it->second.desc.height;
       TransitionImage(it->second.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
       TransitionImage(shadow_output_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
-      VkImageCopy region{};
-      region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-      region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-      region.extent = {cw, ch, 1};
-      pfn_cmd_copy_image_(
-          cmd_buf_, it->second.img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-          shadow_output_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+      if (tv.vp_x > 0 || tv.vp_y > 0 || tv.vp_w < tv.output_w || tv.vp_h < tv.output_h) {
+        VkClearColorValue black{};
+        black.float32[3] = 1.0f;
+        VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vk_dev_->functions().vkCmdClearColorImage(
+            cmd_buf_, shadow_output_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+      }
+      VkImageBlit blit{};
+      blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      blit.srcOffsets[1] = {int32_t(sw), int32_t(sh), 1};
+      blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      blit.dstOffsets[0] = {int32_t(tv.vp_x), int32_t(tv.vp_y), 0};
+      blit.dstOffsets[1] = {int32_t(tv.vp_x + tv.vp_w), int32_t(tv.vp_y + tv.vp_h), 1};
+      pfn_cmd_blit_image_(cmd_buf_, it->second.img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                          shadow_output_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                          (sw == tv.vp_w && sh == tv.vp_h) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
       has_presented_frame_ = true;
     }
     FlushAndWait();
     if (has_presented_frame_) {
       if (auto* presenter = GetNativePresenter()) {
         presenter->RefreshGuestOutput(
-            kShadowWidth, kShadowHeight, kShadowWidth, kShadowHeight,
+            shadow_output_w_, shadow_output_h_, shadow_output_w_, shadow_output_h_,
             [this](rex::ui::Presenter::GuestOutputRefreshContext& ctx) -> bool {
               auto& vk_ctx =
                   static_cast<rex::ui::vulkan::VulkanPresenter::VulkanGuestOutputRefreshContext&>(
@@ -423,9 +431,9 @@ class VulkanBackend final : public ISeamSink {
 
               VkImageBlit blit{};
               blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-              blit.srcOffsets[1] = {int32_t(kShadowWidth), int32_t(kShadowHeight), 1};
+              blit.srcOffsets[1] = {int32_t(shadow_output_w_), int32_t(shadow_output_h_), 1};
               blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-              blit.dstOffsets[1] = {int32_t(kShadowWidth), int32_t(kShadowHeight), 1};
+              blit.dstOffsets[1] = {int32_t(shadow_output_w_), int32_t(shadow_output_h_), 1};
               pfn_cmd_blit_image_(cmd_buf_, shadow_output_.image,
                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst_img,
                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
@@ -451,6 +459,7 @@ class VulkanBackend final : public ISeamSink {
             });
       }
     }
+    EnsureMainRtSizesLocked(GetTargetViewport());
   }
 
   bool ReadbackOutputRgb(uint32_t& out_width, uint32_t& out_height,
@@ -461,17 +470,17 @@ class VulkanBackend final : public ISeamSink {
     TransitionImage(shadow_output_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
     VkBufferImageCopy copy{};
     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageExtent = {kShadowWidth, kShadowHeight, 1};
+    copy.imageExtent = {shadow_output_w_, shadow_output_h_, 1};
     vk_dev_->functions().vkCmdCopyImageToBuffer(
         cmd_buf_, shadow_output_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         staging_buf_, 1, &copy);
     FlushAndWait();
 
-    out_width = kShadowWidth;
-    out_height = kShadowHeight;
-    out_rgb.resize(size_t(kShadowWidth) * kShadowHeight * 3);
+    out_width = shadow_output_w_;
+    out_height = shadow_output_h_;
+    out_rgb.resize(size_t(shadow_output_w_) * shadow_output_h_ * 3);
     const uint8_t* src = static_cast<const uint8_t*>(staging_mapped_);
-    for (size_t i = 0; i < size_t(kShadowWidth) * kShadowHeight; ++i) {
+    for (size_t i = 0; i < size_t(shadow_output_w_) * shadow_output_h_; ++i) {
       out_rgb[i * 3 + 0] = gamma_lut_[src[i * 4 + 0]];
       out_rgb[i * 3 + 1] = gamma_lut_[src[i * 4 + 1]];
       out_rgb[i * 3 + 2] = gamma_lut_[src[i * 4 + 2]];
@@ -513,7 +522,90 @@ class VulkanBackend final : public ISeamSink {
   struct GpuRt {
     RtDesc desc{};
     GpuImage img{};
+    uint32_t phys_w = 0;
+    uint32_t phys_h = 0;
+    bool is_main = false;
   };
+
+  bool InitRtResources(GpuRt& rt, bool clear_initial) {
+    const bool is_depth = (rt.desc.role == RtRole::kDepthSurface);
+    const VkFormat fmt = is_depth ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_R8G8B8A8_UNORM;
+    const VkImageUsageFlags usage =
+        is_depth ? (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+                 : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    const VkImageAspectFlags aspect =
+        is_depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
+                 : VK_IMAGE_ASPECT_COLOR_BIT;
+    if (!CreateImage2D(rt.phys_w, rt.phys_h, 1, fmt, usage, aspect,
+                       VK_COMPONENT_SWIZZLE_IDENTITY, rt.img)) {
+      return false;
+    }
+    if (clear_initial) {
+      EnsureCmdOpen();
+      TransitionImage(rt.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, aspect);
+      if (is_depth) {
+        VkClearDepthStencilValue cdv{1.0f, 0};
+        VkImageSubresourceRange range{aspect, 0, 1, 0, 1};
+        pfn_cmd_clear_depth_stencil_(
+            cmd_buf_, rt.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cdv, 1, &range);
+      } else {
+        VkClearColorValue ccv{};
+        VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vk_dev_->functions().vkCmdClearColorImage(
+            cmd_buf_, rt.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &ccv, 1, &range);
+      }
+    }
+    return true;
+  }
+
+  void EnsureMainRtSizesLocked(const TargetViewport& tv) {
+    if (tv == active_tv_) return;
+    bool need_flush = false;
+    for (const auto& [id, rt] : rts_) {
+      (void)id;
+      if (!rt.is_main) continue;
+      const uint32_t want_w = tv.IsNative720p() ? rt.desc.width : tv.vp_w;
+      const uint32_t want_h = tv.IsNative720p() ? rt.desc.height : tv.vp_h;
+      if (rt.phys_w != want_w || rt.phys_h != want_h) {
+        need_flush = true;
+        break;
+      }
+    }
+    active_tv_ = tv;
+    if (!need_flush) return;
+    FlushAndWait();
+    for (auto& [id, rt] : rts_) {
+      (void)id;
+      if (!rt.is_main) continue;
+      const uint32_t want_w = tv.IsNative720p() ? rt.desc.width : tv.vp_w;
+      const uint32_t want_h = tv.IsNative720p() ? rt.desc.height : tv.vp_h;
+      if (rt.phys_w == want_w && rt.phys_h == want_h) continue;
+      DestroyImage(rt.img);
+      rt.phys_w = want_w;
+      rt.phys_h = want_h;
+      InitRtResources(rt, /*clear_initial=*/true);
+    }
+  }
+
+  bool EnsurePresentResources(const TargetViewport& tv) {
+    if (shadow_output_.image != VK_NULL_HANDLE &&
+        shadow_output_w_ == tv.output_w && shadow_output_h_ == tv.output_h) {
+      return true;
+    }
+    FlushAndWait();
+    DestroyImage(shadow_output_);
+    if (!CreateImage2D(tv.output_w, tv.output_h, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                           VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                       VK_IMAGE_ASPECT_COLOR_BIT, VK_COMPONENT_SWIZZLE_IDENTITY,
+                       shadow_output_)) {
+      return false;
+    }
+    shadow_output_w_ = tv.output_w;
+    shadow_output_h_ = tv.output_h;
+    return true;
+  }
 
   uint32_t FindMemoryType(uint32_t type_bits, uint32_t preferred_mask) const {
     uint32_t mask = type_bits & preferred_mask;
@@ -697,6 +789,9 @@ class VulkanBackend final : public ISeamSink {
   VkDescriptorSetLayout desc_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
   GpuImage shadow_output_{};
+  uint32_t shadow_output_w_ = kLogicalScreenWidth;
+  uint32_t shadow_output_h_ = kLogicalScreenHeight;
+  TargetViewport active_tv_{};
 
   std::unordered_map<uint64_t, GpuRt> rts_;
   std::unordered_map<uint64_t, GpuImage> tex_cache_;

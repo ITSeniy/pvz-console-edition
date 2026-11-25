@@ -38,6 +38,8 @@ set(PVZ_SOURCES
     src/native/b005_scrollbar.cpp
     src/native/b008_dialog.cpp
     src/game/Dialog.cpp
+    src/game/GamepadControls.cpp
+    src/native/gamepad_draw.cpp
     src/native/b014_buttons.cpp
     src/native/b018_edit_widget.cpp
     src/native/b010_data.cpp

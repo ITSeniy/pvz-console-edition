@@ -84,4 +84,24 @@ int main() {
       std::numeric_limits<float>::infinity()));
   point = pvz::MapPointer(0, 0, 1600, 1200, false);
   check(point && near(point->x, 0) && near(point->y, 0));
+
+  // T27 fractional scale / 16:9 / letterbox / pillarbox exact MapPointer round-trips:
+  // 1920x1080 (1.5x): center (960,540) -> (400,300); Almanac button ~(546,447) guest UI
+  point = pvz::MapPointer(960, 540, 1920, 1080, true);
+  check(point && near(point->x, 400) && near(point->y, 300));
+  // 1600x900 (1.25x): top-left active pixel -> (-240,-60) in MapUiPointer, (0,0) in MapPointer
+  point = pvz::MapPointer(0, 0, 1600, 900, true);
+  check(point && near(point->x, 0) && near(point->y, 0));
+  point = pvz::MapPointer(1200, 675, 1600, 900, true);
+  check(point && near(point->x, 600) && near(point->y, 450));
+  // 1280x1024 (letterbox): 16:9 area is y=152..871 (height=720), top/bottom bars are dead.
+  check(!pvz::MapPointer(640, 151, 1280, 1024, true));
+  check(!pvz::MapPointer(640, 872, 1280, 1024, true));
+  point = pvz::MapPointer(640, 512, 1280, 1024, true);
+  check(point && near(point->x, 400) && near(point->y, 300));
+  // 2560x1080 (pillarbox): 16:9 area is x=320..2239 (width=1920), left/right bars are dead.
+  check(!pvz::MapPointer(319, 540, 2560, 1080, true));
+  check(!pvz::MapPointer(2240, 540, 2560, 1080, true));
+  point = pvz::MapPointer(1280, 540, 2560, 1080, true);
+  check(point && near(point->x, 400) && near(point->y, 300));
 }

@@ -84,8 +84,9 @@ std::filesystem::path ShadowDirectoryFor(const std::filesystem::path& base_dir) 
   if (!explicit_dir.empty()) return std::filesystem::path(explicit_dir);
   return std::filesystem::path(base_dir.string() + "-shadow");
 }
-void OpenManifestHeader(std::ofstream& out, const std::set<uint64_t>& steps) {
-  out << "{\"record\":\"header\",\"schema\":1,\"width\":1280,\"height\":720,"
+void OpenManifestHeader(std::ofstream& out, const std::set<uint64_t>& steps,
+                        uint32_t width = 1280, uint32_t height = 720) {
+  out << "{\"record\":\"header\",\"schema\":1,\"width\":" << width << ",\"height\":" << height << ","
       "\"selection\":\"first-present-after-logical-step\","
       "\"rng_policy\":\"crt-initial-seed-and-particle-encounter-id\","
       "\"title_pulse\":\"logical-step-sine-inputs\",\"steps\":[";
@@ -93,19 +94,25 @@ void OpenManifestHeader(std::ofstream& out, const std::set<uint64_t>& steps) {
   for (auto step : steps) { out << (comma ? "," : "") << step; comma = true; }
   out << "]}\n"; out.flush();
 }
-void OpenManifestFile(const std::filesystem::path& path, std::ofstream& out, const std::set<uint64_t>& steps, const char* label) {
+void OpenManifestFile(const std::filesystem::path& path, std::ofstream& out, const std::set<uint64_t>& steps,
+                      const char* label, uint32_t width = 1280, uint32_t height = 720) {
   if (std::filesystem::exists(path) && !std::filesystem::is_empty(path))
     throw std::runtime_error(std::string(label) + " capture directory must be new or empty");
   std::filesystem::create_directories(path);
   out.open(path / "manifest.jsonl", std::ios::binary);
   if (!out) throw std::runtime_error(std::string(label) + " cannot create capture manifest");
-  OpenManifestHeader(out, steps);
+  OpenManifestHeader(out, steps, width, height);
 }
 void Open() {
   if (manifest.is_open()) return;
   if (!REXCVAR_GET(pvz_replay_frame_locked)) throw std::runtime_error("T22 requires frame-locked replay");
   const auto path = Directory();
-  OpenManifestFile(path, manifest, Steps(), "T22");
+  uint32_t cap_w = 1280, cap_h = 720;
+  if (pvz::render::IsPresentEnabled()) {
+    const auto vp = pvz::render::GetTargetViewport();
+    if (vp.output_w && vp.output_h) { cap_w = vp.output_w; cap_h = vp.output_h; }
+  }
+  OpenManifestFile(path, manifest, Steps(), "T22", cap_w, cap_h);
   if (pvz::render::IsShadowEnabled()) {
     OpenManifestFile(ShadowDirectoryFor(path), shadow_manifest, Steps(), "T23 shadow");
   }
@@ -121,12 +128,13 @@ uint32_t Submitted(rex::graphics::GraphicsSystem* graphics) {
   return graphics->register_file()->values[0x1c5]; // CP_RB_WPTR
 }
 void WriteRgbFrameRecord(const std::filesystem::path& dir, std::ofstream& out_manifest,
-                         uint64_t step, const std::vector<uint8_t>& rgb,
+                         uint64_t step, uint32_t width, uint32_t height,
+                         const std::vector<uint8_t>& rgb,
                          uint32_t rec_before, uint32_t rec_read, uint32_t rec_submitted,
                          size_t& saved_counter, size_t total_steps, const char* tag) {
   const auto filename = fmt::format("step-{:08}.ppm", step);
   std::ofstream out(dir / filename, std::ios::binary);
-  out << "P6\n1280 720\n255\n";
+  out << fmt::format("P6\n{} {}\n255\n", width, height);
   out.write(reinterpret_cast<const char*>(rgb.data()), rgb.size());
   out.close();
   if (!out) throw std::runtime_error(std::string(tag) + " cannot write frame");
@@ -177,14 +185,15 @@ void CaptureTo(const std::filesystem::path& dir, std::ofstream& out_manifest,
     }
     if (!presenter->CaptureGuestOutput(frame)) throw std::runtime_error("T22 frame readback failed");
   }
-  if (frame.width != 1280 || frame.height != 720 || frame.stride < frame.width * 4 ||
+  if ((!pvz::render::IsPresentEnabled() && (frame.width != 1280 || frame.height != 720)) ||
+      !frame.width || !frame.height || frame.stride < frame.width * 4 ||
       frame.data.size() < size_t(frame.stride) * frame.height)
     throw std::runtime_error("T22 requires a complete 1280x720 image (render scale 1)");
   std::vector<uint8_t> rgb(size_t(frame.width) * frame.height * 3);
   for (uint32_t y = 0; y < frame.height; ++y)
     for (uint32_t x = 0; x < frame.width; ++x)
       std::copy_n(frame.data.data() + y * frame.stride + x * 4, 3, rgb.data() + (size_t(y) * frame.width + x) * 3);
-  WriteRgbFrameRecord(dir, out_manifest, step, rgb, rec_before, rec_read, rec_submitted, saved_counter, total_steps, "T22");
+  WriteRgbFrameRecord(dir, out_manifest, step, frame.width, frame.height, rgb, rec_before, rec_read, rec_submitted, saved_counter, total_steps, "T22");
 
   if (pvz::render::IsShadowEnabled()) {
     uint32_t sw = 0, sh = 0;
@@ -193,7 +202,7 @@ void CaptureTo(const std::filesystem::path& dir, std::ofstream& out_manifest,
         srgb.size() != size_t(sw) * sh * 3) {
       throw std::runtime_error("T23 shadow frame readback failed");
     }
-    WriteRgbFrameRecord(ShadowDirectoryFor(dir), out_shadow_manifest, step, srgb, 0, 1, 1,
+    WriteRgbFrameRecord(ShadowDirectoryFor(dir), out_shadow_manifest, step, sw, sh, srgb, 0, 1, 1,
                         shadow_saved_counter, total_steps, "T23 shadow");
   }
 }

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace pvz::render {
@@ -118,5 +119,66 @@ inline bool ShouldReuseLiveTexture(bool dirty, const std::array<uint32_t, 6>& ca
                                    const std::array<uint32_t, 6>& current_fetch, bool has_spans) {
   return !dirty && has_spans && cached_fetch == current_fetch;
 }
+
+// Logical guest resolution for main Xbox 360 swap surfaces (16:9).
+inline constexpr uint32_t kLogicalScreenWidth = 1280;
+inline constexpr uint32_t kLogicalScreenHeight = 720;
+
+// Target output dimensions and inscribed 16:9 viewport (with letterbox/pillarbox offsets).
+struct TargetViewport {
+  uint32_t output_w = kLogicalScreenWidth;
+  uint32_t output_h = kLogicalScreenHeight;
+  uint32_t vp_x = 0;
+  uint32_t vp_y = 0;
+  uint32_t vp_w = kLogicalScreenWidth;
+  uint32_t vp_h = kLogicalScreenHeight;
+
+  bool IsNative720p() const noexcept {
+    return output_w == kLogicalScreenWidth && output_h == kLogicalScreenHeight &&
+           vp_x == 0 && vp_y == 0 && vp_w == kLogicalScreenWidth && vp_h == kLogicalScreenHeight;
+  }
+
+  bool operator==(const TargetViewport&) const noexcept = default;
+};
+
+struct PhysicalViewport {
+  float x = 0.0f;
+  float y = 0.0f;
+  float w = static_cast<float>(kLogicalScreenWidth);
+  float h = static_cast<float>(kLogicalScreenHeight);
+  int32_t scissor_left = 0;
+  int32_t scissor_top = 0;
+  int32_t scissor_right = static_cast<int32_t>(kLogicalScreenWidth);
+  int32_t scissor_bottom = static_cast<int32_t>(kLogicalScreenHeight);
+};
+
+// Identifies main screen color/depth/resolve targets (offscreen asset caches stay at logical size).
+inline bool IsMainScreenRt(const RtDesc& desc) noexcept {
+  return desc.width == kLogicalScreenWidth &&
+         (desc.height == kLogicalScreenHeight || desc.height == 736u);
+}
+
+// Computes a centered 16:9 viewport inscribed inside output_w x output_h.
+TargetViewport ComputeInscribed16x9Viewport(uint32_t output_w, uint32_t output_h) noexcept;
+
+// Computes a 16:9 target viewport from a fractional or integer render scale factor.
+TargetViewport ComputeScaled16x9Viewport(double scale) noexcept;
+
+// Maps a logical 1280x720 viewport/scissor into physical pixels of a scaled main RT.
+PhysicalViewport ScaleLogicalViewport(const TargetViewport& target, uint32_t logical_x,
+                                      uint32_t logical_y, uint32_t logical_w,
+                                      uint32_t logical_h, uint32_t target_rt_w,
+                                      uint32_t target_rt_h) noexcept;
+
+// Maps a logical [left, top, right, bottom] rect from 1280x720 into target_rt_w x target_rt_h.
+void ScaleLogicalRect(int32_t lx0, int32_t ly0, int32_t lx1, int32_t ly1,
+                      uint32_t target_rt_w, uint32_t target_rt_h,
+                      int32_t& out_x0, int32_t& out_y0, int32_t& out_x1, int32_t& out_y1) noexcept;
+
+// Parses "<W>x<H>" (or "<W>X<H>") resolution specifications; returns false if invalid.
+bool ParseResolutionString(std::string_view text, uint32_t& out_w, uint32_t& out_h) noexcept;
+
+// Parses fractional or integer render scale strings (e.g. "1", "1.5", "2"); returns false if invalid.
+bool ParseRenderScaleValue(std::string_view text, double& out_scale) noexcept;
 
 }  // namespace pvz::render

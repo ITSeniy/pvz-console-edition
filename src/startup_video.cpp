@@ -1,6 +1,9 @@
+#include "pvz_pch.h"
 #include "game_settings.h"
+#include "guest_memory.h"
 #include "display_sync.h"
 #include "hitch_profiler.h"
+#include "native/render_seam_trace.h"
 #include "render/native_renderer.h"
 #include <rex/cvar.h>
 #include <rex/hook.h>
@@ -20,6 +23,7 @@
 REX_EXTERN(__imp__sub_822DB228); // WMV player creation
 REX_EXTERN(__imp__sub_822DAC58); // WMV render/status
 REX_EXTERN(__imp__sub_822B2138); // D3DDevice swap, the sole VdSwap caller
+REX_EXTERN(__imp__sub_822B5E20); // D3DDevice_InsertCallback (used by XMV triple-buffer retirement)
 namespace {
 std::atomic_bool skip_requested{false}, intro_active{false};
 struct FrameClock {
@@ -100,5 +104,25 @@ REX_HOOK_RAW(sub_822B2138) {
     ctx.r3.u64 = 0;
   }
   static thread_local FrameClock clock; clock.Wait();
+}
+REX_HOOK_RAW(sub_822B5E20) {
+  if (!pvz::native::RenderSeamTracing() && pvz::render::IsBypassXenos() && ctx.r5.u32) {
+    // Under IsBypassXenos(), Xenos CP never executes PM4 callbacks; fire the synchronous
+    // GPU frame-completion callback immediately so XMV's 3-slot queue does not stall at step 4.
+    const uint32_t device = ctx.r3.u32;
+    const uint32_t ret_wptr = device ? pvz::guest::Read(base, device + 48) : 0;
+    const uint64_t saved_lr = ctx.lr;
+    const uint32_t cb_flags = ctx.r4.u32;
+    const uint32_t cb_fn = ctx.r5.u32;
+    const uint32_t cb_ctx = ctx.r6.u32;
+    ctx.r3.u64 = cb_ctx;
+    ctx.r4.u64 = cb_flags;
+    ctx.ctr.u64 = cb_fn;
+    REX_CALL_INDIRECT_FUNC(ctx.ctr.u32);
+    ctx.lr = saved_lr;
+    ctx.r3.u64 = ret_wptr;
+    return;
+  }
+  __imp__sub_822B5E20(ctx, base);
 }
 

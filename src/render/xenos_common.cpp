@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 
@@ -435,6 +436,117 @@ uint64_t FastHash64(const void* data, size_t size, uint64_t seed) {
     h *= 1099511628211ull;
   }
   return h;
+}
+
+TargetViewport ComputeInscribed16x9Viewport(uint32_t output_w, uint32_t output_h) noexcept {
+  TargetViewport tv{};
+  tv.output_w = std::clamp(output_w, 1u, 16384u);
+  tv.output_h = std::clamp(output_h, 1u, 16384u);
+  if (uint64_t(tv.output_w) * 9u <= uint64_t(tv.output_h) * 16u) {
+    tv.vp_w = tv.output_w;
+    tv.vp_h = std::clamp(
+        static_cast<uint32_t>((uint64_t(tv.output_w) * 9u + 8u) / 16u), 1u, tv.output_h);
+    tv.vp_x = 0;
+    tv.vp_y = (tv.output_h - tv.vp_h) / 2u;
+  } else {
+    tv.vp_h = tv.output_h;
+    tv.vp_w = std::clamp(
+        static_cast<uint32_t>((uint64_t(tv.output_h) * 16u + 4u) / 9u), 1u, tv.output_w);
+    tv.vp_x = (tv.output_w - tv.vp_w) / 2u;
+    tv.vp_y = 0;
+  }
+  return tv;
+}
+
+TargetViewport ComputeScaled16x9Viewport(double scale) noexcept {
+  if (!(scale > 0.0) || !std::isfinite(scale)) {
+    return TargetViewport{};
+  }
+  const double clamped = std::clamp(scale, 0.25, 8.0);
+  const uint32_t w = std::clamp(
+      static_cast<uint32_t>(std::llround(double(kLogicalScreenWidth) * clamped)), 64u, 16384u);
+  const uint32_t h = std::clamp(
+      static_cast<uint32_t>(std::llround(double(kLogicalScreenHeight) * clamped)), 36u, 16384u);
+  return ComputeInscribed16x9Viewport(w, h);
+}
+
+void ScaleLogicalRect(int32_t lx0, int32_t ly0, int32_t lx1, int32_t ly1,
+                      uint32_t target_rt_w, uint32_t target_rt_h,
+                      int32_t& out_x0, int32_t& out_y0, int32_t& out_x1, int32_t& out_y1) noexcept {
+  const double sx = double(target_rt_w) / double(kLogicalScreenWidth);
+  const double sy = double(target_rt_h) / double(kLogicalScreenHeight);
+  const int32_t max_w = static_cast<int32_t>(target_rt_w);
+  const int32_t max_h = static_cast<int32_t>(target_rt_h);
+  out_x0 = std::clamp(static_cast<int32_t>(std::llround(double(lx0) * sx)), 0, max_w);
+  out_y0 = std::clamp(static_cast<int32_t>(std::llround(double(ly0) * sy)), 0, max_h);
+  out_x1 = std::clamp(static_cast<int32_t>(std::llround(double(lx1) * sx)), out_x0, max_w);
+  out_y1 = std::clamp(static_cast<int32_t>(std::llround(double(ly1) * sy)), out_y0, max_h);
+}
+
+PhysicalViewport ScaleLogicalViewport(const TargetViewport& target, uint32_t logical_x,
+                                      uint32_t logical_y, uint32_t logical_w,
+                                      uint32_t logical_h, uint32_t target_rt_w,
+                                      uint32_t target_rt_h) noexcept {
+  const uint32_t lw = logical_w ? logical_w : kLogicalScreenWidth;
+  const uint32_t lh = logical_h ? logical_h : kLogicalScreenHeight;
+  if (target.IsNative720p() && target_rt_w == kLogicalScreenWidth &&
+      (target_rt_h == kLogicalScreenHeight || target_rt_h == 736u)) {
+    PhysicalViewport pv{};
+    pv.x = static_cast<float>(logical_x);
+    pv.y = static_cast<float>(logical_y);
+    pv.w = static_cast<float>(lw);
+    pv.h = static_cast<float>(lh);
+    pv.scissor_left = static_cast<int32_t>(logical_x);
+    pv.scissor_top = static_cast<int32_t>(logical_y);
+    pv.scissor_right = static_cast<int32_t>(std::min<uint32_t>(target_rt_w, logical_x + lw));
+    pv.scissor_bottom = static_cast<int32_t>(std::min<uint32_t>(target_rt_h, logical_y + lh));
+    return pv;
+  }
+
+  const double sx = double(target_rt_w) / double(kLogicalScreenWidth);
+  const double sy = double(target_rt_h) / double(kLogicalScreenHeight);
+  PhysicalViewport pv{};
+  pv.x = static_cast<float>(double(logical_x) * sx);
+  pv.y = static_cast<float>(double(logical_y) * sy);
+  pv.w = static_cast<float>(double(lw) * sx);
+  pv.h = static_cast<float>(double(lh) * sy);
+  ScaleLogicalRect(static_cast<int32_t>(logical_x), static_cast<int32_t>(logical_y),
+                   static_cast<int32_t>(logical_x + lw), static_cast<int32_t>(logical_y + lh),
+                   target_rt_w, target_rt_h,
+                   pv.scissor_left, pv.scissor_top, pv.scissor_right, pv.scissor_bottom);
+  return pv;
+}
+
+bool ParseResolutionString(std::string_view text, uint32_t& out_w, uint32_t& out_h) noexcept {
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.remove_suffix(1);
+  const size_t sep = text.find_first_of("xX");
+  if (sep == std::string_view::npos || sep == 0 || sep + 1 >= text.size()) return false;
+  const std::string_view lhs = text.substr(0, sep);
+  const std::string_view rhs = text.substr(sep + 1);
+  uint32_t w = 0, h = 0;
+  const auto* lw_end = lhs.data() + lhs.size();
+  const auto* rh_end = rhs.data() + rhs.size();
+  auto [p1, e1] = std::from_chars(lhs.data(), lw_end, w);
+  auto [p2, e2] = std::from_chars(rhs.data(), rh_end, h);
+  if (e1 != std::errc{} || e2 != std::errc{} || p1 != lw_end || p2 != rh_end) return false;
+  if (w < 64u || w > 16384u || h < 64u || h > 16384u) return false;
+  out_w = w;
+  out_h = h;
+  return true;
+}
+
+bool ParseRenderScaleValue(std::string_view text, double& out_scale) noexcept {
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.remove_suffix(1);
+  if (text.empty()) return false;
+  double val = 0.0;
+  const auto* end = text.data() + text.size();
+  auto [ptr, ec] = std::from_chars(text.data(), end, val);
+  if (ec != std::errc{} || ptr != end || !std::isfinite(val)) return false;
+  if (val < 0.25 || val > 8.0) return false;
+  out_scale = val;
+  return true;
 }
 
 }  // namespace pvz::render
