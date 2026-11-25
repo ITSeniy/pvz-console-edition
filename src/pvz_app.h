@@ -18,6 +18,7 @@
 #include "import_dialog.h"
 #include "game_edition.h"
 #include "pc_menus.h"
+#include "io/io_seam.h"
 #include "render/native_renderer.h"
 #include <rex/ui/graphics_provider.h>
 #include <rex/ui/windowed_app_context.h>
@@ -160,9 +161,14 @@ class PvzApp : public rex::ReXApp {
     input_replay_ = StartInputReplay();
   }
   void OnPreLaunchModule() override {
+    pvz::io::ConfigureIoSeamRoots(
+        runtime()->game_data_root(),
+        runtime()->user_data_root(),
+        rex::filesystem::GetExecutableFolder());
     pvz::ConfigureGameSettings(runtime()->user_data_root() / "pvz.toml", runtime()->game_data_root());
   }
   void OnShutdown() override {
+    pvz::io::ShutdownIoSeam();
     pvz::StopHitchProfiler();
     host_settings_alive_->store(false);
     pvz::SetHostSettingsCallback({});

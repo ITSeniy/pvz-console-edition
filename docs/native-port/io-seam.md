@@ -99,3 +99,20 @@
    - `tests/replays/game_settings.csv` и `tests/replays/services_settings_pad.csv` — побайтное равенство `63E83FFF` и `63E83FFE`, и равенство `63E83FFD` вне допустимой неинициализированной зоны `+0x9EB..+0x9F7` (смещения `0x7F..0x8B`, принятой в T20);
    - `tests/replays/adventure_entry.csv` — побайтное равенство `63E83FFF` и `pvz_savegame.dat/game_0.dat` (включая SHA-1 `[0..19]`);
    - `tests/replays/zen_mouse.csv` — побайтное равенство `63E83FFE` (50 слотов Zen Garden) и `63E83FFF`.
+
+## 7. Результаты T31: уточнение формата XCTD и реализация `src/io/`
+
+В рамках T31 слой `src/io/` реализован на переносимом C++23 (`std::filesystem`, без `Windows.h`) под флагом `--pvz_native_io=true` (по умолчанию `false`, управляется также через `REX_PVZ_NATIVE_IO=true`) без изменения поведения базового режима, `src/controller_assets.cpp`, `src/game_settings.cpp` и `src/native/b006_profiles.cpp` (цепочки перехвата `0x824B2D20` и `0x821AFCA0` подключены через `COMPILE_DEFINITIONS` в `CMakeLists.txt`).
+
+### Уточнённый формат XCTD (`main.pak`, `jp.pak`)
+Открытые вопросы из [assets.md](assets.md#L181-L207) закрыты по Xbox-декомпрессору (`sub_824B3878`):
+1. **Несжатые сегменты (`segment_len == 0`)**: в `main.pak` (сегмент 178) и `jp.pak` (сегменты 5 и 6) нулевой элемент таблицы длин означает несжатый 1 MiB блок (`0x100000` байт, либо остаток `uncompressed_size` для последнего сегмента), копируемый без LZX-фрейминга — в `xctd_rip.exe` они ошибочно давали `bad chunk size 0`.
+2. **Выравнивание нечётных LZX-чанков (16-бит LE word padding)**: `lzx_decompress` читает 16-битные little-endian слова; если сжатая длина BE16-чанка нечётная (например, чанк 10 сегмента 33 в `jp.pak` длиной `11193` байт), в поток перед следующим чанком добавляется `1` нулевой байт-заполнитель (`if (chunk_len & 1u) seg_lzx.push_back(0u)`).
+3. **Упаковка таблицы длин**: поддерживаются и 20-битная (упакованные в BE32 с шагом 3/2 и 24-битной маской), и 32-битная (`(flags & 0x00C00000u) != 0`) таблицы сегментов.
+4. **Проверка архивов**: `tests/native_io_test.cpp` (`native_io`) подтверждает декодирование `main.pak` с точным SHA-256 `c43eb9e1aa5686c25e5b44ff11841b1619f3934bc3a0ccc8a87417c85cf29f04` и загрузку `jp.pak`, `de.pak`, `es.pak`, `fr.pak`, `it.pak`, `en.pak`.
+
+### Реализованный контур и ключевые особенности
+- `src/io/pak_reader.{h,cpp}`: чтение plain `.pak` (`0xBAC04AC0`) и XCTD (`0x0FF512ED`) через `lzx_decompress` (`<rex/system/lzx.h>`), case-insensitive индекс с нормализацией `\` → `/` и приоритет позднее смонтированных пакетов (`<lang>.pak` поверх `main.pak`).
+- `src/io/asset_vfs.{h,cpp}`: нормализация путей, снятие виртуальных префиксов `d:\`, `game:\`, `pvzsave:\` до проверки `is_absolute()`, кэшированный регистронезависимый резолвер поверх `std::filesystem` (устраняет повторные системные вызовы при промахах поиска ресурсов) и атомарная запись (`.tmp.<seq>` + `rename`).
+- `src/io/save_storage.{h,cpp}`: чтение/запись профильных секций `63E83FFF`/`63E83FFE`/`63E83FFD`, чтение/запись/удаление слотовых файлов контейнера `pvz_savegame.dat/game_<N>.dat` (включая `game_0.dat` и `game_18..27.dat`) с 20-байтным SHA-1 префиксом (`pvz::PortableHasher`), `__thumbnail.png` и сохранением/записью 328-байтного `Headers/00000001/pvz_savegame.dat.header` (`XCONTENT_AGGREGATE_DATA`).
+- `src/io/io_seam.{h,cpp}`: перехват `PakInterface` (`AddPakFile`, `0x824B2428` status=1, `0x824B24A0` error=0, `0x824B3738`/`0x824B2500`, `ReadFile`, `FOpen`, `FindFirst/Next/Close`), свободных ридеров (`0x8216F8B8`, `0x82182C38`, `0x82284348`, `0x824EC180`, `0x82556910` через `PakRecord`), `FileExists`/`MkDir`, `StorageManager` (`Save`/`Load`/`Delete`/`SelectDevice`), `XUser{Read,Write}ProfileSettings` и `LawnApp::CheckLicense` с подсчётом обходов XDK. Подробности сверки и прогонов T12 — в [reports/T31.md](reports/T31.md).
