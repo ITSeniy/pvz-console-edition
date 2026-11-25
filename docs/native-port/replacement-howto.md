@@ -81,6 +81,27 @@ float(fN.f64), FPR64 — все биты регистра; epsilon не прим
 Нельзя переносить Android-смещения, копировать GPL/LGPL-код либо скрывать
 непроверенное поле в padding. Для новых раскладок требуется отдельное согласование.
 
+## Форма исходника (`src/native/typed.h`, T25)
+
+Новые замены пишутся как методы классов в `src/game/<Class>.cpp` (объявления в
+`src/game/<Class>.h`), без `PPCContext`, регистров, `base`, литералов `0x82...` и
+`sub_…` в теле метода. Проверка чистоты файла:
+
+~~~powershell
+Select-String -Path src\game\Dialog.cpp -Pattern "PPCContext|ctx\.|c\.r|sub_8|0x82" -CaseSensitive
+~~~
+
+Механизм `src/native/typed.h`:
+- `GuestPtr<T>` — типизированный 32-битный big-endian указатель с `.get()` и `operator->`;
+- `GuestFn<Fn, DefaultLr, Sig>` и `GuestVirtual<Slot, DefaultLr, Sig>` (и `GuestVirtualHiddenRet`
+  для методов с возвратом структуры через `r3`) — объявления гостевых/виртуальных вызовов с
+  явным сохранением Xbox `ctx.lr` через `CallSite`;
+- `WrapMethod<&Class::Method, FrameBytes, ThisOffset>` — генерация прослойки
+  «регистры/стек → аргументы метода → регистры» из сигнатуры метода для
+  `PVZ_NATIVE_REPLACEMENT` и `PVZ_NATIVE_BATCH_REPLACEMENT`;
+- адреса, `REX_EXTERN`, `CallSite` и регистрация пакета остаются в `src/native/b0xx_*.cpp`;
+  запрет `__imp__sub_` и `FORWARD` сохраняется.
+
 ## Журнал и принудительное завершение
 
 Каждый mismatch содержит номер вызова, входные GPR/FPR и отличающиеся регистры/

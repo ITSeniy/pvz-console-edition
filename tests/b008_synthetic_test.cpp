@@ -8,6 +8,7 @@ const SyntheticInputs<PPCContext> ModalInputs{
       b[0x1000 + offsetof(pvz::xbox::Dialog, modal)] = uint8_t(i < 256 ? i : Random(seed));
     }};
 } // namespace
+#include "../src/game/Dialog.cpp"
 #include "../src/native/b008_dialog.cpp"
 int main(int argc, char** argv) {
   return Run(argc, argv, 4);
