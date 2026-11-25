@@ -527,6 +527,30 @@ SHA-256 `immediate_drawer.h` —
 поверх провайдеров SDK без правки SDK**. Спецификация `rt/N`, форматов, mip chains,
 перечень 18 шейдеров и Display Gamma PWL выше определяют минимальный контракт этого слоя.
 
+### Реализация T23 (Этапы А и Б)
+
+- В `src/render/` вынесен переносимый in-process интерфейс `ISeamSink` (`seam_sink.h`),
+  общие декодеры/утилиты Xenos (`xenos_common.h/.cpp`), фасад `native_renderer.h/.cpp`,
+  реализация **D3D12** (`d3d12_backend.h/.cpp`, `d3d12_shaders.h`, все 18 шейдеров + PWL LUT
+  + `blit_to_presenter_cs`, аппаратная загрузка BC1/BC2/BC3 с `Shader4ComponentMapping`) и
+  реализация **Vulkan** (`vulkan_backend.h/.cpp`) поверх `D3D12Provider` / `VulkanProvider`
+  без правки SDK.
+- При `--pvz_native_render_shadow=true` (Этап А) или `--pvz_native_render=true` (Этап Б)
+  перехватчики `src/native/render_seam_trace.cpp` отправляют `rt_create`/`rt_destroy`/`clear`/
+  `draw`/`resolve`/`present` напрямую в `ISeamSink` in-process без записи JSONL и без изменения
+  нумерации `rt/N` диагностической трассы T21b.
+- В режиме `--pvz_native_render=true` `PvzApp` (`src/pvz_app.h`) создаёт выделенный `Presenter`
+  через `provider->CreatePresenter()`, подключает к нему окно, `ImmediateDrawer` и `ImGuiDrawer`
+  (ImGui, окно импорта, `PcMenuDialog` и `achievement_toast.h` рисуются поверх нативного кадра),
+  а `OnPresent` передаёт готовый 1280×720 кадр через `Presenter::RefreshGuestOutput`. Все три
+  пути захвата (`--pvz_capture_frame`, F12 и T22 `--pvz_capture_steps`) берут показанный
+  нативный кадр из `native_presenter_->CaptureGuestOutput`.
+- При кросс-компиляции Linux (`build-linux.bat`) с минимальным sysroot без `libwayland-dev`/
+  `libxcb-dev` подключаются fallback-заголовки непрозрачных типов в `src/render/linux_wsi_shims/`
+  (только `AFTER`-поиск при отсутствии системных заголовков).
+- Подробные результаты сверки Этапов А и Б, регрессии T12 (276/276) и замеры времени кадра — в
+  [reports/T23.md](reports/T23.md).
+
 ## Проверки и воспроизведение исследования
 
 Точные результаты запусков и состояние критериев T21b — в [reports/T21b.md](reports/T21b.md)

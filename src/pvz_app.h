@@ -18,6 +18,8 @@
 #include "import_dialog.h"
 #include "game_edition.h"
 #include "pc_menus.h"
+#include "render/native_renderer.h"
+#include <rex/ui/graphics_provider.h>
 #include <rex/ui/windowed_app_context.h>
 #include <atomic>
 #include <thread>
@@ -92,6 +94,23 @@ class PvzApp : public rex::ReXApp {
   void OnPostSetup() override {
     // The SDK titles the window with the internal app name and its build stamp.
     if (window()) window()->SetTitle("Plants vs. Zombies - Console Edition");
+    if (pvz::render::IsPresentEnabled()) {
+      app_context().CallInUIThreadSynchronous([this] {
+        auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
+        auto* provider = graphics ? graphics->provider() : nullptr;
+        if (!provider || !window()) return;
+        native_presenter_ = provider->CreatePresenter();
+        if (!native_presenter_) {
+          REXLOG_ERROR("T23 Stage B: failed to create native Presenter");
+          return;
+        }
+        window()->SetPresenter(native_presenter_.get());
+        if (immediate_drawer()) immediate_drawer()->SetPresenter(native_presenter_.get());
+        if (imgui_drawer()) imgui_drawer()->SetPresenter(native_presenter_.get());
+        pvz::render::SetNativePresenter(native_presenter_.get());
+        REXLOG_INFO("T23 Stage B: attached native Presenter to window and ImGui stack");
+      });
+    }
     pvz::SetHostSettingsCallback([this, alive = host_settings_alive_] {
       if (!alive->load()) return;
       app_context().CallInUIThreadDeferred([this, alive] {
@@ -152,11 +171,20 @@ class PvzApp : public rex::ReXApp {
     if (input_replay_.joinable()) input_replay_.join();
     frame_capture_.request_stop();
     if (frame_capture_.joinable()) frame_capture_.join();
+    pvz::render::SetNativePresenter(nullptr);
+    pvz::render::ShutdownNativeRenderer();
+    if (native_presenter_) {
+      if (imgui_drawer()) imgui_drawer()->SetPresenter(nullptr);
+      if (immediate_drawer()) immediate_drawer()->SetPresenter(nullptr);
+      if (window()) window()->SetPresenter(nullptr);
+      native_presenter_.reset();
+    }
     pvz::PublishPointer(std::nullopt);
     pvz::RemoveDisplaySync();
   }
 
  private:
+  std::unique_ptr<rex::ui::Presenter> native_presenter_;
   std::shared_ptr<std::atomic_bool> host_settings_alive_ = std::make_shared<std::atomic_bool>(true);
   std::string applied_display_;
   std::wstring display_device_;
@@ -251,7 +279,7 @@ class PvzApp : public rex::ReXApp {
       rex::cvar::SetFlagByName("host_present_from_non_ui_thread", "true");
       auto* graphics = runtime()->graphics_system();
       const bool installed = graphics && pvz::InstallDisplaySync(graphics->provider(), window()->GetNativeWindowHandle(), vsync);
-      if (auto* presenter = graphics ? graphics->presenter() : nullptr) {
+      if (auto* presenter = native_presenter_ ? native_presenter_.get() : (graphics ? graphics->presenter() : nullptr)) {
         window()->SetPresenter(nullptr);
         window()->SetPresenter(presenter);
       }

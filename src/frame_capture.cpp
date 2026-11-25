@@ -21,6 +21,7 @@
 #include <mutex>
 #include "portable_hash.h"
 #include "native/render_trace.h"
+#include "render/native_renderer.h"
 #include "guest_memory.h"
 #include "replay_fixtures.h"
 #include "bridge_mnk_driver.h"
@@ -46,7 +47,9 @@ std::atomic<uint64_t> drawn{0}, presented{0};
 std::atomic<uint32_t> read_pointer_physical{0};
 std::mutex mutex;
 std::ofstream manifest;
+std::ofstream shadow_manifest;
 size_t saved = 0;
+size_t shadow_saved = 0;
 const std::set<uint64_t>& Steps() {
   static const auto steps = [] {
     std::set<uint64_t> result;
@@ -71,6 +74,21 @@ std::filesystem::path Directory() {
   if (path.empty()) throw std::runtime_error("T22 requires pvz_capture_step_directory");
   return path;
 }
+std::filesystem::path ShadowDirectory() {
+  const auto explicit_dir = pvz::render::ShadowCaptureDirectory();
+  if (!explicit_dir.empty()) return std::filesystem::path(explicit_dir);
+  const auto base_dir = Directory();
+  return std::filesystem::path(base_dir.string() + "-shadow");
+}
+void OpenManifestHeader(std::ofstream& out) {
+  out << "{\"record\":\"header\",\"schema\":1,\"width\":1280,\"height\":720,"
+      "\"selection\":\"first-present-after-logical-step\","
+      "\"rng_policy\":\"crt-initial-seed-and-particle-encounter-id\","
+      "\"title_pulse\":\"logical-step-sine-inputs\",\"steps\":[";
+  bool comma = false;
+  for (auto step : Steps()) { out << (comma ? "," : "") << step; comma = true; }
+  out << "]}\n"; out.flush();
+}
 void Open() {
   if (manifest.is_open()) return;
   if (!REXCVAR_GET(pvz_replay_frame_locked)) throw std::runtime_error("T22 requires frame-locked replay");
@@ -81,13 +99,16 @@ void Open() {
   std::filesystem::create_directories(path);
   manifest.open(path / "manifest.jsonl", std::ios::binary);
   if (!manifest) throw std::runtime_error("T22 cannot create capture manifest");
-  manifest << "{\"record\":\"header\",\"schema\":1,\"width\":1280,\"height\":720,"
-      "\"selection\":\"first-present-after-logical-step\","
-      "\"rng_policy\":\"crt-initial-seed-and-particle-encounter-id\","
-      "\"title_pulse\":\"logical-step-sine-inputs\",\"steps\":[";
-  bool comma = false;
-  for (auto step : Steps()) { manifest << (comma ? "," : "") << step; comma = true; }
-  manifest << "]}\n"; manifest.flush();
+  OpenManifestHeader(manifest);
+  if (pvz::render::IsShadowEnabled()) {
+    const auto spath = ShadowDirectory();
+    if (std::filesystem::exists(spath) && !std::filesystem::is_empty(spath))
+      throw std::runtime_error("T23 shadow capture directory must be new or empty");
+    std::filesystem::create_directories(spath);
+    shadow_manifest.open(spath / "manifest.jsonl", std::ios::binary);
+    if (!shadow_manifest) throw std::runtime_error("T23 cannot create shadow capture manifest");
+    OpenManifestHeader(shadow_manifest);
+  }
 }
 rex::graphics::GraphicsSystem* Graphics() {
   auto* runtime = rex::Runtime::instance();
@@ -100,25 +121,37 @@ uint32_t Submitted(rex::graphics::GraphicsSystem* graphics) {
   return graphics->register_file()->values[0x1c5]; // CP_RB_WPTR
 }
 void Capture(uint64_t step, rex::graphics::GraphicsSystem* graphics, uint32_t before) {
-  auto* presenter = graphics->presenter();
-  const auto physical = read_pointer_physical.load();
-  if (!presenter || !physical || (physical & 3)) throw std::runtime_error("T22 GPU writeback is unavailable");
-  // Use the Xbox driver's aligned big-endian ring read-pointer writeback.
-  // SDK CP writes this only AFTER ExecutePrimaryBuffer (including XE_SWAP).
-  // CP_RB_WPTR is published by the guest thread before Present returns.
-  // This thread cannot submit a later frame while waiting/copying. The
-  // presenter's copy submits after IssueSwap and waits its host GPU fence.
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-  const auto submitted = Submitted(graphics);
-  if (submitted == before) throw std::runtime_error("T22 selected Present did not submit GPU commands");
-  const auto* consumed = reinterpret_cast<const volatile uint32_t*>(rex::system::kernel_memory()->TranslatePhysical(physical));
-  uint32_t read = 0;
   rex::ui::RawImage frame;
-  while ((read = std::byteswap(*consumed)) != submitted) {
-    if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("T22 timed out draining GPU commands");
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  uint32_t rec_before = before;
+  uint32_t rec_read = 0;
+  uint32_t rec_submitted = 0;
+  if (pvz::render::IsPresentEnabled()) {
+    // Stage B: capture the shown native frame directly from the attached native Presenter.
+    auto* native_presenter = pvz::render::GetNativePresenter();
+    if (!native_presenter || !native_presenter->CaptureGuestOutput(frame))
+      throw std::runtime_error("T23 native presenter frame readback failed");
+    rec_before = 0;
+    rec_read = 1;
+    rec_submitted = 1;
+  } else {
+    auto* presenter = graphics->presenter();
+    const auto physical = read_pointer_physical.load();
+    if (!presenter || !physical || (physical & 3)) throw std::runtime_error("T22 GPU writeback is unavailable");
+    // Use the Xbox driver's aligned big-endian ring read-pointer writeback.
+    // SDK CP writes this only AFTER ExecutePrimaryBuffer (including XE_SWAP).
+    // CP_RB_WPTR is published by the guest thread before Present returns.
+    // This thread cannot submit a later frame while waiting/copying. The
+    // presenter's copy submits after IssueSwap and waits its host GPU fence.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    rec_submitted = Submitted(graphics);
+    if (rec_submitted == before) throw std::runtime_error("T22 selected Present did not submit GPU commands");
+    const auto* consumed = reinterpret_cast<const volatile uint32_t*>(rex::system::kernel_memory()->TranslatePhysical(physical));
+    while ((rec_read = std::byteswap(*consumed)) != rec_submitted) {
+      if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("T22 timed out draining GPU commands");
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (!presenter->CaptureGuestOutput(frame)) throw std::runtime_error("T22 frame readback failed");
   }
-  if (!presenter->CaptureGuestOutput(frame)) throw std::runtime_error("T22 frame readback failed");
   if (frame.width != 1280 || frame.height != 720 || frame.stride < frame.width * 4 ||
       frame.data.size() < size_t(frame.stride) * frame.height)
     throw std::runtime_error("T22 requires a complete 1280x720 image (render scale 1)");
@@ -133,13 +166,38 @@ void Capture(uint64_t step, rex::graphics::GraphicsSystem* graphics, uint32_t be
   if (!out) throw std::runtime_error("T22 cannot write frame");
   pvz::PortableHasher hash(pvz::HashAlgorithm::kSha256); hash.Update(rgb.data(), rgb.size());
   manifest << fmt::format("{{\"record\":\"frame\",\"step\":{},\"file\":\"{}\",\"rgb_sha256\":\"{}\",\"queue_before\":{},\"queue_read\":{},\"queue_write\":{}}}\n",
-      step, filename, hash.Hex(), before, read, submitted);
+      step, filename, hash.Hex(), rec_before, rec_read, rec_submitted);
   if (++saved == Steps().size()) {
     manifest << "{\"record\":\"complete\",\"frames\":" << saved << "}\n";
     REXLOG_INFO("PvZ step capture completed frames {} final_step {}", saved, step);
   }
   manifest.flush();
   if (!manifest) throw std::runtime_error("T22 cannot write manifest");
+
+  if (pvz::render::IsShadowEnabled()) {
+    uint32_t sw = 0, sh = 0;
+    std::vector<uint8_t> srgb;
+    if (!pvz::render::ReadbackShadowRgb(sw, sh, srgb) || sw != 1280 || sh != 720 ||
+        srgb.size() != size_t(sw) * sh * 3) {
+      throw std::runtime_error("T23 shadow frame readback failed");
+    }
+    std::ofstream sout(ShadowDirectory() / filename, std::ios::binary);
+    sout << "P6\n1280 720\n255\n";
+    sout.write(reinterpret_cast<const char*>(srgb.data()), srgb.size());
+    sout.close();
+    if (!sout) throw std::runtime_error("T23 cannot write shadow frame");
+    pvz::PortableHasher shash(pvz::HashAlgorithm::kSha256);
+    shash.Update(srgb.data(), srgb.size());
+    shadow_manifest << fmt::format(
+        "{{\"record\":\"frame\",\"step\":{},\"file\":\"{}\",\"rgb_sha256\":\"{}\",\"queue_before\":0,\"queue_read\":1,\"queue_write\":1}}\n",
+        step, filename, shash.Hex());
+    if (++shadow_saved == Steps().size()) {
+      shadow_manifest << "{\"record\":\"complete\",\"frames\":" << shadow_saved << "}\n";
+      REXLOG_INFO("PvZ T23 shadow step capture completed frames {} final_step {}", shadow_saved, step);
+    }
+    shadow_manifest.flush();
+    if (!shadow_manifest) throw std::runtime_error("T23 cannot write shadow manifest");
+  }
 }
 }
 namespace pvz::native {
@@ -248,8 +306,11 @@ std::jthread StartFrameCapture(rex::Runtime* runtime) {
   if (path.empty() && !screenshots) return {};
   return std::jthread([runtime, path, screenshots, delay, count, interval](std::stop_token stop) {
     auto grab = [&](rex::ui::RawImage& frame) {
-      auto* graphics = runtime->graphics_system();
-      auto* presenter = graphics ? graphics->presenter() : nullptr;
+      auto* presenter = pvz::render::GetNativePresenter();
+      if (!presenter) {
+        auto* graphics = runtime->graphics_system();
+        presenter = graphics ? graphics->presenter() : nullptr;
+      }
       if (!presenter || !presenter->CaptureGuestOutput(frame) || !frame.width || !frame.height) {
         REXLOG_WARN("Guest frame capture unavailable");
         return false;

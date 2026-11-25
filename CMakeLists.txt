@@ -46,6 +46,10 @@ set(PVZ_SOURCES
     src/native/render_trace.cpp
     src/native/render_seam_trace.cpp
     src/native/diagnostic_policy.cpp
+    src/render/xenos_common.cpp
+    src/render/native_renderer.cpp
+    src/render/d3d12_backend.cpp
+    src/render/vulkan_backend.cpp
     src/native/tool_rect.cpp
     src/native/pixel_to_grid_x.cpp
     src/gamepad_repeat.cpp
@@ -110,6 +114,18 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIAN
     target_compile_options(pvz PRIVATE -msse4.1 /Ob2)
 endif()
 target_include_directories(pvz PRIVATE ${CMAKE_CURRENT_BINARY_DIR} src)
+if(UNIX AND NOT APPLE)
+    find_path(PVZ_RENDERDOC_INCLUDE_DIR renderdoc_app.h
+        HINTS "${CMAKE_PREFIX_PATH}/include/renderdoc"
+              "${CMAKE_CURRENT_SOURCE_DIR}/tools/rexglue-sdk/linux-amd64/include/renderdoc")
+    if(PVZ_RENDERDOC_INCLUDE_DIR)
+        target_include_directories(pvz PRIVATE "${PVZ_RENDERDOC_INCLUDE_DIR}")
+    endif()
+    find_path(PVZ_WAYLAND_INCLUDE_DIR wayland-client.h)
+    if(NOT PVZ_WAYLAND_INCLUDE_DIR)
+        target_include_directories(pvz AFTER PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/render/linux_wsi_shims")
+    endif()
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -118,6 +134,9 @@ if(BUILD_TESTING)
     target_link_libraries(render_resource_test PRIVATE rex::runtime)
     rexglue_apply_target_settings(render_resource_test)
     add_test(NAME render_resource_identity COMMAND render_resource_test)
+    add_executable(native_render_test tests/native_render_test.cpp src/render/xenos_common.cpp)
+    target_include_directories(native_render_test PRIVATE src)
+    add_test(NAME native_render COMMAND native_render_test)
     add_executable(native_replacement_test tests/native_replacement_test.cpp)
     target_include_directories(native_replacement_test PRIVATE src)
     add_test(NAME native_replacement COMMAND native_replacement_test)
@@ -259,14 +278,14 @@ add_executable(pvz_inspect EXCLUDE_FROM_ALL scripts/inspect_xex.cpp)
 target_link_libraries(pvz_inspect PRIVATE rex::runtime)
 rexglue_apply_target_settings(pvz_inspect)
 
-add_executable(render_seam_player tools/render_seam_player.cpp)
-target_compile_features(render_seam_player PRIVATE cxx_std_23)
-if(MSVC)
-  target_compile_options(render_seam_player PRIVATE /EHsc /O2)
-else()
-  target_compile_options(render_seam_player PRIVATE -O2)
-endif()
 if(BUILD_TESTING)
+  add_executable(render_seam_player tools/render_seam_player.cpp)
+  target_compile_features(render_seam_player PRIVATE cxx_std_23)
+  if(MSVC)
+    target_compile_options(render_seam_player PRIVATE /EHsc /O2)
+  else()
+    target_compile_options(render_seam_player PRIVATE -O2)
+  endif()
   add_test(NAME render_seam_player_self_test COMMAND render_seam_player --self-test)
 endif()
 if(WIN32)
