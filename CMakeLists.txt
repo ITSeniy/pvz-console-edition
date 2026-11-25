@@ -51,6 +51,10 @@ set(PVZ_SOURCES
     src/render/native_renderer.cpp
     src/render/d3d12_backend.cpp
     src/render/vulkan_backend.cpp
+    src/io/pak_reader.cpp
+    src/io/asset_vfs.cpp
+    src/io/save_storage.cpp
+    src/io/io_seam.cpp
     src/native/tool_rect.cpp
     src/native/pixel_to_grid_x.cpp
     src/gamepad_repeat.cpp
@@ -95,6 +99,10 @@ set_source_files_properties(src/frame_capture.cpp PROPERTIES COMPILE_DEFINITIONS
     "sub_822B2138=pvz_present_capture;t22_original_present=pvz_present_body")
 set_source_files_properties(src/native/b020_resource_manager.cpp PROPERTIES COMPILE_DEFINITIONS
     "sub_824BEE48=t21_original_alpha_grid;sub_824BF168=t21_original_alpha")
+set_source_files_properties(src/controller_assets.cpp PROPERTIES COMPILE_DEFINITIONS
+    "sub_824B2D20=pvz_controller_readfile;__imp__sub_824B2D20=pvz_io_readfile_next")
+set_source_files_properties(src/game_settings.cpp PROPERTIES COMPILE_DEFINITIONS
+    "sub_821AFCA0=pvz_settings_check_license;__imp__sub_821AFCA0=pvz_io_check_license_next")
 
 if(WIN32)
     enable_language(RC)
@@ -138,6 +146,12 @@ if(BUILD_TESTING)
     add_executable(native_render_test tests/native_render_test.cpp src/render/xenos_common.cpp)
     target_include_directories(native_render_test PRIVATE src)
     add_test(NAME native_render COMMAND native_render_test)
+    add_executable(native_io_test tests/native_io_test.cpp
+        src/io/pak_reader.cpp src/io/asset_vfs.cpp src/io/save_storage.cpp)
+    target_include_directories(native_io_test PRIVATE src)
+    target_link_libraries(native_io_test PRIVATE rex::runtime)
+    rexglue_apply_target_settings(native_io_test)
+    add_test(NAME native_io COMMAND native_io_test ${CMAKE_CURRENT_SOURCE_DIR}/assets)
     add_executable(native_replacement_test tests/native_replacement_test.cpp)
     target_include_directories(native_replacement_test PRIVATE src)
     add_test(NAME native_replacement COMMAND native_replacement_test)
