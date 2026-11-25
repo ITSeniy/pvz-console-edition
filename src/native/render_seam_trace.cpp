@@ -5,6 +5,8 @@
 #include "render_trace.h"
 #include "guest_memory.h"
 #include "portable_hash.h"
+#include "render/native_renderer.h"
+#include "render/xenos_common.h"
 #include <rex/hook.h>
 #include <rex/cvar.h>
 #include <rex/system/kernel_state.h>
@@ -120,14 +122,42 @@ struct RtSpec {
   enum class Role { ColorSurface, DepthSurface, ResolveTexture } role = Role::ColorSurface;
   uint32_t width = 0, height = 0, format = 0, tiled = 0, pitch_pixels = 0, msaa = 0, edram_base = 0;
   uint64_t seq = 0;
-  uint64_t id = 0;        // 0 until emitted into the stream (rt/<id>).
-  bool created = false;   // rt_create emitted and not yet destroyed.
-  bool written = false;   // Cleared, drawn to, or resolved into since creation.
+  uint64_t id = 0;          // 0 until emitted into the JSONL stream (rt/<id>).
+  bool created = false;     // rt_create emitted into JSONL stream and not yet destroyed.
+  bool written = false;     // Cleared, drawn to, or resolved into since creation.
+  uint64_t live_id = 0;     // Independent ID for in-process T23 native backend.
+  bool live_created = false;
 };
 uint64_t next_rt_seq = 1;
 uint64_t next_rt_id = 1;
+uint64_t next_live_rt_id = 1;
 std::unordered_map<uint32_t, RtSpec> rt_specs;
 std::map<uint64_t, uint32_t> live_rt_by_id;  // rt/<id> -> guest ptr (or 0 if finalized)
+
+struct LiveTextureCacheEntry {
+  std::array<uint32_t, 6> fetch{};
+  uint64_t raw_hash = 0;
+  uint64_t content_key = 0;
+  uint32_t width = 0, height = 0, format = 0, endian = 0, swizzle = 0, mip_min = 0, mip_max = 0;
+  bool tiled = false;
+  std::vector<uint8_t> extracted;
+  struct Span { uint32_t level, w, h; size_t offset, len; };
+  std::vector<Span> spans;
+};
+std::unordered_map<uint32_t, LiveTextureCacheEntry> live_textures;
+
+bool LiveSinkActive() {
+  return pvz::render::IsNativeRenderActive();
+}
+
+pvz::render::RtRole ToRenderRtRole(RtSpec::Role r) {
+  switch (r) {
+    case RtSpec::Role::ColorSurface: return pvz::render::RtRole::kColorSurface;
+    case RtSpec::Role::DepthSurface: return pvz::render::RtRole::kDepthSurface;
+    case RtSpec::Role::ResolveTexture: return pvz::render::RtRole::kResolveTexture;
+  }
+  return pvz::render::RtRole::kColorSurface;
+}
 
 // Pre-StartStep offscreen render passes keyed by surface/texture guest pointer so only
 // deterministic live offscreen caches are replayed into the stream prelude.
@@ -818,42 +848,377 @@ void Draw(const PPCContext& c, uint8_t* b) {
       last_state_hash, Hex(viewport->second.data(), viewport->second.size()), rt_tex_json));
 }
 
+// ============================================================================
+// T23: Direct in-process command dispatch to native GPU backend (no JSONL/disk)
+// ============================================================================
+
+uint64_t EnsureLiveRt(pvz::render::ISeamSink* sink, uint8_t* b, uint32_t ptr, RtSpec::Role fallback_role) {
+  if (!sink || !ptr) return 0;
+  auto it = rt_specs.find(ptr);
+  if (it == rt_specs.end()) {
+    RtSpec spec = (fallback_role == RtSpec::Role::ResolveTexture) ? SpecFromTexture(b, ptr) : SpecFromSurface(b, ptr);
+    if (fallback_role != RtSpec::Role::ResolveTexture) spec.role = fallback_role;
+    it = rt_specs.emplace(ptr, std::move(spec)).first;
+    it->second.seq = next_rt_seq++;
+  }
+  auto& spec = it->second;
+  if (!spec.live_id) spec.live_id = next_live_rt_id++;
+  if (!spec.live_created) {
+    spec.live_created = true;
+    pvz::render::RtDesc desc{};
+    desc.id = spec.live_id;
+    desc.role = ToRenderRtRole(spec.role);
+    desc.width = spec.width;
+    desc.height = spec.height;
+    desc.format = spec.format;
+    desc.tiled = spec.tiled;
+    desc.pitch_pixels = spec.pitch_pixels;
+    desc.msaa = spec.msaa;
+    desc.edram_base = spec.edram_base;
+    sink->OnRtCreate(desc);
+  }
+  return spec.live_id;
+}
+
+pvz::render::TextureBinding BuildLiveTexture(pvz::render::ISeamSink* sink, uint8_t* b, uint32_t texture) {
+  pvz::render::TextureBinding out{};
+  if (!texture) return out;
+  const uint32_t fetch0 = Read(b, texture + 0x1c);
+  const uint32_t fetch1 = Read(b, texture + 0x20);
+  const uint32_t size = Read(b, texture + 0x24);
+  const uint32_t fetch3 = Read(b, texture + 0x28);
+  const uint32_t fetch4 = Read(b, texture + 0x2c);
+  const uint32_t fetch5 = Read(b, texture + 0x30);
+  const uint32_t width = (size & 8191) + 1;
+  const uint32_t height = ((size >> 13) & 8191) + 1;
+  const uint32_t format = fetch1 & 63;
+  const uint32_t endian = (fetch1 >> 6) & 3;
+  const uint32_t swizzle = fetch3 & 0x1fff;
+  const bool tiled = (fetch0 >> 31) != 0;
+  const uint32_t pitch_pixels = ((fetch0 >> 22) & 511) * 32;
+  const uint32_t mip_min = (fetch4 >> 2) & 15;
+  const uint32_t mip_max = (fetch4 >> 6) & 15;
+  const bool packed_mips = ((fetch5 >> 11) & 1) != 0;
+  const uint32_t dim = (fetch5 >> 9) & 3;
+
+  out.width = width;
+  out.height = height;
+  out.format = format;
+  out.endian = endian;
+  out.swizzle = swizzle;
+  out.mip_min = mip_min;
+  out.mip_max = mip_max;
+  out.tiled = tiled;
+
+  if (rt_specs.contains(texture)) {
+    out.valid = true;
+    out.rt_id = EnsureLiveRt(sink, b, texture, RtSpec::Role::ResolveTexture);
+    return out;
+  }
+
+  const FormatSpec spec = GetFormatSpec(format);
+  if (!spec.bpb || dim != 1 || width > 8192 || height > 8192 || pitch_pixels < width) return out;
+
+  const uint32_t base_pitch_blocks = pitch_pixels / spec.block_w;
+  const uint32_t base_tiled_pitch = AlignUp(base_pitch_blocks, 32);
+  const uint32_t base_stride_check = tiled ? base_tiled_pitch * spec.bpb : base_pitch_blocks * spec.bpb;
+  const uint32_t rows = (height + spec.block_h - 1) / spec.block_h;
+  const uint64_t raw_base_bytes = uint64_t(base_stride_check) * rows;
+  if (raw_base_bytes > 64 * 1024 * 1024) return out;
+
+  const uint32_t base_phys = GuestGpuAddress(fetch1);
+  const auto* base_src = rex::system::kernel_memory()->TranslatePhysical(base_phys);
+
+  const std::array<uint32_t, 6> fetch_arr{fetch0, fetch1, size, fetch3, fetch4, fetch5};
+  // Fast raw guest-memory hash avoids redundant detiling when pixels have not changed.
+  const uint32_t raw_rows_for_hash = tiled ? AlignUp(rows, 32) : rows;
+  const size_t hash_len = static_cast<size_t>(std::min<uint64_t>(uint64_t(base_stride_check) * raw_rows_for_hash, 64 * 1024 * 1024));
+  uint64_t raw_h = pvz::render::FastHash64(base_src, hash_len);
+  const uint32_t max_possible_mip = Log2Ceil(std::max(width, height));
+  const uint32_t clamped_mip_max = std::min(mip_max, max_possible_mip);
+  const uint32_t mip_addr_bits = fetch5 >> 12;
+
+  auto& entry = live_textures[texture];
+  if (entry.fetch == fetch_arr && entry.raw_hash == raw_h && !entry.spans.empty()) {
+    out.valid = true;
+    out.content_key = entry.content_key;
+    out.mips.reserve(entry.spans.size());
+    for (const auto& sp : entry.spans) {
+      out.mips.push_back({sp.level, sp.w, sp.h, entry.extracted.data() + sp.offset, sp.len});
+    }
+    return out;
+  }
+
+  entry.fetch = fetch_arr;
+  entry.raw_hash = raw_h;
+  entry.width = width;
+  entry.height = height;
+  entry.format = format;
+  entry.endian = endian;
+  entry.swizzle = swizzle;
+  entry.mip_min = mip_min;
+  entry.mip_max = mip_max;
+  entry.tiled = tiled;
+  entry.extracted.clear();
+  entry.spans.clear();
+
+  const uint32_t packed_level = packed_mips ? GetPackedMipLevel(width, height) : UINT32_MAX;
+  uint32_t base_x_off = 0, base_y_off = 0;
+  if (packed_level == 0) GetPackedMipOffset(width, height, spec, 0, base_x_off, base_y_off);
+  ExtractLevelBytes(base_src, width, height, tiled ? base_tiled_pitch : base_pitch_blocks,
+                    tiled, base_x_off, base_y_off, spec, entry.extracted);
+  entry.spans.push_back({0, width, height, 0, entry.extracted.size()});
+
+  if (clamped_mip_max > 0 && (mip_addr_bits != 0 || packed_mips)) {
+    const uint32_t mip_base_phys = mip_addr_bits ? GuestGpuAddress(fetch5) : base_phys;
+    const auto* mip_base_src = rex::system::kernel_memory()->TranslatePhysical(mip_base_phys);
+    uint32_t slab_offset = 0;
+    uint32_t packed_slab_offset = 0;
+    uint32_t packed_pitch_blocks = 0;
+    const bool has_separate_mip_chain = mip_addr_bits != 0;
+    if (has_separate_mip_chain || packed_level == 0) {
+      for (uint32_t lvl = 1; lvl <= clamped_mip_max; ++lvl) {
+        const uint32_t lw = std::max(width >> lvl, 1u);
+        const uint32_t lh = std::max(height >> lvl, 1u);
+        const uint32_t pow_w = std::max(NextPow2(width) >> lvl, 1u);
+        const uint32_t pow_h = std::max(NextPow2(height) >> lvl, 1u);
+        if (packed_mips && lvl >= packed_level) {
+          if (lvl == packed_level) {
+            packed_slab_offset = slab_offset;
+            const uint32_t pb = AlignUp(AlignUp(pow_w, spec.block_w) / spec.block_w, 32);
+            packed_pitch_blocks = (!tiled) ? (AlignUp(pb * spec.bpb, 256) / spec.bpb) : pb;
+          }
+          uint32_t px = 0, py = 0;
+          GetPackedMipOffset(width, height, spec, lvl, px, py);
+          const uint8_t* lvl_src = (packed_level == 0) ? base_src : (mip_base_src + packed_slab_offset);
+          const uint32_t pitch_b = (packed_level == 0) ? (tiled ? base_tiled_pitch : base_pitch_blocks) : packed_pitch_blocks;
+          const size_t off = entry.extracted.size();
+          ExtractLevelBytes(lvl_src, lw, lh, pitch_b, tiled, px, py, spec, entry.extracted);
+          entry.spans.push_back({lvl, lw, lh, off, entry.extracted.size() - off});
+        } else if (has_separate_mip_chain) {
+          const uint32_t pb = AlignUp(AlignUp(pow_w, spec.block_w) / spec.block_w, 32);
+          const uint32_t pitch_b = (!tiled) ? (AlignUp(pb * spec.bpb, 256) / spec.bpb) : pb;
+          const uint32_t rows_aligned = AlignUp(AlignUp(pow_h, spec.block_h) / spec.block_h, 32);
+          const size_t off = entry.extracted.size();
+          ExtractLevelBytes(mip_base_src + slab_offset, lw, lh, pitch_b, tiled, 0, 0, spec, entry.extracted);
+          entry.spans.push_back({lvl, lw, lh, off, entry.extracted.size() - off});
+          slab_offset += AlignUp(pitch_b * spec.bpb * rows_aligned, 4096);
+        }
+      }
+    }
+  }
+
+  uint64_t key = pvz::render::FastHash64(entry.extracted.data(), entry.extracted.size());
+  const uint32_t meta[6]{width, height, format, endian, swizzle, static_cast<uint32_t>(entry.spans.size())};
+  key = pvz::render::FastHash64(meta, sizeof(meta), key);
+  entry.content_key = key;
+
+  out.valid = true;
+  out.content_key = entry.content_key;
+  out.mips.reserve(entry.spans.size());
+  for (const auto& sp : entry.spans) {
+    out.mips.push_back({sp.level, sp.w, sp.h, entry.extracted.data() + sp.offset, sp.len});
+  }
+  return out;
+}
+
+void LiveClear(const PPCContext& c, uint8_t* b) {
+  auto* sink = pvz::render::GetNativeRenderSink();
+  if (!sink) return;
+  const uint32_t device = c.r3.u32;
+  const uint32_t flags = c.r4.u32;
+  const uint32_t prect = c.r5.u32;
+  const uint32_t pcolor = c.r6.u32;
+  const uint64_t depth_bits = c.f1.u64;
+  const uint32_t stencil = c.r8.u32;
+  const uint32_t active_rt0 = (flags & 1) ? Read(b, device + 0x3148) : 0;
+  const uint32_t active_ds = (flags & 48) ? Read(b, device + 0x3158) : 0;
+
+  pvz::render::ClearCmd cmd{};
+  cmd.target_id = active_rt0 ? EnsureLiveRt(sink, b, active_rt0, RtSpec::Role::ColorSurface) : 0;
+  cmd.depth_id = active_ds ? EnsureLiveRt(sink, b, active_ds, RtSpec::Role::DepthSurface) : 0;
+  cmd.flags = flags;
+  if (pcolor) {
+    for (int i = 0; i < 4; ++i) cmd.color[i] = pvz::render::ReadBEF32(b + pcolor + i * 4);
+  }
+  double d = 1.0;
+  std::memcpy(&d, &depth_bits, sizeof(d));
+  cmd.depth = static_cast<float>(d);
+  cmd.stencil = stencil;
+  if (prect) {
+    cmd.has_rect = true;
+    for (int i = 0; i < 4; ++i) cmd.rect[i] = static_cast<int32_t>(Read(b, prect + i * 4));
+  }
+  sink->OnClear(cmd);
+}
+
+void LiveDraw(const PPCContext& c, uint8_t* b) {
+  auto* sink = pvz::render::GetNativeRenderSink();
+  if (!sink) return;
+  const uint64_t size = uint64_t(c.r5.u32) * c.r7.u32;
+  if (size > 16 * 1024 * 1024 || !c.r6.u32 || c.r7.u32 != 32 || c.r5.u32 < 3) return;
+  const uint32_t device = c.r3.u32;
+  const uint32_t active_rt0 = Read(b, device + 0x3148);
+  if (!active_rt0) return;
+
+  const uint32_t vs_ptr = Read(b, device + 0x3248);
+  const uint32_t ps_ptr = Read(b, device + 0x3244);
+  auto vs_it = vs_names.find(vs_ptr);
+  auto ps_it = ps_names.find(ps_ptr);
+  if (vs_it == vs_names.end() || ps_it == ps_names.end()) return;
+  const auto vs_id = pvz::render::ShaderIdFromName(vs_it->second);
+  const auto ps_id = pvz::render::ShaderIdFromName(ps_it->second);
+  if (vs_id == pvz::render::ShaderId::kUnknown || ps_id == pvz::render::ShaderId::kUnknown) return;
+
+  const uint32_t depth_ctrl = Read(b, device + 0x2934);
+  const uint32_t active_ds = (depth_ctrl & 7) ? Read(b, device + 0x3158) : 0;
+
+  pvz::render::DrawCmd cmd{};
+  cmd.seam_addr = scopes.empty() ? 0u : scopes.back();
+  cmd.vs = vs_id;
+  cmd.ps = ps_id;
+  cmd.target_id = EnsureLiveRt(sink, b, active_rt0, RtSpec::Role::ColorSurface);
+  cmd.depth_id = active_ds ? EnsureLiveRt(sink, b, active_ds, RtSpec::Role::DepthSurface) : 0;
+  cmd.primitive_type = c.r4.u32;
+  cmd.vertex_count = c.r5.u32;
+  cmd.vertices_be = b + c.r6.u32;
+  cmd.constants_be = b + device + 0x780;
+  for (uint32_t i = 0; i < 12; ++i) cmd.gp_regs[i] = Read(b, device + 0x2934 + i * 4);
+  if ((depth_ctrl & 7) == 0) cmd.gp_regs[3] = 0;
+
+  const bool uses_tex0 = PsUsesTexture(ps_it->second, 0);
+  if (uses_tex0) {
+    const uint32_t t0 = Read(b, device + 0x31b0);
+    cmd.textures[0] = BuildLiveTexture(sink, b, t0);
+    cmd.texture_count = 1;
+    for (uint32_t i = 0; i < 6; ++i) cmd.sampler.dwords[i] = Read(b, device + 0x480 + i * 4);
+    cmd.sampler.dwords[1] &= 0xfffu;
+    cmd.sampler.dwords[5] &= 0xfffu;
+  }
+  if (PsUsesTexture(ps_it->second, 1)) {
+    const uint32_t t1 = Read(b, device + 0x31b4);
+    const uint32_t t2 = Read(b, device + 0x31b8);
+    cmd.textures[1] = BuildLiveTexture(sink, b, t1);
+    cmd.textures[2] = BuildLiveTexture(sink, b, t2);
+    cmd.texture_count = 3;
+  }
+
+  if (auto vp_it = viewports.find(device); vp_it != viewports.end()) {
+    const uint8_t* vp = vp_it->second.data();
+    cmd.vp_x = pvz::render::ReadBE32(vp + 0);
+    cmd.vp_y = pvz::render::ReadBE32(vp + 4);
+    cmd.vp_w = pvz::render::ReadBE32(vp + 8);
+    cmd.vp_h = pvz::render::ReadBE32(vp + 12);
+    cmd.vp_minz = pvz::render::ReadBEF32(vp + 16);
+    cmd.vp_maxz = pvz::render::ReadBEF32(vp + 20);
+  }
+  sink->OnDraw(cmd);
+}
+
+void LiveResolve(const PPCContext& c, uint8_t* b) {
+  auto* sink = pvz::render::GetNativeRenderSink();
+  if (!sink) return;
+  const uint32_t device = c.r3.u32;
+  const uint32_t flags = c.r4.u32;
+  const uint32_t rt_slot = flags & 7;
+  const uint32_t src_surf = (rt_slot == 4) ? Read(b, device + 0x3158) : Read(b, device + 0x3148 + rt_slot * 4);
+  const uint32_t dst_tex = c.r6.u32;
+  const uint32_t clear_surf_ptr = Read(b, c.r1.u32 + 0x64);
+  if (!src_surf || !dst_tex) return;
+
+  pvz::render::ResolveCmd cmd{};
+  cmd.seam_addr = scopes.empty() ? 0u : scopes.back();
+  cmd.flags = flags;
+  cmd.source_id = EnsureLiveRt(sink, b, src_surf, RtSpec::Role::ColorSurface);
+  cmd.dest_id = EnsureLiveRt(sink, b, dst_tex, RtSpec::Role::ResolveTexture);
+  if (c.r5.u32) {
+    cmd.has_src_rect = true;
+    for (int i = 0; i < 4; ++i) cmd.src_rect[i] = static_cast<int32_t>(Read(b, c.r5.u32 + i * 4));
+  }
+  if (c.r7.u32) {
+    cmd.has_dst_point = true;
+    cmd.dst_point[0] = static_cast<int32_t>(Read(b, c.r7.u32 + 0));
+    cmd.dst_point[1] = static_cast<int32_t>(Read(b, c.r7.u32 + 4));
+  }
+  cmd.dest_slice = c.r8.u32;
+  cmd.dest_mip = c.r9.u32;
+  if (c.r10.u32) {
+    cmd.has_clear_color = true;
+    for (int i = 0; i < 4; ++i) cmd.clear_color[i] = pvz::render::ReadBEF32(b + c.r10.u32 + i * 4);
+  }
+  if (clear_surf_ptr) {
+    cmd.clear_surface_id = EnsureLiveRt(sink, b, clear_surf_ptr, RtSpec::Role::ColorSurface);
+  }
+  sink->OnResolve(cmd);
+}
+
+void LivePresent(uint8_t* b, uint32_t present_tex) {
+  auto* sink = pvz::render::GetNativeRenderSink();
+  if (!sink || !present_tex) return;
+  const uint64_t src_id = EnsureLiveRt(sink, b, present_tex, RtSpec::Role::ResolveTexture);
+  sink->OnPresent({src_id, drawn_step.load()});
+}
+
+void LiveRtDestroy(uint32_t ptr) {
+  live_textures.erase(ptr);
+  auto it = rt_specs.find(ptr);
+  if (it == rt_specs.end() || !it->second.live_created) return;
+  if (auto* sink = pvz::render::GetNativeRenderSink()) {
+    sink->OnRtDestroy(it->second.live_id);
+  }
+  it->second.live_created = false;
+}
+
 template<uint32_t Address>
 void Seam(PPCFunc* body, PPCContext& c, uint8_t* b) {
-  if (!pvz::native::RenderSeamTracing()) { body(c, b); return; }
-  {
+  const bool tracing = pvz::native::RenderSeamTracing();
+  const bool live = LiveSinkActive();
+  if (!tracing && !live) { body(c, b); return; }
+  if (tracing) {
     std::lock_guard lock(mutex);
     ++seam_counts[Address].calls;
   }
   struct Scope { Scope() { scopes.push_back(Address); } ~Scope() { scopes.pop_back(); } } guard;
   body(c, b);
   if constexpr (Address == 0x824E56F0) {
-    std::lock_guard lock(mutex);
-    const uint64_t step = drawn_step.load();
-    if (step >= StartStep() && completed_step.load() < step && active_step == step) {
-      FlushStepFrame(step);
-      completed_step.store(step);
+    if (tracing) {
+      std::lock_guard lock(mutex);
+      const uint64_t step = drawn_step.load();
+      if (step >= StartStep() && completed_step.load() < step && active_step == step) {
+        FlushStepFrame(step);
+        completed_step.store(step);
+      }
     }
   }
 }
 
 template<uint32_t Address>
 void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) {
-  if (!pvz::native::RenderSeamTracing()) { body(c, b); return; }
+  const bool tracing = pvz::native::RenderSeamTracing();
+  const bool live = LiveSinkActive();
+  if (!tracing && !live) { body(c, b); return; }
   struct Depth { Depth() { ++xdk_depth; } ~Depth() { --xdk_depth; } } guard;
   const uint32_t in_r3 = c.r3.u32;
   const bool in_canvas_or_tex_ctor = (scopes.end() != std::find(scopes.begin(), scopes.end(), 0x824DE320)) ||
                                      (scopes.end() != std::find(scopes.begin(), scopes.end(), 0x824E5E40));
+  const uint32_t present_tex = (Address == 0x822B2138) ? c.r4.u32 : 0;
   {
     std::lock_guard lock(mutex);
-    auto& n = xdk_counts[Address]; ++n.calls;
-    if (scopes.empty() && xdk_depth == 1) { ++n.outside; ++n.outside_lr[uint32_t(c.lr)]; }
-    if constexpr (Address == 0x826156D0) Draw(c, b);
+    if (tracing) {
+      auto& n = xdk_counts[Address]; ++n.calls;
+      if (scopes.empty() && xdk_depth == 1) { ++n.outside; ++n.outside_lr[uint32_t(c.lr)]; }
+    }
+    if constexpr (Address == 0x826156D0) {
+      if (tracing) Draw(c, b);
+      if (live) LiveDraw(c, b);
+    }
     if constexpr (Address == 0x822AFE30) {
       if (!c.r4.u32) throw std::runtime_error("T21 null viewport");
       std::copy_n(b + c.r4.u32, 24, viewports[c.r3.u32].data());
     }
     if constexpr (Address == 0x822B1740) {
+      if (live) LiveClear(c, b);
+      if (tracing) {
       // Internal XDK Clear helper called by both 822B1868 (Clear) and 824DDC38 (Canvas clear).
       // r3=device, r4=flags, r5=pRect(single rect or null), r6=pColor4f, f1=depth, r8=stencil.
       const uint64_t step = pvz::replay_step.load();
@@ -901,8 +1266,11 @@ void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) {
               rt_json, ds_json, flags, color_hex, depth_bits, stencil, rects_hex));
         }
       }
+      }
     }
     if constexpr (Address == 0x822BC9A8) {
+      if (live) LiveResolve(c, b);
+      if (tracing) {
       // r3=device, r4=flags, r5=pSrcRect, r6=pDestTexture, r7=pDestPoint, r8=destSlice, r9=destMip,
       // r10=pClearColor4f, f1=ClearZ, +5c=ClearStencil, +64=pClearSurface.
       const uint64_t step = pvz::replay_step.load();
@@ -975,6 +1343,12 @@ void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) {
           }
         }
       }
+      }
+    }
+    if constexpr (Address == 0x822B2138) {
+      // Present the native shadow frame BEFORE calling body (pvz_present_capture) so T22 step
+      // capture can read back the matching native frame on the exact same Present.
+      if (live && present_tex) LivePresent(b, present_tex);
     }
   }
 
@@ -990,7 +1364,6 @@ void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) {
   const uint32_t cs_fmt = (Address == 0x822C7670) ? (c.r5.u32 & 0x3f) : 0;
   const uint32_t cs_msaa = (Address == 0x822C7670) ? c.r6.u32 : 0;
   const uint32_t cs_edram = (Address == 0x822C7670 && c.r7.u32) ? Read(b, c.r7.u32) : 0;
-  const uint32_t present_tex = (Address == 0x822B2138) ? c.r4.u32 : 0;
 
   body(c, b);
 
@@ -1014,25 +1387,28 @@ void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) {
     if (in_r3 && c.r3.u32 == 0) {
       vs_names.erase(in_r3);
       ps_names.erase(in_r3);
+      if (live) LiveRtDestroy(in_r3);
       RecordRtDestroyIfActive(in_r3, pvz::replay_step.load());
     }
   } else if constexpr (Address == 0x822B2138) {
-    const uint64_t step = drawn_step.load();
-    if (step >= StartStep() && completed_step.load() < step && active_step == step && ShouldRecordActiveStep(step)) {
-      if (present_tex) {
-        const std::string src_ref = EnsureRtEmitted(b, present_tex, RtSpec::Role::ResolveTexture, step_commands);
-        auto& present_spec = rt_specs[present_tex];
-        if (!present_spec.written) {
-          step_commands.push_back(fmt::format(
-              "{{\"op\":\"clear\",\"target\":\"{}\",\"depth\":null,\"flags\":1,"
-              "\"color_f32_be\":\"00000000000000000000000000000000\",\"depth_bits\":0,\"stencil\":0,\"rects_be\":\"\"}}",
-              src_ref));
-          present_spec.written = true;
+    if (tracing) {
+      const uint64_t step = drawn_step.load();
+      if (step >= StartStep() && completed_step.load() < step && active_step == step && ShouldRecordActiveStep(step)) {
+        if (present_tex) {
+          const std::string src_ref = EnsureRtEmitted(b, present_tex, RtSpec::Role::ResolveTexture, step_commands);
+          auto& present_spec = rt_specs[present_tex];
+          if (!present_spec.written) {
+            step_commands.push_back(fmt::format(
+                "{{\"op\":\"clear\",\"target\":\"{}\",\"depth\":null,\"flags\":1,"
+                "\"color_f32_be\":\"00000000000000000000000000000000\",\"depth_bits\":0,\"stencil\":0,\"rects_be\":\"\"}}",
+                src_ref));
+            present_spec.written = true;
+          }
+          step_commands.push_back(fmt::format("{{\"op\":\"present\",\"source\":\"{}\"}}", src_ref));
         }
-        step_commands.push_back(fmt::format("{{\"op\":\"present\",\"source\":\"{}\"}}", src_ref));
+        FlushStepFrame(step);
+        completed_step.store(step);
       }
-      FlushStepFrame(step);
-      completed_step.store(step);
     }
   }
 }

@@ -4,7 +4,7 @@ No new replay is recorded; no frames are written outside the new output root.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('adventure','versus','minigame','zen','menu')]
+    [ValidateSet('adventure','versus','minigame','zen','menu','laststand','quarium')]
     [string[]]$Cases=@('adventure','versus','minigame','zen','menu'),
     [string]$Baseline='runtime-data/zen-shop-probe-user',
     [string]$ReplayDirectory='tests/replays/native-proof',
@@ -13,6 +13,8 @@ param(
     [string[]]$RightArgs=@(),
     [switch]$AcceptedPackages,
     [switch]$InjectError,
+    [switch]$Shadow,
+    [switch]$ShadowInjectError,
     [ValidateRange(1,1000)][int]$FrameCount=20,
     [string]$Steps,
     [ValidateRange(30,7200)][int]$TimeoutSeconds=1800
@@ -114,6 +116,9 @@ function Capture-Run([string]$Name,[string]$Side,[string]$Replay,[uint64[]]$Plan
 }
 foreach($name in $Cases) {
     $replay=Join-Path $ReplayDirectory "$name.csv"
+    if(-not (Test-Path -LiteralPath $replay) -and $name -eq 'laststand') {
+        $replay=Join-Path $root 'tests/replays/regression-steps/feedback_laststand_pc.steps.csv'
+    }
     $lines=@(Get-Content -LiteralPath $replay)
     if($lines[0] -ne '# pvz-frame-locked-v1') { throw "Pre-existing frame-locked replay required: $replay" }
     $rows=@($lines|Where-Object {$_ -and -not $_.StartsWith('#')})
@@ -127,13 +132,22 @@ foreach($name in $Cases) {
     $case=[ordered]@{replay=$replay;replay_sha256=(Hash $replay);steps=$plan;runs=[ordered]@{};equal=$false}
     if(Test-Path -LiteralPath ($replay+'.json')) { $case['replay_provenance_sha256']=Hash ($replay+'.json') }
     $summary.cases[$name]=$case;Save-Summary
-    foreach($side in @('left','right')) {
-        $extra=if($side -eq 'left'){@($LeftArgs)}else{@($RightArgs)}
-        $case.runs[$side]=Capture-Run $name $side $replay $plan ($plan[-1] -gt $lastRow) $extra
+    if($Shadow) {
+        $shadowArgs=@('--pvz_native_render_shadow=true')+@($RightArgs)
+        if($ShadowInjectError) { $shadowArgs+=@('--pvz_native_render_inject_error=true') }
+        $case.runs['shadow']=Capture-Run $name 'shadow' $replay $plan ($plan[-1] -gt $lastRow) $shadowArgs
         Save-Summary
+        $left=Join-Path $OutputRoot "$name/shadow/frames"
+        $right=Join-Path $OutputRoot "$name/shadow/frames-shadow"
+    } else {
+        foreach($side in @('left','right')) {
+            $extra=if($side -eq 'left'){@($LeftArgs)}else{@($RightArgs)}
+            $case.runs[$side]=Capture-Run $name $side $replay $plan ($plan[-1] -gt $lastRow) $extra
+            Save-Summary
+        }
+        $left=Join-Path $OutputRoot "$name/left/frames";$right=Join-Path $OutputRoot "$name/right/frames"
     }
     if((Hash $replay) -ne $case.replay_sha256) { throw "Replay changed while capturing: $replay" }
-    $left=Join-Path $OutputRoot "$name/left/frames";$right=Join-Path $OutputRoot "$name/right/frames"
     $diff=Join-Path $OutputRoot "$name/diff"
     & python -I scripts/compare_frames.py $left $right --output $diff --require-manifest
     $comparisonExit=$LASTEXITCODE
@@ -153,7 +167,7 @@ Save-Summary
 # retained in summary.json and tied to each row by its SHA-256.
 $manifestHash=Hash (Join-Path $OutputRoot 'summary.json')
 $references=foreach($name in $summary.cases.Keys) {
-    $dir=Join-Path $OutputRoot "$name/left/frames"
+    $dir=if($Shadow){Join-Path $OutputRoot "$name/shadow/frames"}else{Join-Path $OutputRoot "$name/left/frames"}
     foreach($file in Get-ChildItem -LiteralPath $dir -Filter 'step-*.ppm' -File|Sort-Object Name) {
         [pscustomobject]@{scenario=$name;step=[uint64]($file.BaseName.Substring(5));frame_sha256=(Hash $file.FullName);
             executable_sha256=$inputs.executable_sha256;replay_sha256=$summary.cases[$name].replay_sha256;

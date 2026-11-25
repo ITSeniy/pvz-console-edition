@@ -1,0 +1,190 @@
+// T23: Portable unit tests for native render common layer (detiling, endian, swizzle,
+// BC fallback, vertex triangulation, blend/depth/uniform decoding, PWL gamma, ISeamSink).
+
+#include "render/seam_sink.h"
+#include "render/xenos_common.h"
+
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+void Check(bool cond, const char* msg) {
+  if (!cond) {
+    std::cerr << "FAIL: " << msg << "\n";
+    ++g_failures;
+  }
+}
+
+void PushBE32(std::vector<uint8_t>& dst, uint32_t v) {
+  dst.push_back(static_cast<uint8_t>(v >> 24));
+  dst.push_back(static_cast<uint8_t>(v >> 16));
+  dst.push_back(static_cast<uint8_t>(v >> 8));
+  dst.push_back(static_cast<uint8_t>(v));
+}
+
+void PushBEF32(std::vector<uint8_t>& dst, float f) {
+  uint32_t u = 0;
+  std::memcpy(&u, &f, sizeof(u));
+  PushBE32(dst, u);
+}
+
+class MockSeamSink final : public pvz::render::ISeamSink {
+ public:
+  void OnRtCreate(const pvz::render::RtDesc& desc) override { ++rt_creates; last_rt = desc.id; }
+  void OnRtDestroy(uint64_t rt_id) override { ++rt_destroys; (void)rt_id; }
+  void OnClear(const pvz::render::ClearCmd& cmd) override { ++clears; (void)cmd; }
+  void OnDraw(const pvz::render::DrawCmd& cmd) override { ++draws; (void)cmd; }
+  void OnResolve(const pvz::render::ResolveCmd& cmd) override { ++resolves; (void)cmd; }
+  void OnPresent(const pvz::render::PresentCmd& cmd) override { ++presents; (void)cmd; }
+  bool ReadbackOutputRgb(uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgb) override {
+    w = 2; h = 2; rgb.assign(12, 42);
+    return true;
+  }
+  void Shutdown() override { shutdown_called = true; }
+
+  int rt_creates = 0, rt_destroys = 0, clears = 0, draws = 0, resolves = 0, presents = 0;
+  uint64_t last_rt = 0;
+  bool shutdown_called = false;
+};
+
+}  // namespace
+
+int main() {
+  using namespace pvz::render;
+
+  // 1. Shader catalog mapping (all 18 shaders).
+  const char* kNames[18] = {
+      "vs0", "vs1", "bink_vs",
+      "ps0", "ps1", "ps2", "ps3", "ps4", "ps5", "ps6",
+      "ps7", "ps8", "ps9", "ps10", "ps11", "ps12",
+      "bink_ps0", "bink_ps1",
+  };
+  for (const char* name : kNames) {
+    const ShaderId id = ShaderIdFromName(name);
+    Check(id != ShaderId::kUnknown, "ShaderIdFromName must recognize all 18 shaders");
+    Check(std::string_view(ShaderName(id)) == name, "ShaderName round-trip must match");
+  }
+  Check(ShaderIdFromName("nonexistent") == ShaderId::kUnknown, "Unknown shader returns kUnknown");
+
+  // 2. Endian swap modes 1, 2, 3.
+  {
+    std::vector<uint8_t> b{0x11, 0x22, 0x33, 0x44};
+    ApplyEndianSwap(b, 1);
+    Check(b == std::vector<uint8_t>({0x22, 0x11, 0x44, 0x33}), "Endian 1 (16-bit swap)");
+    b = {0x11, 0x22, 0x33, 0x44};
+    ApplyEndianSwap(b, 2);
+    Check(b == std::vector<uint8_t>({0x44, 0x33, 0x22, 0x11}), "Endian 2 (32-bit swap)");
+    b = {0x11, 0x22, 0x33, 0x44};
+    ApplyEndianSwap(b, 3);
+    Check(b == std::vector<uint8_t>({0x33, 0x44, 0x11, 0x22}), "Endian 3 (16-in-32 swap)");
+  }
+
+  // 3. Swizzle decode (3092 == 0xC14 -> (0xC14 >> 1) = 0x60A = R:2, G:1, B:0, A:3 -> BGRA).
+  {
+    const auto sw = DecodeSwizzle(3092);
+    Check(sw[0] == 2 && sw[1] == 1 && sw[2] == 0 && sw[3] == 3, "DecodeSwizzle(3092) == BGRA");
+  }
+
+  // 4. Tiled offset + ExtractLevelBytes roundtrip on 32x32 RGBA8.
+  {
+    const FormatSpec spec = GetFormatSpec(6);
+    Check(spec.bpb == 4 && spec.block_w == 1 && spec.block_h == 1, "Format 6 spec");
+    std::vector<uint8_t> tiled(32 * 32 * 4, 0);
+    for (int y = 0; y < 32; ++y) {
+      for (int x = 0; x < 32; ++x) {
+        const int32_t off = GetTiledOffset2D(x, y, 32, spec.bpb_log2);
+        tiled[off + 0] = static_cast<uint8_t>(x);
+        tiled[off + 1] = static_cast<uint8_t>(y);
+        tiled[off + 2] = 0xAA;
+        tiled[off + 3] = 0xFF;
+      }
+    }
+    std::vector<uint8_t> linear;
+    ExtractLevelBytes(tiled.data(), 32, 32, 32, true, 0, 0, spec, linear);
+    Check(linear.size() == 32 * 32 * 4, "Extracted linear size");
+    Check(linear[(5 * 32 + 13) * 4 + 0] == 13 && linear[(5 * 32 + 13) * 4 + 1] == 5,
+          "Detiled pixel (13,5) matches");
+  }
+
+  // 5. Vertex expansion (prim 4=list, 5=fan, 6=strip).
+  {
+    std::vector<uint8_t> vb;
+    for (int i = 0; i < 4; ++i) {
+      PushBEF32(vb, float(i)); PushBEF32(vb, float(i * 2)); PushBEF32(vb, 0.0f); PushBEF32(vb, 1.0f);
+      PushBE32(vb, 0xFF102030u);  // A=255, R=16, G=32, B=48
+      PushBEF32(vb, 0.25f); PushBEF32(vb, 0.75f);
+      PushBE32(vb, 0u);
+    }
+    std::vector<HostVertex> out;
+    ExpandVerticesToTriangleList(vb.data(), 4, 6, out);
+    Check(out.size() == 6, "Strip of 4 expands to 6 vertices (2 triangles)");
+    Check(std::fabs(out[0].col[0] - 16.0f / 255.0f) < 1e-5f &&
+              std::fabs(out[0].col[1] - 32.0f / 255.0f) < 1e-5f &&
+              std::fabs(out[0].col[2] - 48.0f / 255.0f) < 1e-5f &&
+              std::fabs(out[0].col[3] - 1.0f) < 1e-5f,
+          "D3DCOLOR BE ARGB -> host RGBA");
+    ExpandVerticesToTriangleList(vb.data(), 4, 5, out);
+    Check(out.size() == 6 && out[3].pos[0] == 0.0f && out[4].pos[0] == 2.0f && out[5].pos[0] == 3.0f,
+          "Fan of 4 expands to (0,1,2),(0,2,3)");
+  }
+
+  // 6. Blend & depth decoding + Display Gamma PWL monotonicity.
+  {
+    const auto b_alpha = DecodeBlendState(0x01010706u);
+    Check(b_alpha.blend_enable && b_alpha.c_src == 6 && b_alpha.c_dst == 7 &&
+              b_alpha.a_src == 1 && b_alpha.a_dst == 1,
+          "Standard alpha blend 0x01010706");
+    const auto b_rep = DecodeBlendState(0x00010001u);
+    Check(!b_rep.blend_enable, "Replace blend disables blending");
+
+    const auto lut = BuildXbox360DefaultGammaLut();
+    Check(lut[0] == 0 && lut[255] == 255, "PWL LUT endpoints 0 and 255");
+    for (int i = 1; i < 256; ++i) {
+      Check(lut[i] >= lut[i - 1], "PWL LUT must be monotonically non-decreasing");
+    }
+  }
+
+  // 7. DrawUniforms error injection flag.
+  {
+    DrawCmd cmd{};
+    cmd.vs = ShaderId::kVs0;
+    cmd.ps = ShaderId::kPs0;
+    cmd.vp_w = 1280;
+    cmd.vp_h = 720;
+    DrawUniforms u0{}, u1{};
+    FillDrawUniforms(cmd, false, u0);
+    FillDrawUniforms(cmd, true, u1);
+    Check(u0.pa_params[3] == 0.0f && u1.pa_params[3] == 1.0f, "Inject error sets +1px shift");
+  }
+
+  // 8. Mock ISeamSink interface contract.
+  {
+    MockSeamSink sink;
+    sink.OnRtCreate(RtDesc{.id = 1, .width = 1280, .height = 720});
+    sink.OnClear(ClearCmd{.target_id = 1, .flags = 1});
+    sink.OnDraw(DrawCmd{.vs = ShaderId::kVs0, .ps = ShaderId::kPs0, .target_id = 1});
+    sink.OnResolve(ResolveCmd{.source_id = 1, .dest_id = 2});
+    sink.OnPresent(PresentCmd{.source_id = 2, .step = 100});
+    uint32_t w = 0, h = 0;
+    std::vector<uint8_t> rgb;
+    Check(sink.ReadbackOutputRgb(w, h, rgb) && w == 2 && h == 2 && rgb.size() == 12,
+          "MockSeamSink readback");
+    sink.OnRtDestroy(1);
+    sink.Shutdown();
+    Check(sink.rt_creates == 1 && sink.rt_destroys == 1 && sink.clears == 1 &&
+              sink.draws == 1 && sink.resolves == 1 && sink.presents == 1 && sink.shutdown_called,
+          "MockSeamSink call counts");
+  }
+
+  if (g_failures > 0) {
+    std::cerr << "native_render_test FAILED with " << g_failures << " errors\n";
+    return 1;
+  }
+  std::cout << "native_render_test passed\n";
+  return 0;
+}

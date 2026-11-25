@@ -1,0 +1,115 @@
+#pragma once
+// T23: Portable Xenos format, detiling, vertex, blend, and Display Gamma PWL helpers.
+// No Windows.h, D3D12, or Vulkan headers.
+
+#include "seam_sink.h"
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace pvz::render {
+
+struct FormatSpec {
+  uint32_t block_w = 0;
+  uint32_t block_h = 0;
+  uint32_t bpb = 0;
+  uint32_t bpb_log2 = 0;
+};
+
+FormatSpec GetFormatSpec(uint32_t format);
+uint32_t AlignUp(uint32_t v, uint32_t a);
+uint32_t Log2Ceil(uint32_t v);
+uint32_t NextPow2(uint32_t v);
+int32_t GetTiledOffset2D(int32_t x, int32_t y, uint32_t pitch, uint32_t bpb_log2);
+uint32_t GetPackedMipLevel(uint32_t width, uint32_t height);
+bool GetPackedMipOffset(uint32_t width, uint32_t height, const FormatSpec& spec, uint32_t mip,
+                        uint32_t& x_blocks, uint32_t& y_blocks);
+void ExtractLevelBytes(const uint8_t* src, uint32_t level_w, uint32_t level_h,
+                       uint32_t pitch_blocks, bool tiled, uint32_t offset_x_blocks,
+                       uint32_t offset_y_blocks, const FormatSpec& spec,
+                       std::vector<uint8_t>& out);
+
+void ApplyEndianSwap(uint8_t* data, size_t size, uint32_t endian);
+void ApplyEndianSwap(std::vector<uint8_t>& bytes, uint32_t endian);
+
+// Decodes Xenos swizzle bits `(swizzle >> 1) & 0xFFF` into 4 channel selectors:
+// 0=R, 1=G, 2=B, 3=A, 4=Zero, 5=One.
+std::array<uint8_t, 4> DecodeSwizzle(uint32_t swizzle);
+
+// Decodes packed 16-bit formats (4=A1R5G5B5, 5=R5G6B5, 15=A4R4G4B4) or non-multiple-of-4 BC
+// textures into tightly packed RGBA8 unorm (after endian swap, before/with swizzle).
+std::vector<uint8_t> DecodeFallbackToRgba8(std::span<const uint8_t> endian_swapped_bytes,
+                                           uint32_t width, uint32_t height, uint32_t format,
+                                           uint32_t swizzle);
+
+// Exact Xbox 360 Display Gamma PWL LUT (type=2, sRGB -> Linear -> BT.709, 128 segments, /65472.0).
+struct PwlSegment {
+  uint16_t base = 0;
+  uint16_t delta = 0;
+};
+std::array<PwlSegment, 128> BuildXbox360GammaPwlSegments();
+std::array<uint8_t, 256> BuildXbox360DefaultGammaLut();
+
+// Host vertex layout fed to GPU vertex shaders (40 bytes).
+struct HostVertex {
+  float pos[4];  // x, y, z, w (raw guest float; VS applies vs0/viewport transform)
+  float col[4];  // r, g, b, a [0..1]
+  float uv[2];   // u, v
+};
+
+// Converts big-endian 32-byte Xenos vertices to host-endian HostVertex triangles
+// (expanding primitive 4=trilist, 5=trifan, 6=tristrip into a flat triangle list).
+void ExpandVerticesToTriangleList(const uint8_t* vertices_be, uint32_t vertex_count,
+                                  uint32_t primitive_type, std::vector<HostVertex>& out_vertices);
+
+// Decoded blend & depth state from gp_regs[0..1].
+struct DecodedBlendState {
+  uint32_t c_src = 1;
+  uint32_t c_op = 0;
+  uint32_t c_dst = 0;
+  uint32_t a_src = 1;
+  uint32_t a_op = 0;
+  uint32_t a_dst = 0;
+  bool blend_enable = false;
+};
+
+struct DecodedDepthState {
+  bool z_enable = false;
+  bool z_write = false;
+  uint32_t z_func = 7;  // Xenos D3DCMP: 0=never, 1=less, 2=eq, 3=le, 4=gt, 5=ne, 6=ge, 7=always
+};
+
+DecodedBlendState DecodeBlendState(uint32_t blend0_reg);
+DecodedDepthState DecodeDepthState(uint32_t depth_ctrl_reg);
+
+// Uniform buffer layout shared by D3D12 (HLSL cbuffer) and Vulkan (GLSL UBO).
+// 16-byte aligned; total size = 73 * 16 = 1168 bytes (padded to 1280 for 256-byte CBV alignment).
+struct alignas(16) DrawUniforms {
+  float vs_c0[4];          // VS c0 (xy offset, zw scale for vs0)
+  float vp_params[4];      // vp_x, vp_y, vp_w, vp_h
+  float pa_params[4];      // vport_scale (0/1), half_offset + win_off_x, half_offset + win_off_y, inject_x_shift
+  float depth_params[4];   // vp_minz, vp_maxz, vs_id, ps_id
+  float ps_c[68][4];       // PS c0..c67 (covers all 15 PS + 2 Bink PS in catalog)
+  uint8_t pad[128];        // Pad to 1280 bytes (multiple of 256)
+};
+static_assert(sizeof(DrawUniforms) == 1280, "DrawUniforms must be 1280 bytes (256-byte aligned)");
+
+void FillDrawUniforms(const DrawCmd& cmd, bool inject_error, DrawUniforms& out);
+
+// Big-endian readers.
+inline uint32_t ReadBE32(const uint8_t* p) {
+  return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+}
+inline float ReadBEF32(const uint8_t* p) {
+  uint32_t u = ReadBE32(p);
+  float f = 0.0f;
+  __builtin_memcpy(&f, &u, sizeof(f));
+  return f;
+}
+
+// Fast 64-bit FNV-1a hash for in-process texture content caching.
+uint64_t FastHash64(const void* data, size_t size, uint64_t seed = 14695981039346656037ull);
+
+}  // namespace pvz::render

@@ -1,0 +1,45 @@
+#pragma once
+// T23: Lifecycle & CVar facade for the in-process native render backend.
+// Portable header (no Windows.h, D3D12, or Vulkan headers).
+
+#include "seam_sink.h"
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace rex::ui {
+class Presenter;
+}
+
+namespace pvz::render {
+
+// True when --pvz_native_render_shadow=true is enabled (Stage A offscreen shadow mode).
+bool IsShadowEnabled();
+
+// True when --pvz_native_render=true is enabled (Stage B on-screen presentation mode).
+bool IsPresentEnabled();
+
+// True when either shadow or on-screen native rendering is enabled.
+bool IsNativeRenderActive();
+
+// True when --pvz_native_render_inject_error=true is enabled (negative control: +1px X shift).
+bool IsErrorInjectionEnabled();
+
+// Optional explicit directory for shadow step captures (empty = derive "<step_dir>-shadow").
+std::string ShadowCaptureDirectory();
+
+// Registers the dedicated SDK Presenter owned by PvzApp for Stage B (--pvz_native_render=true).
+void SetNativePresenter(rex::ui::Presenter* presenter);
+rex::ui::Presenter* GetNativePresenter();
+
+// Returns the lazily initialized in-process backend sink when native rendering is enabled,
+// or nullptr if disabled or the graphics provider is not yet available.
+ISeamSink* GetNativeRenderSink();
+
+// Reads back the latest presented 1280x720 RGB24 frame from the native backend.
+bool ReadbackShadowRgb(uint32_t& out_width, uint32_t& out_height, std::vector<uint8_t>& out_rgb);
+
+// Shuts down and releases the native backend resources (safe to call even if never initialized).
+void ShutdownNativeRenderer();
+
+}  // namespace pvz::render
