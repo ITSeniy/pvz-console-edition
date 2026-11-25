@@ -523,7 +523,8 @@ function Selected-ExtraRenderReplays {
     if($NoExtraRender){return}
     if($ExtraRenderReplays.Count) {return $ExtraRenderReplays}
     if('b005' -in $batchNames) {'services_almanac_regression'}
-    if('b008' -in $batchNames -or 'b014' -in $batchNames) {
+    if('b008' -in $batchNames) {'game_settings';'services_settings_pad'}
+    if('b014' -in $batchNames) {
         'game_settings';'services_settings_pad';'menu_panels';
         'menu_panels_actions';'audio_settings';'minis_chooser_ui';'oct7_chooser';'input_ownership'
     }
@@ -880,7 +881,7 @@ function Supplemental-Definitions {
         $supplementalDefinitions.services_quit_confirm = @{replay='services_quit_confirm.csv';seconds=25;fresh=$false;expected_exit=$true}
         $supplementalDefinitions.services_settings_pad = @{replay='services_settings_pad.csv';seconds=43;fresh=$false}
     }
-    if ('b014' -in $batchNames) {
+    if ('b008' -in $batchNames -or 'b014' -in $batchNames) {
         $supplementalDefinitions.menu_panels = @{replay='menu_panels.csv';seconds=32;fresh=$true}
         $supplementalDefinitions.menu_panels_actions = @{replay='menu_panels_actions.csv';seconds=66;fresh=$true}
         $supplementalDefinitions.audio_settings = @{replay='audio_settings.csv';seconds=32;fresh=$false}

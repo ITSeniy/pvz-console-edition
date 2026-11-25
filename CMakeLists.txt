@@ -37,6 +37,7 @@ set(PVZ_SOURCES
     src/native/b003_widget_container.cpp
     src/native/b005_scrollbar.cpp
     src/native/b008_dialog.cpp
+    src/game/Dialog.cpp
     src/native/b014_buttons.cpp
     src/native/b018_edit_widget.cpp
     src/native/b010_data.cpp
@@ -121,6 +122,9 @@ if(BUILD_TESTING)
     add_executable(native_replacement_test tests/native_replacement_test.cpp)
     target_include_directories(native_replacement_test PRIVATE src)
     add_test(NAME native_replacement COMMAND native_replacement_test)
+    add_executable(typed_replacement_test tests/typed_replacement_test.cpp)
+    target_include_directories(typed_replacement_test PRIVATE src)
+    add_test(NAME typed_replacement COMMAND typed_replacement_test)
     find_program(PVZ_POWERSHELL NAMES pwsh powershell)
     if(PVZ_POWERSHELL)
         add_executable(smoke_rotation_helper tests/smoke_rotation_helper.cpp)
