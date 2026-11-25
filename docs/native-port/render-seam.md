@@ -551,6 +551,35 @@ SHA-256 `immediate_drawer.h` —
 - Подробные результаты сверки Этапов А и Б, регрессии T12 (276/276) и замеры времени кадра — в
   [reports/T23.md](reports/T23.md).
 
+### Реализация T26 (WMV-ролик, dirty-трекинг текстур и обход Xenos)
+
+- **Вступительный WMV-ролик (`assets/PopCap_Logo_MedQual_720p.wmv`):** цикл заставки в `822DAC58` →
+  `822DD5E0` (после `Clear` белым `822B1868` и перед `Resolve`/`Present` `822B2798`) загружает
+  3 планарные Y/U/V `k_8` текстуры и рисует полноэкранный четырёхугольник через
+  `sub_82615718` (`DrawVertices`, поток вершин 0 в `device+0x315c`, stride 20 байт
+  `device+0x31a0 * 4`, декларация `0x827C860C`: `FLOAT3@0` + `FLOAT2@12`), а не через `DrawPrimitiveUP`
+  (`826156D0`). Перехватчик `XDK(82615718)` направляет `DrawVertices` в `LiveDraw(c, b, true)`,
+  а `DrawCmd::vertex_stride` (`xenos_common.cpp::ExpandVerticesToTriangleList`) декодирует
+  20-байтные XMV-вершины с цветом по умолчанию `{1,1,1,1}` и `w=1`.
+- **Dirty-трекинг текстур вместо побайтного `FastHash64`:** в `BuildLiveTexture` (`render_seam_trace.cpp`)
+  удалён побайтный пересчёт `FastHash64` на каждом `LiveDraw`. `LiveTextureCacheEntry` хранит флаг
+  `dirty`, который выставляется при `D3DTexture_UnlockRect` (`822C5B28`), `D3DSurface_UnlockRect`
+  (`822C5B40`, родительская текстура по `+24`), `CreateTexture` (`822C7550`), `XGSetTextureHeader*`
+  (`82617C48`, `82617CB8`), а `Release` (`822B7928`, `ref==0`) удаляет запись через `LiveRtDestroy`.
+  При `!dirty` и совпадении 6 слов дескриптора (`ShouldReuseLiveTexture`) возвращается закэшированный
+  `content_key` без хеширования байтов. Трасса T21b (`Texture()`) не затронута.
+- **Обход Xenos при `--pvz_native_render=true` без `--pvz_native_render_shadow=true` (`IsBypassXenos()`):**
+  - В `Xdk<Address>` (`render_seam_trace.cpp`, при `!tracing && IsBypassXenos()`) после вызова
+    нативного приёмника (`LiveDraw`/`LiveClear`/`LiveResolve`) пропускаются тела `826156D0`
+    (`DrawPrimitiveUP`), `82615718` (`DrawVertices`), `822B1740` (`Clear`) и `822BC9A8` (`Resolve`).
+  - Синхронизации/сбросы ring buffer (`822B5B00` flush, `822B5C00` insert fence, `822B4D00`
+    fence wait) синхронизируют writeback-счётчик (`device+10896` ← `device+10908`) без ожидания Xenos CP.
+  - В `src/startup_video.cpp` (`sub_822B2138`) при `IsBypassXenos()` пропускается `__imp__sub_822B2138`
+    (`VdSwap`/`VdPersistDisplay`), сохраняя `FrameClock::Wait()`, `t22::Capture` (`native_presenter_`)
+    и `CaptureIntro`. При `--pvz_native_render_shadow=true` (и без флагов) Xenos остаётся полностью
+    активным.
+- Подробные результаты замеров, сверок и регрессий T26 — в [reports/T26.md](reports/T26.md).
+
 ## Проверки и воспроизведение исследования
 
 Точные результаты запусков и состояние критериев T21b — в [reports/T21b.md](reports/T21b.md)

@@ -39,11 +39,16 @@ REXCVAR_DEFINE_STRING(pvz_capture_steps, "", "Diagnostics", "T22 comma-separated
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_STRING(pvz_capture_step_directory, "", "Diagnostics", "T22 new output directory for step PPMs and manifest.jsonl")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_UINT32(pvz_capture_intro_step, 0, "Diagnostics", "T26 1-based intro present index to capture before replay steps start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_STRING(pvz_capture_intro_dir, "", "Diagnostics", "T26 new output directory for intro PPM and manifest.jsonl")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DECLARE(bool, pvz_replay_frame_locked);
 namespace pvz { extern std::atomic<uint64_t> replay_step; }
 
 namespace t22 {
 std::atomic<uint64_t> drawn{0}, presented{0};
+std::atomic<uint64_t> intro_count{0};
 std::atomic<uint32_t> read_pointer_physical{0};
 std::mutex mutex;
 std::ofstream manifest;
@@ -74,40 +79,35 @@ std::filesystem::path Directory() {
   if (path.empty()) throw std::runtime_error("T22 requires pvz_capture_step_directory");
   return path;
 }
-std::filesystem::path ShadowDirectory() {
+std::filesystem::path ShadowDirectoryFor(const std::filesystem::path& base_dir) {
   const auto explicit_dir = pvz::render::ShadowCaptureDirectory();
   if (!explicit_dir.empty()) return std::filesystem::path(explicit_dir);
-  const auto base_dir = Directory();
   return std::filesystem::path(base_dir.string() + "-shadow");
 }
-void OpenManifestHeader(std::ofstream& out) {
+void OpenManifestHeader(std::ofstream& out, const std::set<uint64_t>& steps) {
   out << "{\"record\":\"header\",\"schema\":1,\"width\":1280,\"height\":720,"
       "\"selection\":\"first-present-after-logical-step\","
       "\"rng_policy\":\"crt-initial-seed-and-particle-encounter-id\","
       "\"title_pulse\":\"logical-step-sine-inputs\",\"steps\":[";
   bool comma = false;
-  for (auto step : Steps()) { out << (comma ? "," : "") << step; comma = true; }
+  for (auto step : steps) { out << (comma ? "," : "") << step; comma = true; }
   out << "]}\n"; out.flush();
+}
+void OpenManifestFile(const std::filesystem::path& path, std::ofstream& out, const std::set<uint64_t>& steps, const char* label) {
+  if (std::filesystem::exists(path) && !std::filesystem::is_empty(path))
+    throw std::runtime_error(std::string(label) + " capture directory must be new or empty");
+  std::filesystem::create_directories(path);
+  out.open(path / "manifest.jsonl", std::ios::binary);
+  if (!out) throw std::runtime_error(std::string(label) + " cannot create capture manifest");
+  OpenManifestHeader(out, steps);
 }
 void Open() {
   if (manifest.is_open()) return;
   if (!REXCVAR_GET(pvz_replay_frame_locked)) throw std::runtime_error("T22 requires frame-locked replay");
   const auto path = Directory();
-  // Existing artifacts must never be replaced by a partial retry.
-  if (std::filesystem::exists(path) && !std::filesystem::is_empty(path))
-    throw std::runtime_error("T22 capture directory must be new or empty");
-  std::filesystem::create_directories(path);
-  manifest.open(path / "manifest.jsonl", std::ios::binary);
-  if (!manifest) throw std::runtime_error("T22 cannot create capture manifest");
-  OpenManifestHeader(manifest);
+  OpenManifestFile(path, manifest, Steps(), "T22");
   if (pvz::render::IsShadowEnabled()) {
-    const auto spath = ShadowDirectory();
-    if (std::filesystem::exists(spath) && !std::filesystem::is_empty(spath))
-      throw std::runtime_error("T23 shadow capture directory must be new or empty");
-    std::filesystem::create_directories(spath);
-    shadow_manifest.open(spath / "manifest.jsonl", std::ios::binary);
-    if (!shadow_manifest) throw std::runtime_error("T23 cannot create shadow capture manifest");
-    OpenManifestHeader(shadow_manifest);
+    OpenManifestFile(ShadowDirectoryFor(path), shadow_manifest, Steps(), "T23 shadow");
   }
 }
 rex::graphics::GraphicsSystem* Graphics() {
@@ -120,7 +120,32 @@ rex::graphics::GraphicsSystem* Graphics() {
 uint32_t Submitted(rex::graphics::GraphicsSystem* graphics) {
   return graphics->register_file()->values[0x1c5]; // CP_RB_WPTR
 }
-void Capture(uint64_t step, rex::graphics::GraphicsSystem* graphics, uint32_t before) {
+void WriteRgbFrameRecord(const std::filesystem::path& dir, std::ofstream& out_manifest,
+                         uint64_t step, const std::vector<uint8_t>& rgb,
+                         uint32_t rec_before, uint32_t rec_read, uint32_t rec_submitted,
+                         size_t& saved_counter, size_t total_steps, const char* tag) {
+  const auto filename = fmt::format("step-{:08}.ppm", step);
+  std::ofstream out(dir / filename, std::ios::binary);
+  out << "P6\n1280 720\n255\n";
+  out.write(reinterpret_cast<const char*>(rgb.data()), rgb.size());
+  out.close();
+  if (!out) throw std::runtime_error(std::string(tag) + " cannot write frame");
+  pvz::PortableHasher hash(pvz::HashAlgorithm::kSha256);
+  hash.Update(rgb.data(), rgb.size());
+  out_manifest << fmt::format(
+      "{{\"record\":\"frame\",\"step\":{},\"file\":\"{}\",\"rgb_sha256\":\"{}\",\"queue_before\":{},\"queue_read\":{},\"queue_write\":{}}}\n",
+      step, filename, hash.Hex(), rec_before, rec_read, rec_submitted);
+  if (++saved_counter == total_steps) {
+    out_manifest << "{\"record\":\"complete\",\"frames\":" << saved_counter << "}\n";
+    REXLOG_INFO("PvZ {} capture completed frames {} final_step {}", tag, saved_counter, step);
+  }
+  out_manifest.flush();
+  if (!out_manifest) throw std::runtime_error(std::string(tag) + " cannot write manifest");
+}
+void CaptureTo(const std::filesystem::path& dir, std::ofstream& out_manifest,
+               std::ofstream& out_shadow_manifest, uint64_t step,
+               rex::graphics::GraphicsSystem* graphics, uint32_t before,
+               size_t& saved_counter, size_t& shadow_saved_counter, size_t total_steps) {
   rex::ui::RawImage frame;
   uint32_t rec_before = before;
   uint32_t rec_read = 0;
@@ -159,20 +184,7 @@ void Capture(uint64_t step, rex::graphics::GraphicsSystem* graphics, uint32_t be
   for (uint32_t y = 0; y < frame.height; ++y)
     for (uint32_t x = 0; x < frame.width; ++x)
       std::copy_n(frame.data.data() + y * frame.stride + x * 4, 3, rgb.data() + (size_t(y) * frame.width + x) * 3);
-  const auto filename = fmt::format("step-{:08}.ppm", step);
-  std::ofstream out(Directory() / filename, std::ios::binary);
-  out << "P6\n1280 720\n255\n";
-  out.write(reinterpret_cast<const char*>(rgb.data()), rgb.size()); out.close();
-  if (!out) throw std::runtime_error("T22 cannot write frame");
-  pvz::PortableHasher hash(pvz::HashAlgorithm::kSha256); hash.Update(rgb.data(), rgb.size());
-  manifest << fmt::format("{{\"record\":\"frame\",\"step\":{},\"file\":\"{}\",\"rgb_sha256\":\"{}\",\"queue_before\":{},\"queue_read\":{},\"queue_write\":{}}}\n",
-      step, filename, hash.Hex(), rec_before, rec_read, rec_submitted);
-  if (++saved == Steps().size()) {
-    manifest << "{\"record\":\"complete\",\"frames\":" << saved << "}\n";
-    REXLOG_INFO("PvZ step capture completed frames {} final_step {}", saved, step);
-  }
-  manifest.flush();
-  if (!manifest) throw std::runtime_error("T22 cannot write manifest");
+  WriteRgbFrameRecord(dir, out_manifest, step, rgb, rec_before, rec_read, rec_submitted, saved_counter, total_steps, "T22");
 
   if (pvz::render::IsShadowEnabled()) {
     uint32_t sw = 0, sh = 0;
@@ -181,27 +193,33 @@ void Capture(uint64_t step, rex::graphics::GraphicsSystem* graphics, uint32_t be
         srgb.size() != size_t(sw) * sh * 3) {
       throw std::runtime_error("T23 shadow frame readback failed");
     }
-    std::ofstream sout(ShadowDirectory() / filename, std::ios::binary);
-    sout << "P6\n1280 720\n255\n";
-    sout.write(reinterpret_cast<const char*>(srgb.data()), srgb.size());
-    sout.close();
-    if (!sout) throw std::runtime_error("T23 cannot write shadow frame");
-    pvz::PortableHasher shash(pvz::HashAlgorithm::kSha256);
-    shash.Update(srgb.data(), srgb.size());
-    shadow_manifest << fmt::format(
-        "{{\"record\":\"frame\",\"step\":{},\"file\":\"{}\",\"rgb_sha256\":\"{}\",\"queue_before\":0,\"queue_read\":1,\"queue_write\":1}}\n",
-        step, filename, shash.Hex());
-    if (++shadow_saved == Steps().size()) {
-      shadow_manifest << "{\"record\":\"complete\",\"frames\":" << shadow_saved << "}\n";
-      REXLOG_INFO("PvZ T23 shadow step capture completed frames {} final_step {}", shadow_saved, step);
-    }
-    shadow_manifest.flush();
-    if (!shadow_manifest) throw std::runtime_error("T23 cannot write shadow manifest");
+    WriteRgbFrameRecord(ShadowDirectoryFor(dir), out_shadow_manifest, step, srgb, 0, 1, 1,
+                        shadow_saved_counter, total_steps, "T23 shadow");
   }
+}
+void Capture(uint64_t step, rex::graphics::GraphicsSystem* graphics, uint32_t before) {
+  CaptureTo(Directory(), manifest, shadow_manifest, step, graphics, before, saved, shadow_saved, Steps().size());
+}
+void CaptureIntro(uint64_t step, rex::graphics::GraphicsSystem* graphics, uint32_t before) {
+  const std::filesystem::path dir(REXCVAR_GET(pvz_capture_intro_dir));
+  const std::set<uint64_t> steps{step};
+  std::ofstream imanifest;
+  std::ofstream ishadow_manifest;
+  OpenManifestFile(dir, imanifest, steps, "T26 intro");
+  if (pvz::render::IsShadowEnabled()) {
+    OpenManifestFile(ShadowDirectoryFor(dir), ishadow_manifest, steps, "T26 intro shadow");
+  }
+  size_t isaved = 0;
+  size_t ishadow_saved = 0;
+  CaptureTo(dir, imanifest, ishadow_manifest, step, graphics, before, isaved, ishadow_saved, 1);
 }
 }
 namespace pvz::native {
 bool StepCaptureEnabled() { static const bool enabled = !REXCVAR_GET(pvz_capture_steps).empty(); return enabled; }
+bool IntroCaptureEnabled() {
+  static const bool enabled = REXCVAR_GET(pvz_capture_intro_step) > 0 && !REXCVAR_GET(pvz_capture_intro_dir).empty();
+  return enabled;
+}
 bool HoldStepCaptureUpdate() { return StepCaptureEnabled() && pvz::replay_step.load() > t22::presented.load(); }
 void BeginStepCaptureDraw(uint64_t step) {
   if (!StepCaptureEnabled()) return;
@@ -212,7 +230,7 @@ REX_EXTERN(__imp__sub_822B5E78);
 REX_HOOK_RAW(sub_822B5E78) {
   const auto device = ctx.r3.u32;
   __imp__sub_822B5E78(ctx, base);
-  if (!pvz::native::StepCaptureEnabled()) return;
+  if (!pvz::native::StepCaptureEnabled() && !pvz::native::IntroCaptureEnabled()) return;
   // Xbox 822B6098..60B4 constructs VdEnableRingBufferRPtrWriteBack's
   // physical argument from the allocation at device+2A90, plus 60 bytes.
   const uint32_t pointer = pvz::guest::Read(base, device + 0x2a90) + 60;
@@ -221,14 +239,18 @@ REX_HOOK_RAW(sub_822B5E78) {
 }
 REX_EXTERN(t22_original_present);
 REX_HOOK_RAW(sub_822B2138) {
-  if (!pvz::native::StepCaptureEnabled()) { t22_original_present(ctx, base); return; }
+  const bool step_cap = pvz::native::StepCaptureEnabled();
+  const bool intro_cap = pvz::native::IntroCaptureEnabled();
+  if (!step_cap && !intro_cap) { t22_original_present(ctx, base); return; }
   std::lock_guard lock(t22::mutex);
   const auto step = t22::drawn.load();
-  const bool first = step > t22::presented.load();
-  auto* graphics = first && t22::Steps().contains(step) ? t22::Graphics() : nullptr;
+  const bool capture_intro = intro_cap && step == 0 && (++t22::intro_count == REXCVAR_GET(pvz_capture_intro_step));
+  const bool first = step_cap && step > t22::presented.load();
+  auto* graphics = (capture_intro || (first && t22::Steps().contains(step))) ? t22::Graphics() : nullptr;
   const auto before = graphics ? t22::Submitted(graphics) : 0;
   t22_original_present(ctx, base);
-  if (graphics) t22::Capture(step, graphics, before);
+  if (capture_intro && graphics) t22::CaptureIntro(REXCVAR_GET(pvz_capture_intro_step), graphics, before);
+  else if (graphics) t22::Capture(step, graphics, before);
   if (first) t22::presented.store(step);
 }
 

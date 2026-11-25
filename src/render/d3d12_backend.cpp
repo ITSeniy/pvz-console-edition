@@ -420,7 +420,8 @@ class D3D12Backend final : public ISeamSink {
       if (ds_it != rts_.end() && ds_it->second.dsv_idx != UINT32_MAX) ds = &ds_it->second;
     }
 
-    ExpandVerticesToTriangleList(cmd.vertices_be, cmd.vertex_count, cmd.primitive_type, verts_scratch_);
+    ExpandVerticesToTriangleList(cmd.vertices_be, cmd.vertex_count, cmd.primitive_type,
+                                 verts_scratch_, cmd.vertex_stride);
     if (verts_scratch_.empty()) return;
 
     const size_t vb_bytes = verts_scratch_.size() * sizeof(HostVertex);

@@ -306,13 +306,28 @@ std::array<uint8_t, 256> BuildXbox360DefaultGammaLut() {
 }
 
 void ExpandVerticesToTriangleList(const uint8_t* vertices_be, uint32_t vertex_count,
-                                  uint32_t primitive_type, std::vector<HostVertex>& out_vertices) {
+                                  uint32_t primitive_type, std::vector<HostVertex>& out_vertices,
+                                  uint32_t vertex_stride) {
   out_vertices.clear();
-  if (!vertices_be || vertex_count < 3) return;
+  if (!vertices_be || vertex_count < 3 || (vertex_stride != 32 && vertex_stride != 20)) return;
 
-  auto decode = [vertices_be](uint32_t idx) -> HostVertex {
-    const uint8_t* p = vertices_be + size_t(idx) * 32;
+  auto decode = [vertices_be, vertex_stride](uint32_t idx) -> HostVertex {
+    const uint8_t* p = vertices_be + size_t(idx) * vertex_stride;
     HostVertex v{};
+    if (vertex_stride == 20) {
+      // XMV vertex declaration (0x827C860C): FLOAT3 pos@0, FLOAT2 uv@12.
+      v.pos[0] = ReadBEF32(p + 0);
+      v.pos[1] = ReadBEF32(p + 4);
+      v.pos[2] = ReadBEF32(p + 8);
+      v.pos[3] = 1.0f;
+      v.col[0] = 1.0f;
+      v.col[1] = 1.0f;
+      v.col[2] = 1.0f;
+      v.col[3] = 1.0f;
+      v.uv[0] = ReadBEF32(p + 12);
+      v.uv[1] = ReadBEF32(p + 16);
+      return v;
+    }
     v.pos[0] = ReadBEF32(p + 0);
     v.pos[1] = ReadBEF32(p + 4);
     v.pos[2] = ReadBEF32(p + 8);

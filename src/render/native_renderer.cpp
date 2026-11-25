@@ -50,6 +50,10 @@ bool IsNativeRenderActive() {
   return IsShadowEnabled() || IsPresentEnabled();
 }
 
+bool IsBypassXenos() {
+  return IsPresentEnabled() && !IsShadowEnabled();
+}
+
 bool IsErrorInjectionEnabled() {
   static const bool enabled = REXCVAR_GET(pvz_native_render_inject_error);
   return enabled;

@@ -22,6 +22,10 @@ bool IsPresentEnabled();
 // True when either shadow or on-screen native rendering is enabled.
 bool IsNativeRenderActive();
 
+// True when --pvz_native_render=true is active without --pvz_native_render_shadow=true
+// (Xenos command submission and swap can be bypassed cleanly).
+bool IsBypassXenos();
+
 // True when --pvz_native_render_inject_error=true is enabled (negative control: +1px X shift).
 bool IsErrorInjectionEnabled();
 

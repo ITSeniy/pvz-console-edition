@@ -1,6 +1,7 @@
 #include "game_settings.h"
 #include "display_sync.h"
 #include "hitch_profiler.h"
+#include "render/native_renderer.h"
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -93,7 +94,11 @@ REX_HOOK_RAW(sub_822B2138) {
   pvz::NoteFrameReady();
   pvz::NotePresent();
   pvz::NoteGuestFrame();
-  __imp__sub_822B2138(ctx, base);
+  if (!pvz::render::IsBypassXenos()) {
+    __imp__sub_822B2138(ctx, base);
+  } else {
+    ctx.r3.u64 = 0;
+  }
   static thread_local FrameClock clock; clock.Wait();
 }
 
