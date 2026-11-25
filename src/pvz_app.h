@@ -91,6 +91,10 @@ class PvzApp : public rex::ReXApp {
     return std::nullopt;
   }
   void OnMouseMove(rex::ui::MouseEvent& event) override { CapturePointer(event); }
+  void OnWindowPixelSizeChanged(uint32_t pixel_width, uint32_t pixel_height) override {
+    pvz::NotifyWindowPixelSize(pixel_width, pixel_height);
+    ReXApp::OnWindowPixelSizeChanged(pixel_width, pixel_height);
+  }
   void OnPostSetup() override {
     // The SDK titles the window with the internal app name and its build stamp.
     if (window()) window()->SetTitle("Plants vs. Zombies - Console Edition");
@@ -108,6 +112,7 @@ class PvzApp : public rex::ReXApp {
         if (immediate_drawer()) immediate_drawer()->SetPresenter(native_presenter_.get());
         if (imgui_drawer()) imgui_drawer()->SetPresenter(native_presenter_.get());
         pvz::render::SetNativePresenter(native_presenter_.get());
+        pvz::NotifyWindowPixelSize(window()->GetActualPhysicalWidth(), window()->GetActualPhysicalHeight());
         REXLOG_INFO("T23 Stage B: attached native Presenter to window and ImGui stack");
       });
     }

@@ -3,6 +3,7 @@
 // Portable header (no Windows.h, D3D12, or Vulkan headers).
 
 #include "seam_sink.h"
+#include "xenos_common.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -35,6 +36,11 @@ std::string ShadowCaptureDirectory();
 // Registers the dedicated SDK Presenter owned by PvzApp for Stage B (--pvz_native_render=true).
 void SetNativePresenter(rex::ui::Presenter* presenter);
 rex::ui::Presenter* GetNativePresenter();
+
+// Sets/queries the desired target output resolution (window or explicit WxH / fractional scale)
+// and computes its inscribed 16:9 viewport.
+void SetTargetResolution(uint32_t width, uint32_t height);
+TargetViewport GetTargetViewport();
 
 // Returns the lazily initialized in-process backend sink when native rendering is enabled,
 // or nullptr if disabled or the graphics provider is not yet available.

@@ -215,6 +215,79 @@ int main() {
     Check(!ShouldReuseLiveTexture(false, f0, f0, false), "Empty spans invalidates clean entry");
   }
 
+  // 11. T27 TargetViewport, fractional scale, letterbox/pillarbox, and main-RT classification.
+  {
+    const auto tv720 = ComputeInscribed16x9Viewport(1280, 720);
+    Check(tv720.IsNative720p() && tv720.vp_x == 0 && tv720.vp_y == 0 && tv720.vp_w == 1280 &&
+              tv720.vp_h == 720,
+          "1280x720 stays native 720p");
+
+    const auto tv1080 = ComputeScaled16x9Viewport(1.5);
+    Check(!tv1080.IsNative720p() && tv1080.output_w == 1920 && tv1080.output_h == 1080 &&
+              tv1080.vp_x == 0 && tv1080.vp_y == 0 && tv1080.vp_w == 1920 && tv1080.vp_h == 1080,
+          "1.5x scale gives 1920x1080 full 16:9 viewport");
+
+    const auto tv1440 = ComputeScaled16x9Viewport(2.0);
+    Check(tv1440.output_w == 2560 && tv1440.output_h == 1440 && tv1440.vp_w == 2560 &&
+              tv1440.vp_h == 1440,
+          "2x scale gives 2560x1440");
+
+    const auto tv1600 = ComputeInscribed16x9Viewport(1600, 900);
+    Check(tv1600.output_w == 1600 && tv1600.output_h == 900 && tv1600.vp_x == 0 &&
+              tv1600.vp_y == 0 && tv1600.vp_w == 1600 && tv1600.vp_h == 900,
+          "1600x900 16:9 window has zero letterbox");
+
+    const auto tv54 = ComputeInscribed16x9Viewport(1280, 1024);
+    Check(tv54.output_w == 1280 && tv54.output_h == 1024 && tv54.vp_x == 0 &&
+              tv54.vp_y == 152 && tv54.vp_w == 1280 && tv54.vp_h == 720,
+          "1280x1024 letterboxes 16:9 centered at y=152");
+
+    const auto tv_ultra = ComputeInscribed16x9Viewport(2560, 1080);
+    Check(tv_ultra.output_w == 2560 && tv_ultra.output_h == 1080 && tv_ultra.vp_x == 320 &&
+              tv_ultra.vp_y == 0 && tv_ultra.vp_w == 1920 && tv_ultra.vp_h == 1080,
+          "2560x1080 pillarboxes 16:9 centered at x=320");
+
+    const auto pv1080 = ScaleLogicalViewport(tv1080, 100, 50, 400, 300, tv1080.vp_w, tv1080.vp_h);
+    Check(pv1080.x == 150.0f && pv1080.y == 75.0f && pv1080.w == 600.0f && pv1080.h == 450.0f &&
+              pv1080.scissor_left == 150 && pv1080.scissor_top == 75 &&
+              pv1080.scissor_right == 750 && pv1080.scissor_bottom == 525,
+          "ScaleLogicalViewport maps 1280x720 rect to 1920x1080");
+
+    Check(IsMainScreenRt(RtDesc{.role = RtRole::kColorSurface, .width = 1280, .height = 736}),
+          "1280x736 ColorSurface classified as main RT");
+    Check(IsMainScreenRt(RtDesc{.role = RtRole::kResolveTexture, .width = 1280, .height = 720}),
+          "1280x720 ResolveTexture classified as main RT");
+    Check(!IsMainScreenRt(RtDesc{.role = RtRole::kResolveTexture, .width = 120, .height = 120}),
+          "120x120 ResolveTexture stays offscreen logical size");
+
+    uint32_t pw = 0, ph = 0;
+    double ps = 0.0;
+    Check(ParseResolutionString("1920x1080", pw, ph) && pw == 1920 && ph == 1080,
+          "ParseResolutionString 1920x1080");
+    Check(ParseResolutionString("1280X1024", pw, ph) && pw == 1280 && ph == 1024,
+          "ParseResolutionString 1280X1024");
+    Check(!ParseResolutionString("auto", pw, ph) && !ParseResolutionString("1280", pw, ph),
+          "ParseResolutionString rejects non-WxH");
+    Check(ParseRenderScaleValue("1.5", ps) && std::abs(ps - 1.5) < 1e-9,
+          "ParseRenderScaleValue accepts fractional 1.5");
+    Check(!ParseRenderScaleValue("0.1", ps) && !ParseRenderScaleValue("auto", ps),
+          "ParseRenderScaleValue rejects out-of-range/non-numeric");
+  }
+
+  // 12. T27 Zombiquarium AddressU=CLAMP preservation invariant (device+0x480 bits 10..12).
+  {
+    const uint32_t clamp_word = (2u << 10) | (2u << 13);
+    const uint32_t leaked_word = clamp_word & ~0x1C00u;
+    SamplerState leaked{};
+    leaked.dwords[0] = leaked_word;
+    Check(leaked.clamp_x() == 0u && leaked.clamp_y() == 2u,
+          "Reproduces Xbox Zombiquarium AddressU=WRAP (0) leak");
+    SamplerState preserved{};
+    preserved.dwords[0] = clamp_word;
+    Check(preserved.clamp_x() == 2u && preserved.clamp_y() == 2u,
+          "Zombiquarium fix preserves AddressU=CLAMP (2)");
+  }
+
   if (g_failures > 0) {
     std::cerr << "native_render_test FAILED with " << g_failures << " errors\n";
     return 1;

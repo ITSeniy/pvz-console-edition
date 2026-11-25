@@ -1,4 +1,5 @@
 #include "native_renderer.h"
+#include "render_scale.h"
 
 #include <rex/cvar.h>
 #include <rex/graphics/graphics_system.h>
@@ -34,6 +35,8 @@ std::mutex g_mutex;
 std::unique_ptr<ISeamSink> g_backend;
 bool g_init_attempted = false;
 std::atomic<rex::ui::Presenter*> g_native_presenter{nullptr};
+std::atomic<uint32_t> g_target_width{kLogicalScreenWidth};
+std::atomic<uint32_t> g_target_height{kLogicalScreenHeight};
 }  // namespace
 
 bool IsShadowEnabled() {
@@ -69,6 +72,20 @@ void SetNativePresenter(rex::ui::Presenter* presenter) {
 
 rex::ui::Presenter* GetNativePresenter() {
   return g_native_presenter.load(std::memory_order_acquire);
+}
+
+void SetTargetResolution(uint32_t width, uint32_t height) {
+  const uint32_t clamped_w = (width >= 64u && width <= 16384u) ? width : kLogicalScreenWidth;
+  const uint32_t clamped_h = (height >= 64u && height <= 16384u) ? height : kLogicalScreenHeight;
+  g_target_width.store(clamped_w, std::memory_order_release);
+  g_target_height.store(clamped_h, std::memory_order_release);
+}
+
+TargetViewport GetTargetViewport() {
+  uint32_t w = kLogicalScreenWidth;
+  uint32_t h = kLogicalScreenHeight;
+  pvz::GetTargetRenderSize(w, h);
+  return ComputeInscribed16x9Viewport(w, h);
 }
 
 ISeamSink* GetNativeRenderSink() {

@@ -236,7 +236,11 @@ PresentVSOut present_vs_main(uint vid : SV_VertexID) {
 }
 
 float4 present_ps_main(PresentVSOut input) : SV_TARGET {
-  int2 coord = int2(input.pos.xy);
+  uint src_w = 1;
+  uint src_h = 1;
+  tex0.GetDimensions(src_w, src_h);
+  int2 coord = clamp(int2(floor(input.uv * float2(src_w, src_h))),
+                     int2(0, 0), int2(int(src_w) - 1, int(src_h) - 1));
   float4 src = tex0.Load(int3(coord, 0));
   int ir = clamp(int(floor(src.r * 255.0 + 0.5)), 0, 255);
   int ig = clamp(int(floor(src.g * 255.0 + 0.5)), 0, 255);
@@ -247,13 +251,16 @@ float4 present_ps_main(PresentVSOut input) : SV_TARGET {
   return float4(r, g, b, 1.0);
 }
 
-// Compute shader for Stage B: copies the PWL-adjusted 1280x720 RGBA8 frame into the
+// Compute shader for Stage B: copies the PWL-adjusted RGBA8 frame into the
 // SDK D3D12Presenter's R10G10B10A2_UNORM UAV guest-output texture.
 RWTexture2D<float4> presenter_out : register(u0);
 
 [numthreads(8, 8, 1)]
 void blit_to_presenter_cs(uint3 dtid : SV_DispatchThreadID) {
-  if (dtid.x >= 1280 || dtid.y >= 720) return;
+  uint dst_w = 0;
+  uint dst_h = 0;
+  presenter_out.GetDimensions(dst_w, dst_h);
+  if (dtid.x >= dst_w || dtid.y >= dst_h) return;
   float4 c = tex0.Load(int3(dtid.xy, 0));
   presenter_out[dtid.xy] = float4(c.rgb, 1.0);
 }

@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -32,8 +33,6 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr uint32_t kShadowWidth = 1280;
-constexpr uint32_t kShadowHeight = 720;
 constexpr uint32_t kMaxRtvs = 512;
 constexpr uint32_t kMaxDsvs = 64;
 constexpr uint32_t kMaxCpuSrvs = 4096;
@@ -282,8 +281,9 @@ class D3D12Backend final : public ISeamSink {
                                             rs_blob->GetBufferSize(),
                                             IID_PPV_ARGS(&root_sig_)))) return false;
 
+    active_tv_ = GetTargetViewport();
     if (!CompileAllShaders()) return false;
-    if (!CreatePresentResources()) return false;
+    if (!CreatePresentResources(active_tv_)) return false;
 
     FlushAndWait();
     initialized_ = true;
@@ -297,62 +297,17 @@ class D3D12Backend final : public ISeamSink {
 
     GpuRt rt{};
     rt.desc = desc;
-    const bool is_depth = (desc.role == RtRole::kDepthSurface);
-
-    D3D12_HEAP_PROPERTIES def_heap{D3D12_HEAP_TYPE_DEFAULT};
-    D3D12_RESOURCE_DESC rd{};
-    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    rd.Width = desc.width;
-    rd.Height = desc.height;
-    rd.DepthOrArraySize = 1;
-    rd.MipLevels = 1;
-    rd.SampleDesc.Count = 1;
-    rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-
-    D3D12_CLEAR_VALUE cv{};
-    if (is_depth) {
-      rd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-      rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-      rt.state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
-      cv.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-      cv.DepthStencil.Depth = 1.0f;
-      cv.DepthStencil.Stencil = 0;
+    rt.is_main = IsMainScreenRt(desc);
+    const TargetViewport tv = GetTargetViewport();
+    active_tv_ = tv;
+    if (rt.is_main && !tv.IsNative720p()) {
+      rt.phys_w = tv.vp_w;
+      rt.phys_h = tv.vp_h;
     } else {
-      rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-      rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-      rt.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
-      cv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+      rt.phys_w = desc.width;
+      rt.phys_h = desc.height;
     }
-
-    if (FAILED(device_->CreateCommittedResource(&def_heap, D3D12_HEAP_FLAG_NONE, &rd, rt.state,
-                                                &cv, IID_PPV_ARGS(&rt.resource)))) {
-      REXLOG_ERROR("T23 D3D12: failed to create RT {} ({}x{})", desc.id, desc.width, desc.height);
-      return;
-    }
-
-    EnsureCmdOpen();
-    if (is_depth) {
-      rt.dsv_idx = AllocDsv();
-      if (rt.dsv_idx == UINT32_MAX) return;
-      device_->CreateDepthStencilView(rt.resource.Get(), nullptr, DsvHandle(rt.dsv_idx));
-      cmd_list_->ClearDepthStencilView(DsvHandle(rt.dsv_idx),
-                                       D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
-                                       1.0f, 0, 0, nullptr);
-    } else {
-      rt.rtv_idx = AllocRtv();
-      rt.srv_idx = AllocCpuSrv();
-      if (rt.rtv_idx == UINT32_MAX || rt.srv_idx == UINT32_MAX) return;
-      device_->CreateRenderTargetView(rt.resource.Get(), nullptr, RtvHandle(rt.rtv_idx));
-      D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-      srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-      srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-      srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-      srv.Texture2D.MipLevels = 1;
-      device_->CreateShaderResourceView(rt.resource.Get(), &srv, CpuSrvHandle(rt.srv_idx));
-      // Zero-initialize color targets & resolve textures (matches unpoisoned VRAM for e.g. Versus step 3851 rt/335).
-      const float zero[4]{0.0f, 0.0f, 0.0f, 0.0f};
-      cmd_list_->ClearRenderTargetView(RtvHandle(rt.rtv_idx), zero, 0, nullptr);
-    }
+    if (!InitRtResources(rt, /*clear_initial=*/true)) return;
     rts_.emplace(desc.id, std::move(rt));
   }
 
@@ -365,6 +320,7 @@ class D3D12Backend final : public ISeamSink {
   void OnClear(const ClearCmd& cmd) override {
     std::lock_guard lock(mutex_);
     if (!initialized_) return;
+    EnsureMainRtSizesLocked(GetTargetViewport());
     EnsureCmdOpen();
 
     if ((cmd.flags & 1u) && cmd.target_id) {
@@ -392,10 +348,19 @@ class D3D12Backend final : public ISeamSink {
           D3D12_RECT r{};
           UINT num_rects = 0;
           if (cmd.has_rect) {
-            r.left = std::clamp<LONG>(cmd.rect[0], 0, LONG(ds.desc.width));
-            r.top = std::clamp<LONG>(cmd.rect[1], 0, LONG(ds.desc.height));
-            r.right = std::clamp<LONG>(cmd.rect[2], r.left, LONG(ds.desc.width));
-            r.bottom = std::clamp<LONG>(cmd.rect[3], r.top, LONG(ds.desc.height));
+            if (ds.is_main && !active_tv_.IsNative720p() && ds.desc.width && ds.desc.height) {
+              const double sx = double(ds.phys_w) / double(ds.desc.width);
+              const double sy = double(ds.phys_h) / double(ds.desc.height);
+              r.left = std::clamp<LONG>(static_cast<LONG>(std::llround(double(cmd.rect[0]) * sx)), 0, LONG(ds.phys_w));
+              r.top = std::clamp<LONG>(static_cast<LONG>(std::llround(double(cmd.rect[1]) * sy)), 0, LONG(ds.phys_h));
+              r.right = std::clamp<LONG>(static_cast<LONG>(std::llround(double(cmd.rect[2]) * sx)), r.left, LONG(ds.phys_w));
+              r.bottom = std::clamp<LONG>(static_cast<LONG>(std::llround(double(cmd.rect[3]) * sy)), r.top, LONG(ds.phys_h));
+            } else {
+              r.left = std::clamp<LONG>(cmd.rect[0], 0, LONG(ds.phys_w));
+              r.top = std::clamp<LONG>(cmd.rect[1], 0, LONG(ds.phys_h));
+              r.right = std::clamp<LONG>(cmd.rect[2], r.left, LONG(ds.phys_w));
+              r.bottom = std::clamp<LONG>(cmd.rect[3], r.top, LONG(ds.phys_h));
+            }
             num_rects = 1;
           }
           cmd_list_->ClearDepthStencilView(DsvHandle(ds.dsv_idx), cf, cmd.depth,
@@ -494,19 +459,31 @@ class D3D12Backend final : public ISeamSink {
     cmd_list_->OMSetRenderTargets(1, &rtv, FALSE, ds ? &dsv : nullptr);
 
     D3D12_VIEWPORT vp{};
-    vp.TopLeftX = static_cast<float>(cmd.vp_x);
-    vp.TopLeftY = static_cast<float>(cmd.vp_y);
-    vp.Width = static_cast<float>(cmd.vp_w ? cmd.vp_w : rt.desc.width);
-    vp.Height = static_cast<float>(cmd.vp_h ? cmd.vp_h : rt.desc.height);
+    D3D12_RECT scissor{};
+    if (rt.is_main && !active_tv_.IsNative720p()) {
+      const PhysicalViewport pv = ScaleLogicalViewport(
+          active_tv_, cmd.vp_x, cmd.vp_y, cmd.vp_w, cmd.vp_h, rt.phys_w, rt.phys_h);
+      vp.TopLeftX = pv.x;
+      vp.TopLeftY = pv.y;
+      vp.Width = pv.w;
+      vp.Height = pv.h;
+      scissor.left = pv.scissor_left;
+      scissor.top = pv.scissor_top;
+      scissor.right = pv.scissor_right;
+      scissor.bottom = pv.scissor_bottom;
+    } else {
+      vp.TopLeftX = static_cast<float>(cmd.vp_x);
+      vp.TopLeftY = static_cast<float>(cmd.vp_y);
+      vp.Width = static_cast<float>(cmd.vp_w ? cmd.vp_w : rt.phys_w);
+      vp.Height = static_cast<float>(cmd.vp_h ? cmd.vp_h : rt.phys_h);
+      scissor.left = static_cast<LONG>(cmd.vp_x);
+      scissor.top = static_cast<LONG>(cmd.vp_y);
+      scissor.right = static_cast<LONG>(std::min<uint32_t>(rt.phys_w, cmd.vp_x + (cmd.vp_w ? cmd.vp_w : rt.phys_w)));
+      scissor.bottom = static_cast<LONG>(std::min<uint32_t>(rt.phys_h, cmd.vp_y + (cmd.vp_h ? cmd.vp_h : rt.phys_h)));
+    }
     vp.MinDepth = cmd.vp_minz;
     vp.MaxDepth = cmd.vp_maxz;
     cmd_list_->RSSetViewports(1, &vp);
-
-    D3D12_RECT scissor{};
-    scissor.left = static_cast<LONG>(cmd.vp_x);
-    scissor.top = static_cast<LONG>(cmd.vp_y);
-    scissor.right = static_cast<LONG>(std::min<uint32_t>(rt.desc.width, cmd.vp_x + (cmd.vp_w ? cmd.vp_w : rt.desc.width)));
-    scissor.bottom = static_cast<LONG>(std::min<uint32_t>(rt.desc.height, cmd.vp_y + (cmd.vp_h ? cmd.vp_h : rt.desc.height)));
     cmd_list_->RSSetScissorRects(1, &scissor);
 
     D3D12_VERTEX_BUFFER_VIEW vbv{};
@@ -529,26 +506,38 @@ class D3D12Backend final : public ISeamSink {
     EnsureCmdOpen();
 
     int32_t sx0 = 0, sy0 = 0;
-    int32_t copy_w = static_cast<int32_t>(std::min(src.desc.width, dst.desc.width));
-    int32_t copy_h = static_cast<int32_t>(std::min(src.desc.height, dst.desc.height));
+    int32_t copy_w = static_cast<int32_t>(std::min(src.phys_w, dst.phys_w));
+    int32_t copy_h = static_cast<int32_t>(std::min(src.phys_h, dst.phys_h));
     if (cmd.has_src_rect) {
-      sx0 = cmd.src_rect[0];
-      sy0 = cmd.src_rect[1];
-      copy_w = std::max(0, cmd.src_rect[2] - sx0);
-      copy_h = std::max(0, cmd.src_rect[3] - sy0);
+      if (src.is_main && !active_tv_.IsNative720p()) {
+        int32_t sx1 = 0, sy1 = 0;
+        ScaleLogicalRect(cmd.src_rect[0], cmd.src_rect[1], cmd.src_rect[2], cmd.src_rect[3],
+                         src.phys_w, src.phys_h, sx0, sy0, sx1, sy1);
+        copy_w = std::max(0, sx1 - sx0);
+        copy_h = std::max(0, sy1 - sy0);
+      } else {
+        sx0 = cmd.src_rect[0];
+        sy0 = cmd.src_rect[1];
+        copy_w = std::max(0, cmd.src_rect[2] - sx0);
+        copy_h = std::max(0, cmd.src_rect[3] - sy0);
+      }
     }
     int32_t dx0 = cmd.has_dst_point ? cmd.dst_point[0] : 0;
     int32_t dy0 = cmd.has_dst_point ? cmd.dst_point[1] : 0;
+    if (cmd.has_dst_point && dst.is_main && !active_tv_.IsNative720p()) {
+      int32_t dummy_x1 = 0, dummy_y1 = 0;
+      ScaleLogicalRect(dx0, dy0, dx0, dy0, dst.phys_w, dst.phys_h, dx0, dy0, dummy_x1, dummy_y1);
+    }
 
     // Clamp copy box to both src and dst extents.
     if (sx0 < 0) { dx0 -= sx0; copy_w += sx0; sx0 = 0; }
     if (sy0 < 0) { dy0 -= sy0; copy_h += sy0; sy0 = 0; }
     if (dx0 < 0) { sx0 -= dx0; copy_w += dx0; dx0 = 0; }
     if (dy0 < 0) { sy0 -= dy0; copy_h += dy0; dy0 = 0; }
-    copy_w = std::min<int32_t>(copy_w, std::min<int32_t>(int32_t(src.desc.width) - sx0,
-                                                         int32_t(dst.desc.width) - dx0));
-    copy_h = std::min<int32_t>(copy_h, std::min<int32_t>(int32_t(src.desc.height) - sy0,
-                                                         int32_t(dst.desc.height) - dy0));
+    copy_w = std::min<int32_t>(copy_w, std::min<int32_t>(int32_t(src.phys_w) - sx0,
+                                                         int32_t(dst.phys_w) - dx0));
+    copy_h = std::min<int32_t>(copy_h, std::min<int32_t>(int32_t(src.phys_h) - sy0,
+                                                         int32_t(dst.phys_h) - dy0));
 
     if (copy_w > 0 && copy_h > 0) {
       Transition(src.resource.Get(), src.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -598,11 +587,19 @@ class D3D12Backend final : public ISeamSink {
       return;
     }
     GpuRt& src = it->second;
+    const TargetViewport tv = GetTargetViewport();
+    EnsurePresentResources(tv);
     if (gpu_srv_cursor_ + 3 > kMaxGpuSrvs) FlushAndWait();
     EnsureCmdOpen();
 
     Transition(src.resource.Get(), src.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Transition(shadow_output_.Get(), shadow_output_state_, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv = RtvHandle(shadow_output_rtv_);
+    if (tv.vp_x > 0 || tv.vp_y > 0 || tv.vp_w < tv.output_w || tv.vp_h < tv.output_h) {
+      const float black[4]{0.0f, 0.0f, 0.0f, 1.0f};
+      cmd_list_->ClearRenderTargetView(rtv, black, 0, nullptr);
+    }
 
     const uint32_t table_base = gpu_srv_cursor_;
     gpu_srv_cursor_ += 3;
@@ -619,10 +616,9 @@ class D3D12Backend final : public ISeamSink {
     cmd_list_->SetPipelineState(present_pso_.Get());
     cmd_list_->SetGraphicsRootDescriptorTable(1, GpuSrvGpuHandle(table_base));
 
-    const D3D12_CPU_DESCRIPTOR_HANDLE rtv = RtvHandle(shadow_output_rtv_);
     cmd_list_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-    D3D12_VIEWPORT vp{0.0f, 0.0f, float(kShadowWidth), float(kShadowHeight), 0.0f, 1.0f};
-    D3D12_RECT scissor{0, 0, LONG(kShadowWidth), LONG(kShadowHeight)};
+    D3D12_VIEWPORT vp{float(tv.vp_x), float(tv.vp_y), float(tv.vp_w), float(tv.vp_h), 0.0f, 1.0f};
+    D3D12_RECT scissor{LONG(tv.vp_x), LONG(tv.vp_y), LONG(tv.vp_x + tv.vp_w), LONG(tv.vp_y + tv.vp_h)};
     cmd_list_->RSSetViewports(1, &vp);
     cmd_list_->RSSetScissorRects(1, &scissor);
     cmd_list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -633,7 +629,7 @@ class D3D12Backend final : public ISeamSink {
 
     if (auto* presenter = GetNativePresenter()) {
       presenter->RefreshGuestOutput(
-          kShadowWidth, kShadowHeight, kShadowWidth, kShadowHeight,
+          shadow_output_w_, shadow_output_h_, shadow_output_w_, shadow_output_h_,
           [this](rex::ui::Presenter::GuestOutputRefreshContext& ctx) -> bool {
             auto& d3d_ctx =
                 static_cast<rex::ui::d3d12::D3D12Presenter::D3D12GuestOutputRefreshContext&>(ctx);
@@ -664,7 +660,7 @@ class D3D12Backend final : public ISeamSink {
             cmd_list_->SetPipelineState(blit_cs_pso_.Get());
             cmd_list_->SetComputeRootDescriptorTable(0, GpuSrvGpuHandle(base + 0));
             cmd_list_->SetComputeRootDescriptorTable(1, GpuSrvGpuHandle(base + 1));
-            cmd_list_->Dispatch((kShadowWidth + 7) / 8, (kShadowHeight + 7) / 8, 1);
+            cmd_list_->Dispatch((shadow_output_w_ + 7) / 8, (shadow_output_h_ + 7) / 8, 1);
 
             Transition(dst, dst_state, rex::ui::d3d12::D3D12Presenter::kGuestOutputInternalState);
             FlushAndWait();
@@ -672,6 +668,7 @@ class D3D12Backend final : public ISeamSink {
             return true;
           });
     }
+    EnsureMainRtSizesLocked(GetTargetViewport());
   }
 
   bool ReadbackOutputRgb(uint32_t& out_width, uint32_t& out_height,
@@ -691,8 +688,8 @@ class D3D12Backend final : public ISeamSink {
     dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst_loc.PlacedFootprint.Offset = 0;
     dst_loc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    dst_loc.PlacedFootprint.Footprint.Width = kShadowWidth;
-    dst_loc.PlacedFootprint.Footprint.Height = kShadowHeight;
+    dst_loc.PlacedFootprint.Footprint.Width = shadow_output_w_;
+    dst_loc.PlacedFootprint.Footprint.Height = shadow_output_h_;
     dst_loc.PlacedFootprint.Footprint.Depth = 1;
     dst_loc.PlacedFootprint.Footprint.RowPitch = readback_row_pitch_;
 
@@ -700,16 +697,16 @@ class D3D12Backend final : public ISeamSink {
     FlushAndWait();
 
     uint8_t* mapped = nullptr;
-    D3D12_RANGE range{0, size_t(readback_row_pitch_) * kShadowHeight};
+    D3D12_RANGE range{0, size_t(readback_row_pitch_) * shadow_output_h_};
     if (FAILED(readback_buf_->Map(0, &range, reinterpret_cast<void**>(&mapped)))) return false;
 
-    out_width = kShadowWidth;
-    out_height = kShadowHeight;
-    out_rgb.resize(size_t(kShadowWidth) * kShadowHeight * 3);
-    for (uint32_t y = 0; y < kShadowHeight; ++y) {
+    out_width = shadow_output_w_;
+    out_height = shadow_output_h_;
+    out_rgb.resize(size_t(shadow_output_w_) * shadow_output_h_ * 3);
+    for (uint32_t y = 0; y < shadow_output_h_; ++y) {
       const uint8_t* src_row = mapped + size_t(y) * readback_row_pitch_;
-      uint8_t* dst_row = out_rgb.data() + size_t(y) * kShadowWidth * 3;
-      for (uint32_t x = 0; x < kShadowWidth; ++x) {
+      uint8_t* dst_row = out_rgb.data() + size_t(y) * shadow_output_w_ * 3;
+      for (uint32_t x = 0; x < shadow_output_w_; ++x) {
         dst_row[x * 3 + 0] = src_row[x * 4 + 0];
         dst_row[x * 3 + 1] = src_row[x * 4 + 1];
         dst_row[x * 3 + 2] = src_row[x * 4 + 2];
@@ -768,6 +765,9 @@ class D3D12Backend final : public ISeamSink {
  private:
   struct GpuRt {
     RtDesc desc{};
+    uint32_t phys_w = 0;
+    uint32_t phys_h = 0;
+    bool is_main = false;
     ComPtr<ID3D12Resource> resource;
     D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     uint32_t rtv_idx = UINT32_MAX;
@@ -950,13 +950,116 @@ class D3D12Backend final : public ISeamSink {
     return true;
   }
 
-  bool CreatePresentResources() {
+  bool InitRtResources(GpuRt& rt, bool clear_initial) {
+    const bool is_depth = (rt.desc.role == RtRole::kDepthSurface);
     D3D12_HEAP_PROPERTIES def_heap{D3D12_HEAP_TYPE_DEFAULT};
-    // 1280x720 shadow output texture.
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    rd.Width = rt.phys_w;
+    rd.Height = rt.phys_h;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+
+    D3D12_CLEAR_VALUE cv{};
+    if (is_depth) {
+      rd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+      rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+      rt.state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+      cv.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+      cv.DepthStencil.Depth = 1.0f;
+      cv.DepthStencil.Stencil = 0;
+    } else {
+      rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+      rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+      rt.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+      cv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    }
+
+    if (FAILED(device_->CreateCommittedResource(&def_heap, D3D12_HEAP_FLAG_NONE, &rd, rt.state,
+                                                &cv, IID_PPV_ARGS(&rt.resource)))) {
+      REXLOG_ERROR("T23 D3D12: failed to create RT {} ({}x{})", rt.desc.id, rt.phys_w, rt.phys_h);
+      return false;
+    }
+
+    EnsureCmdOpen();
+    if (is_depth) {
+      if (rt.dsv_idx == UINT32_MAX) rt.dsv_idx = AllocDsv();
+      if (rt.dsv_idx == UINT32_MAX) return false;
+      device_->CreateDepthStencilView(rt.resource.Get(), nullptr, DsvHandle(rt.dsv_idx));
+      if (clear_initial) {
+        cmd_list_->ClearDepthStencilView(DsvHandle(rt.dsv_idx),
+                                         D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
+                                         1.0f, 0, 0, nullptr);
+      }
+    } else {
+      if (rt.rtv_idx == UINT32_MAX) rt.rtv_idx = AllocRtv();
+      if (rt.srv_idx == UINT32_MAX) rt.srv_idx = AllocCpuSrv();
+      if (rt.rtv_idx == UINT32_MAX || rt.srv_idx == UINT32_MAX) return false;
+      device_->CreateRenderTargetView(rt.resource.Get(), nullptr, RtvHandle(rt.rtv_idx));
+      D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+      srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+      srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+      srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      srv.Texture2D.MipLevels = 1;
+      device_->CreateShaderResourceView(rt.resource.Get(), &srv, CpuSrvHandle(rt.srv_idx));
+      if (clear_initial) {
+        const float zero[4]{0.0f, 0.0f, 0.0f, 0.0f};
+        cmd_list_->ClearRenderTargetView(RtvHandle(rt.rtv_idx), zero, 0, nullptr);
+      }
+    }
+    return true;
+  }
+
+  void EnsureMainRtSizesLocked(const TargetViewport& tv) {
+    if (tv == active_tv_) return;
+    bool need_flush = false;
+    for (const auto& [id, rt] : rts_) {
+      (void)id;
+      if (!rt.is_main) continue;
+      const uint32_t want_w = tv.IsNative720p() ? rt.desc.width : tv.vp_w;
+      const uint32_t want_h = tv.IsNative720p() ? rt.desc.height : tv.vp_h;
+      if (rt.phys_w != want_w || rt.phys_h != want_h) {
+        need_flush = true;
+        break;
+      }
+    }
+    active_tv_ = tv;
+    if (!need_flush) return;
+    FlushAndWait();
+    for (auto& [id, rt] : rts_) {
+      (void)id;
+      if (!rt.is_main) continue;
+      const uint32_t want_w = tv.IsNative720p() ? rt.desc.width : tv.vp_w;
+      const uint32_t want_h = tv.IsNative720p() ? rt.desc.height : tv.vp_h;
+      if (rt.phys_w == want_w && rt.phys_h == want_h) continue;
+      rt.resource.Reset();
+      rt.phys_w = want_w;
+      rt.phys_h = want_h;
+      InitRtResources(rt, /*clear_initial=*/true);
+    }
+  }
+
+  bool EnsurePresentResources(const TargetViewport& tv) {
+    if (shadow_output_ && shadow_output_w_ == tv.output_w && shadow_output_h_ == tv.output_h) {
+      return true;
+    }
+    FlushAndWait();
+    return CreatePresentResources(tv);
+  }
+
+  bool CreatePresentResources(const TargetViewport& tv) {
+    D3D12_HEAP_PROPERTIES def_heap{D3D12_HEAP_TYPE_DEFAULT};
+    const uint32_t out_w = tv.output_w;
+    const uint32_t out_h = tv.output_h;
+    shadow_output_.Reset();
+    readback_buf_.Reset();
+
     D3D12_RESOURCE_DESC out_desc{};
     out_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    out_desc.Width = kShadowWidth;
-    out_desc.Height = kShadowHeight;
+    out_desc.Width = out_w;
+    out_desc.Height = out_h;
     out_desc.DepthOrArraySize = 1;
     out_desc.MipLevels = 1;
     out_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -968,8 +1071,10 @@ class D3D12Backend final : public ISeamSink {
                                                 D3D12_RESOURCE_STATE_RENDER_TARGET, &cv,
                                                 IID_PPV_ARGS(&shadow_output_)))) return false;
     shadow_output_state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    shadow_output_rtv_ = AllocRtv();
-    shadow_output_srv_ = AllocCpuSrv();
+    shadow_output_w_ = out_w;
+    shadow_output_h_ = out_h;
+    if (shadow_output_rtv_ == UINT32_MAX) shadow_output_rtv_ = AllocRtv();
+    if (shadow_output_srv_ == UINT32_MAX) shadow_output_srv_ = AllocCpuSrv();
     if (shadow_output_rtv_ == UINT32_MAX || shadow_output_srv_ == UINT32_MAX) return false;
     device_->CreateRenderTargetView(shadow_output_.Get(), nullptr, RtvHandle(shadow_output_rtv_));
     D3D12_SHADER_RESOURCE_VIEW_DESC out_srv{};
@@ -979,12 +1084,11 @@ class D3D12Backend final : public ISeamSink {
     out_srv.Texture2D.MipLevels = 1;
     device_->CreateShaderResourceView(shadow_output_.Get(), &out_srv, CpuSrvHandle(shadow_output_srv_));
 
-    // Readback buffer for 1280x720 RGBA8.
-    readback_row_pitch_ = AlignUp(kShadowWidth * 4, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+    readback_row_pitch_ = AlignUp(out_w * 4, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
     D3D12_HEAP_PROPERTIES rb_heap{D3D12_HEAP_TYPE_READBACK};
     D3D12_RESOURCE_DESC rb_desc{};
     rb_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    rb_desc.Width = UINT64(readback_row_pitch_) * kShadowHeight;
+    rb_desc.Width = UINT64(readback_row_pitch_) * out_h;
     rb_desc.Height = 1;
     rb_desc.DepthOrArraySize = 1;
     rb_desc.MipLevels = 1;
@@ -994,6 +1098,8 @@ class D3D12Backend final : public ISeamSink {
     if (FAILED(device_->CreateCommittedResource(&rb_heap, D3D12_HEAP_FLAG_NONE, &rb_desc,
                                                 D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                                                 IID_PPV_ARGS(&readback_buf_)))) return false;
+
+    if (gamma_lut_tex_) return true;
 
     // 256x1 R8_UNORM Display Gamma PWL LUT texture.
     const auto lut = BuildXbox360DefaultGammaLut();
@@ -1344,8 +1450,16 @@ class D3D12Backend final : public ISeamSink {
     cmd_list_->SetGraphicsRootConstantBufferView(0, cb_gpu);
     const D3D12_CPU_DESCRIPTOR_HANDLE rtv = RtvHandle(rt.rtv_idx);
     cmd_list_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-    D3D12_VIEWPORT vp{0.0f, 0.0f, float(rt.desc.width), float(rt.desc.height), 0.0f, 1.0f};
+    D3D12_VIEWPORT vp{0.0f, 0.0f, float(rt.phys_w), float(rt.phys_h), 0.0f, 1.0f};
     D3D12_RECT sc{x0, y0, x1, y1};
+    if (rt.is_main && !active_tv_.IsNative720p() && rt.desc.width && rt.desc.height) {
+      const double sx = double(rt.phys_w) / double(rt.desc.width);
+      const double sy = double(rt.phys_h) / double(rt.desc.height);
+      sc.left = std::clamp<LONG>(static_cast<LONG>(std::llround(double(x0) * sx)), 0, LONG(rt.phys_w));
+      sc.top = std::clamp<LONG>(static_cast<LONG>(std::llround(double(y0) * sy)), 0, LONG(rt.phys_h));
+      sc.right = std::clamp<LONG>(static_cast<LONG>(std::llround(double(x1) * sx)), sc.left, LONG(rt.phys_w));
+      sc.bottom = std::clamp<LONG>(static_cast<LONG>(std::llround(double(y1) * sy)), sc.top, LONG(rt.phys_h));
+    }
     cmd_list_->RSSetViewports(1, &vp);
     cmd_list_->RSSetScissorRects(1, &sc);
     D3D12_VERTEX_BUFFER_VIEW vbv{vb_gpu, sizeof(quad), sizeof(HostVertex)};
@@ -1406,6 +1520,9 @@ class D3D12Backend final : public ISeamSink {
   D3D12_RESOURCE_STATES shadow_output_state_ = D3D12_RESOURCE_STATE_COMMON;
   uint32_t shadow_output_rtv_ = UINT32_MAX;
   uint32_t shadow_output_srv_ = UINT32_MAX;
+  uint32_t shadow_output_w_ = kLogicalScreenWidth;
+  uint32_t shadow_output_h_ = kLogicalScreenHeight;
+  TargetViewport active_tv_{};
   ComPtr<ID3D12Resource> readback_buf_;
   uint32_t readback_row_pitch_ = 0;
 
