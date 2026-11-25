@@ -1327,7 +1327,7 @@ class OfflinePlayer {
       if (op == "rt_create") {
         HandleRtCreate(cmd);
       } else if (op == "rt_destroy") {
-        rts_.erase(cmd.GetStringView("target"));
+        rts_.erase(std::string(cmd.GetStringView("target")));
       } else if (metadata_only) {
         continue;
       } else if (op == "clear") {
