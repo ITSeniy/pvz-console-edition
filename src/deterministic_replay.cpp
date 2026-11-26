@@ -3,6 +3,7 @@
 #include <rex/logging.h>
 #include "guest_memory.h"
 #include "native/render_trace.h"
+#include "net/net_input_bridge.h"
 #include <atomic>
 #include <charconv>
 #include <cmath>
@@ -66,6 +67,14 @@ REX_EXTERN(__imp__sub_82616558);
 // scheduler/GPU/audio. 825F9600 retains its original epoch conversion, range
 // check, optional output pointer and signed return ABI.
 REX_HOOK_RAW(sub_82616558) {
+  if (pvz::net::IsSessionActive()) {
+    constexpr uint64_t epoch_offset = 116444736000000000ULL;
+    const auto ticks = epoch_offset + uint64_t(pvz::net::ClockEpoch()) * 10000000ULL +
+                       pvz::replay_step.load() * 100000ULL;
+    pvz::guest::Write(base, ctx.r3.u32, uint32_t(ticks >> 32));
+    pvz::guest::Write(base, ctx.r3.u32 + 4, uint32_t(ticks));
+    return;
+  }
   const auto& clock = DeterministicClock();
   if (!clock.enabled) { __imp__sub_82616558(ctx, base); return; }
   const auto ticks = clock.file_time + pvz::replay_step.load() * 100000ULL;
@@ -83,7 +92,7 @@ REX_HOOK_RAW(sub_82478108) {
   // A pending tick (r3=1) preserves the scheduler's draw; r3=0 would suppress it.
   if (pvz::native::HoldRenderUpdate()) { ctx.r3.u64 = 1; return; }
   static const bool locked = REXCVAR_GET(pvz_replay_frame_locked);
-  if (locked) {
+  if (locked || pvz::net::IsSessionActive()) {
     const auto board = pvz::guest::Read(base, ctx.r3.u32 + 0x900);
     if (board && pvz::guest::Read(base, board) == 0x820B728C &&
         pvz::guest::Read(base, board + 0x560C) == 0) {
@@ -98,7 +107,7 @@ REX_HOOK_RAW(sub_82478108) {
 // f1 to WidgetManager::UpdateF (824A6198); no global kernel clock is altered.
 REX_HOOK_RAW(sub_824752F0) {
   static const bool locked = REXCVAR_GET(pvz_replay_frame_locked);
-  if (!locked) __imp__sub_824752F0(ctx, base);
+  if (!locked && !pvz::net::IsSessionActive()) __imp__sub_824752F0(ctx, base);
 }
 
 // MT global wrappers 82494370/80/90 use 828924E8. Trace the actual generator,
@@ -130,6 +139,12 @@ REX_HOOK_RAW(sub_824AC4C0) {
 }
 
 REX_HOOK_RAW(sub_824943A0) {
+  if (pvz::net::IsSessionActive()) {
+    ctx.r3.u64 = pvz::net::SessionSeed();
+    REXLOG_INFO("PvZ net deterministic seed wrapper 824943A0 seed {}", ctx.r3.u64);
+    __imp__sub_824943A0(ctx, base);
+    return;
+  }
   static const auto seed = REXCVAR_GET(pvz_deterministic_seed);
   if (!seed.empty()) {
     uint64_t value = 0;
@@ -153,18 +168,24 @@ REX_HOOK_RAW(sub_824943A0) {
 REX_HOOK_RAW(sub_8247FFC0) {
   static const bool locked = REXCVAR_GET(pvz_replay_frame_locked);
   static const bool record = REXCVAR_GET(pvz_replay_record_steps);
+  const bool net = pvz::net::IsSessionActive();
   const auto app = ctx.r3.u32;
   const bool updates = base[app + 0x5A7] == 0;
-  if ((locked || record || DeterministicClock().enabled) && updates) {
-    const auto step = pvz::replay_step.fetch_add(1);
+  uint64_t step = 0;
+  if ((locked || record || net || DeterministicClock().enabled) && updates) {
+    step = pvz::replay_step.fetch_add(1);
     if (locked) pvz::ReplayLogicalStep(step);
+    if (net) pvz::net::OnBeforeLogicalTick(step, base);
   }
   __imp__sub_8247FFC0(ctx, base);
-  if (locked && updates) {
+  if ((locked || net) && updates) {
     PPCContext fractional = ctx;
     fractional.r1.u32 -= 0x100;
     fractional.r3.u32 = app;
     fractional.f1.f64 = 1.0;
     __imp__sub_824752F0(fractional, base);
+  }
+  if (net && updates) {
+    pvz::net::OnAfterLogicalTick(step, base);
   }
 }

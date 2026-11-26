@@ -13,6 +13,7 @@ void PublishWheel(Point position, int delta);
 void PublishKeyAction(int action, bool down);
 void NotifyMouseModeChanged();
 void PublishReplayMouseBatch(std::span<const MouseInputEvent> events);
+void InjectNetMouseEvents(std::span<const MouseInputEvent> events);
 bool ReplayScreenReady(uint32_t vtable);
 bool ReplayInputIdle();
 bool MouseOwnsInput();

@@ -15,6 +15,7 @@
 #include "render_seam_trace.h"
 #include "render_trace.h"
 #include "guest_memory.h"
+#include "net/net_input_bridge.h"
 #include <rex/hook.h>
 #include <rex/cvar.h>
 #include <atomic>
@@ -58,10 +59,11 @@ void ValidateRenderDiagnosticSeed() { Seed(); }
 
 REX_EXTERN(__imp__sub_825F9810);
 REX_HOOK_RAW(sub_825F9810) {
-  if (pvz::native::RenderDiagnosticPolicy()) {
+  const bool net_active = pvz::net::IsSessionActive();
+  if (pvz::native::RenderDiagnosticPolicy() || net_active) {
     const auto caller = uint32_t(ctx.lr);
     if (caller == 0x82482118) {
-      ctx.r3.u64 = Seed();
+      ctx.r3.u64 = net_active ? pvz::net::SessionSeed() : Seed();
       ++initial_seeds;
     } else if (caller == 0x82281714 || caller == 0x82281784) {
       std::lock_guard lock(mutex);

@@ -1,0 +1,33 @@
+# pvz-frame-locked-v1
+# T37 Co-op loopback replay - Client (Player 2)
+# Wake P2 pad
+1120,4096,0,controller
+1126,0,0,controller
+# P2 joins on WaitForSecondPlayer -> opens Co-op ChallengeScreen
+1650,4096,0,controller
+1656,0,0,controller
+# P2 picks 4 plants on SeedChooser
+2440,4096,0,controller
+2445,0,0,controller
+2470,8,0,controller
+2475,0,0,controller
+2500,4096,0,controller
+2505,0,0,controller
+2530,8,0,controller
+2535,0,0,controller
+2560,4096,0,controller
+2565,0,0,controller
+2590,8,0,controller
+2595,0,0,controller
+2620,4096,0,controller
+2625,0,0,controller
+# P2 presses Start (LET'S ROCK)
+3160,16,0,controller
+3166,0,0,controller
+# On Board (kScenePlaying): P2 moves cursor and acts
+3550,4,0,controller
+3558,0,0,controller
+3620,4096,0,controller
+3626,0,0,controller
+3720,4096,0,controller
+3726,0,0,controller

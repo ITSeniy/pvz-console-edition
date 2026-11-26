@@ -18,6 +18,7 @@
 #include "guest_call.h"
 #include "guest_layout.h"
 #include "input_trace.h"
+#include "net/net_input_bridge.h"
 #include <rex/hook.h>
 #include <rex/cvar.h>
 #include <bit>
@@ -2206,6 +2207,15 @@ void ApplyPointer(PPCContext& ctx, uint32_t controls, uint8_t* base, std::option
 }
 
 void pvz::PublishPointer(std::optional<Point> position) {
+  if (pvz::net::IsSessionActive()) {
+    pvz::MouseInputEvent ev{pvz::MouseEventKind::Move, position};
+    if (!position) {
+      ev.kind = pvz::MouseEventKind::Cancel;
+      ev.reason = pvz::MouseCancelReason::PointerLeft;
+    }
+    pvz::net::CaptureLocalMouseEvent(ev);
+    return;
+  }
   if (pvz::LocalPlayersActive() && pvz::MouseUserIndex() < 0) return;
   std::lock_guard lock(pointer_mutex);
   if (!REXCVAR_GET(pvz_mouse_cursor)) return;
@@ -2214,6 +2224,11 @@ void pvz::PublishPointer(std::optional<Point> position) {
 }
 
 void pvz::PublishButton(Point position, int click_count, bool down) {
+  if (pvz::net::IsSessionActive()) {
+    pvz::MouseInputEvent ev{pvz::MouseEventKind::Button, position, click_count, down};
+    pvz::net::CaptureLocalMouseEvent(ev);
+    return;
+  }
   if (!REXCVAR_GET(pvz_mouse_cursor)) return;
   if (down && click_count > 0 && RequestIntroSkip()) return;
   if (down) pvz::ObserveLocalMouse();
@@ -2224,6 +2239,12 @@ void pvz::PublishButton(Point position, int click_count, bool down) {
   mouse_events.Button(position, click_count, down);
 }
 void pvz::PublishWheel(Point position, int delta) {
+  if (pvz::net::IsSessionActive()) {
+    pvz::MouseInputEvent ev{pvz::MouseEventKind::Wheel, position};
+    ev.delta = delta;
+    pvz::net::CaptureLocalMouseEvent(ev);
+    return;
+  }
   if (pvz::LocalPlayersActive() && pvz::MouseUserIndex() < 0) return;
   std::lock_guard lock(pointer_mutex);
   if (!REXCVAR_GET(pvz_mouse_cursor)) return;
@@ -2232,6 +2253,13 @@ void pvz::PublishWheel(Point position, int delta) {
   mouse_events.Wheel(position, delta);
 }
 void pvz::PublishKeyAction(int action, bool down) {
+  if (pvz::net::IsSessionActive()) {
+    pvz::MouseInputEvent ev{pvz::MouseEventKind::Key, std::nullopt};
+    ev.down = down;
+    ev.delta = action;
+    pvz::net::CaptureLocalMouseEvent(ev);
+    return;
+  }
   if (!REXCVAR_GET(pvz_mouse_cursor)) return;
   if (pvz::LocalPlayersActive() && pvz::MouseUserIndex() < 0) return;
   // The Cheats/Keyboard windows cover the game; a key press there is theirs.
@@ -2247,7 +2275,44 @@ void pvz::NotifyMouseModeChanged() {
   std::lock_guard lock(pointer_mutex);
   mouse_events.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
 }
+void pvz::InjectNetMouseEvents(std::span<const MouseInputEvent> events) {
+  if (!REXCVAR_GET(pvz_mouse_cursor)) return;
+  if (std::any_of(events.begin(), events.end(), [](const auto& event) {
+        return event.kind == MouseEventKind::Button && event.down;
+      })) pvz::ObserveLocalMouse();
+  if (pvz::LocalPlayersActive() && pvz::MouseUserIndex() < 0) return;
+  std::lock_guard lock(pointer_mutex);
+  mouse_events.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
+  for (const auto& event : events) {
+    switch (event.kind) {
+      case MouseEventKind::Move:
+        if (mouse_events.Move(event.point)) mouse_owner.store(true, std::memory_order_relaxed);
+        break;
+      case MouseEventKind::Button:
+        if (event.point) {
+          if (event.down) mouse_owner.store(true, std::memory_order_relaxed);
+          mouse_events.Button(*event.point, event.click, event.down);
+        }
+        break;
+      case MouseEventKind::Wheel:
+        if (event.point) {
+          if (event.delta) mouse_owner.store(true, std::memory_order_relaxed);
+          mouse_events.Wheel(*event.point, event.delta);
+        }
+        break;
+      case MouseEventKind::Cancel: mouse_events.Cancel(event.reason); break;
+      case MouseEventKind::Key:
+        if (event.down) mouse_owner.store(true, std::memory_order_relaxed);
+        mouse_events.Key(event.delta, event.down);
+        break;
+    }
+  }
+}
 void pvz::PublishReplayMouseBatch(std::span<const MouseInputEvent> events) {
+  if (pvz::net::IsSessionActive()) {
+    pvz::net::CaptureLocalMouseBatch(events);
+    return;
+  }
   if (rex::cvar::Query<std::string>("pvz_input_replay").empty() || !REXCVAR_GET(pvz_mouse_cursor)) return;
   if (std::any_of(events.begin(), events.end(), [](const auto& event) {
         return event.kind == MouseEventKind::Button && event.down;
@@ -2292,6 +2357,7 @@ bool pvz::HostCursorVisible() {
   return !REXCVAR_GET(pvz_mouse_cursor) || (MouseActive() && !mouse_item_cursor.load() && !ServiceItemCursor());
 }
 void pvz::PublishFocusLost() {
+  if (pvz::net::IsSessionActive()) return;
   std::lock_guard lock(pointer_mutex);
   mouse_events.Cancel(MouseCancelReason::FocusLost);
 }

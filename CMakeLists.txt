@@ -76,6 +76,11 @@ set(PVZ_SOURCES
     src/replay_fixtures.cpp
     src/input/input_backend.cpp
     src/input/xinput_seam.cpp
+    src/net/udp_socket.cpp
+    src/net/net_protocol.cpp
+    src/net/state_hash.cpp
+    src/net/lockstep_session.cpp
+    src/net/net_input_bridge.cpp
     src/windows_identity.cpp
     src/display_sync.cpp
     src/game_settings.cpp
@@ -160,7 +165,7 @@ if(WIN32)
     configure_file(resources/app.rc.in ${CMAKE_CURRENT_BINARY_DIR}/app.rc @ONLY)
     add_executable(pvz WIN32 ${PVZ_SOURCES})
     target_sources(pvz PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/app.rc)
-    target_link_libraries(pvz PRIVATE bcrypt advapi32 comdlg32 windowscodecs ole32)
+    target_link_libraries(pvz PRIVATE bcrypt advapi32 comdlg32 windowscodecs ole32 ws2_32)
 else()
     add_executable(pvz ${PVZ_SOURCES})
 endif()
@@ -305,6 +310,17 @@ if(BUILD_TESTING)
     target_link_libraries(xinput_seam_test PRIVATE rex::runtime)
     rexglue_apply_target_settings(xinput_seam_test)
     add_test(NAME xinput_seam COMMAND xinput_seam_test)
+    add_executable(net_lockstep_test
+        tests/net_lockstep_test.cpp
+        src/net/udp_socket.cpp
+        src/net/net_protocol.cpp
+        src/net/state_hash.cpp
+        src/net/lockstep_session.cpp)
+    target_include_directories(net_lockstep_test PRIVATE src)
+    if(WIN32)
+        target_link_libraries(net_lockstep_test PRIVATE ws2_32)
+    endif()
+    add_test(NAME net_lockstep COMMAND net_lockstep_test)
     add_executable(state_dump_test src/state_dump.cpp)
     target_compile_definitions(state_dump_test PRIVATE PVZ_STATE_DUMP_TEST=1)
     target_include_directories(state_dump_test PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})

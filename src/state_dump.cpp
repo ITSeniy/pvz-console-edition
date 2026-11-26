@@ -30,6 +30,8 @@ REXCVAR_DEFINE_STRING(pvz_state_inputs_sha256, "", "Diagnostics", "SHA-256 of th
 REXCVAR_DEFINE_UINT32(pvz_state_frames, 0, "Diagnostics", "Stop recording after N complete updates; 0 records until exit");
 
 #ifndef PVZ_STATE_DUMP_TEST
+#include "net/net_input_bridge.h"
+#include <cstdlib>
 REX_EXTERN(__imp__sub_82492618);
 #endif
 namespace {
@@ -131,9 +133,20 @@ struct Recorder {
   std::ofstream stream, control;
   bool attempted = false, started = false, failed = false;
   uint64_t frame = 0;
+  uint32_t net_post_frames = 0;
   void Dump(uint8_t* base, uint32_t app, uint32_t manager) {
     if (failed) return;
-    if (REXCVAR_GET(pvz_state_frames) && frame >= REXCVAR_GET(pvz_state_frames)) return;
+    if (REXCVAR_GET(pvz_state_frames) && frame >= REXCVAR_GET(pvz_state_frames)) {
+#ifndef PVZ_STATE_DUMP_TEST
+      if (pvz::net::IsNetConfigured()) {
+        if (!pvz::net::IsSessionActive() || ++net_post_frames >= 3u) {
+          pvz::net::Shutdown();
+          std::_Exit(0);
+        }
+      }
+#endif
+      return;
+    }
     // Scene 1 and a real MainMenu root (or board) avoid comparing loading
     // thread progress. Frame zero is the first root update after this gate.
     if (!started) {

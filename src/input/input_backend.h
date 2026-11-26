@@ -19,6 +19,7 @@ rex::X_RESULT GetCapabilities(uint32_t user_index, uint32_t flags,
 
 namespace pvz {
 void PublishReplayPad(PadSample sample, uint32_t device = 0);
+void ObserveNetPadActivity(uint32_t slot, PadSample sample);
 void BeginLocalPlayers(bool mouse_first);
 void ResetLocalPlayers();
 bool LocalPlayersActive();

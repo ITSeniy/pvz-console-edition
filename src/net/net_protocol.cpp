@@ -1,0 +1,369 @@
+#include "net/net_protocol.h"
+
+#include <algorithm>
+#include <bit>
+#include <cstring>
+
+namespace pvz::net {
+
+namespace {
+
+class Writer {
+ public:
+  void U8(uint8_t v) { buf_.push_back(v); }
+  void I8(int8_t v) { buf_.push_back(static_cast<uint8_t>(v)); }
+  void U16(uint16_t v) {
+    buf_.push_back(static_cast<uint8_t>(v >> 8));
+    buf_.push_back(static_cast<uint8_t>(v & 0xFF));
+  }
+  void I16(int16_t v) { U16(static_cast<uint16_t>(v)); }
+  void U32(uint32_t v) {
+    buf_.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+    buf_.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+    buf_.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    buf_.push_back(static_cast<uint8_t>(v & 0xFF));
+  }
+  void U64(uint64_t v) {
+    U32(static_cast<uint32_t>(v >> 32));
+    U32(static_cast<uint32_t>(v & 0xFFFFFFFFu));
+  }
+  void Bytes(std::span<const uint8_t> b) { buf_.insert(buf_.end(), b.begin(), b.end()); }
+  void Header(PacketType type) {
+    U32(kNetMagic);
+    U8(static_cast<uint8_t>(type));
+  }
+  std::vector<uint8_t> Finish() { return std::move(buf_); }
+
+ private:
+  std::vector<uint8_t> buf_;
+};
+
+class Reader {
+ public:
+  explicit Reader(std::span<const uint8_t> data) : data_(data) {}
+
+  bool Remaining(size_t n) const { return pos_ + n <= data_.size(); }
+  bool AtEnd() const { return pos_ == data_.size(); }
+
+  bool U8(uint8_t* out) {
+    if (!Remaining(1)) return false;
+    *out = data_[pos_++];
+    return true;
+  }
+  bool I8(int8_t* out) {
+    uint8_t v = 0;
+    if (!U8(&v)) return false;
+    *out = static_cast<int8_t>(v);
+    return true;
+  }
+  bool U16(uint16_t* out) {
+    if (!Remaining(2)) return false;
+    *out = static_cast<uint16_t>((uint16_t(data_[pos_]) << 8) | uint16_t(data_[pos_ + 1]));
+    pos_ += 2;
+    return true;
+  }
+  bool I16(int16_t* out) {
+    uint16_t v = 0;
+    if (!U16(&v)) return false;
+    *out = static_cast<int16_t>(v);
+    return true;
+  }
+  bool U32(uint32_t* out) {
+    if (!Remaining(4)) return false;
+    *out = (uint32_t(data_[pos_]) << 24) | (uint32_t(data_[pos_ + 1]) << 16) |
+           (uint32_t(data_[pos_ + 2]) << 8) | uint32_t(data_[pos_ + 3]);
+    pos_ += 4;
+    return true;
+  }
+  bool U64(uint64_t* out) {
+    uint32_t hi = 0, lo = 0;
+    if (!U32(&hi) || !U32(&lo)) return false;
+    *out = (uint64_t(hi) << 32) | uint64_t(lo);
+    return true;
+  }
+  bool Bytes(std::span<uint8_t> out) {
+    if (!Remaining(out.size())) return false;
+    std::memcpy(out.data(), data_.data() + pos_, out.size());
+    pos_ += out.size();
+    return true;
+  }
+  bool ExpectHeader(PacketType expected) {
+    uint32_t magic = 0;
+    uint8_t type = 0;
+    if (!U32(&magic) || !U8(&type)) return false;
+    return magic == kNetMagic && type == static_cast<uint8_t>(expected);
+  }
+
+ private:
+  std::span<const uint8_t> data_;
+  size_t pos_ = 0;
+};
+
+int HexVal(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+  if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+  return -1;
+}
+
+}  // namespace
+
+NetMouseEvent ToNetMouseEvent(const pvz::MouseInputEvent& ev) {
+  NetMouseEvent out{};
+  out.kind = static_cast<uint8_t>(ev.kind);
+  out.flags = 0;
+  if (ev.point.has_value()) {
+    out.flags |= NetMouseEvent::kFlagHasPoint;
+    out.x_bits = std::bit_cast<uint32_t>(ev.point->x);
+    out.y_bits = std::bit_cast<uint32_t>(ev.point->y);
+  }
+  if (ev.down) out.flags |= NetMouseEvent::kFlagDown;
+  out.click = static_cast<int8_t>(std::clamp(ev.click, -128, 127));
+  out.reason = static_cast<uint8_t>(ev.reason);
+  out.delta = static_cast<int16_t>(std::clamp(ev.delta, -32768, 32767));
+  return out;
+}
+
+pvz::MouseInputEvent FromNetMouseEvent(const NetMouseEvent& ev) {
+  pvz::MouseInputEvent out{};
+  out.kind = static_cast<pvz::MouseEventKind>(ev.kind);
+  if ((ev.flags & NetMouseEvent::kFlagHasPoint) != 0) {
+    out.point = pvz::Point{std::bit_cast<float>(ev.x_bits), std::bit_cast<float>(ev.y_bits)};
+  }
+  out.down = (ev.flags & NetMouseEvent::kFlagDown) != 0;
+  out.click = ev.click;
+  out.reason = static_cast<pvz::MouseCancelReason>(ev.reason);
+  out.delta = ev.delta;
+  return out;
+}
+
+bool ParseHexSha256(std::string_view hex, std::array<uint8_t, 32>* out) {
+  if (!out || hex.size() != 64) return false;
+  for (size_t i = 0; i < 32; ++i) {
+    const int hi = HexVal(hex[i * 2]);
+    const int lo = HexVal(hex[i * 2 + 1]);
+    if (hi < 0 || lo < 0) return false;
+    (*out)[i] = static_cast<uint8_t>((hi << 4) | lo);
+  }
+  return true;
+}
+
+std::vector<uint8_t> SerializeHello(const PktHello& pkt) {
+  Writer w;
+  w.Header(PacketType::Hello);
+  w.U16(pkt.proto_ver);
+  w.Bytes(pkt.xex_sha256);
+  w.U32(pkt.client_nonce);
+  w.U32(pkt.unlock_flags);
+  return w.Finish();
+}
+
+std::vector<uint8_t> SerializeWelcome(const PktWelcome& pkt) {
+  Writer w;
+  w.Header(PacketType::Welcome);
+  w.U16(pkt.proto_ver);
+  w.Bytes(pkt.xex_sha256);
+  w.U32(pkt.session_seed);
+  w.U32(pkt.clock_epoch);
+  w.U8(pkt.input_delay);
+  w.U16(pkt.hash_interval);
+  w.U8(pkt.cursor_mode);
+  w.U32(pkt.unlock_flags);
+  w.U8(pkt.accepted);
+  return w.Finish();
+}
+
+std::vector<uint8_t> SerializeTickInput(const PktTickInput& pkt) {
+  Writer w;
+  w.Header(PacketType::TickInput);
+  w.U8(pkt.player_slot);
+  w.U32(pkt.ack_tick);
+  w.U32(pkt.base_tick);
+  const size_t count = std::min(pkt.inputs.size(), kMaxRedundancyWindow);
+  w.U8(static_cast<uint8_t>(count));
+  for (size_t i = 0; i < count; ++i) {
+    const auto& ti = pkt.inputs[i];
+    w.U16(ti.gamepad.buttons);
+    w.U8(ti.gamepad.left_trigger);
+    w.U8(ti.gamepad.right_trigger);
+    w.I16(ti.gamepad.thumb_lx);
+    w.I16(ti.gamepad.thumb_ly);
+    w.I16(ti.gamepad.thumb_rx);
+    w.I16(ti.gamepad.thumb_ry);
+    w.U8(ti.flags);
+    const size_t mcount =
+        (pkt.player_slot == 0) ? std::min(ti.mouse_events.size(), kMaxMouseEventsPerTick) : 0u;
+    w.U8(static_cast<uint8_t>(mcount));
+    for (size_t j = 0; j < mcount; ++j) {
+      const auto& m = ti.mouse_events[j];
+      w.U8(m.kind);
+      w.U8(m.flags);
+      w.I8(m.click);
+      w.U8(m.reason);
+      w.U32(m.x_bits);
+      w.U32(m.y_bits);
+      w.I16(m.delta);
+    }
+  }
+  return w.Finish();
+}
+
+std::vector<uint8_t> SerializeStateHash(const PktStateHash& pkt) {
+  Writer w;
+  w.Header(PacketType::StateHash);
+  w.U32(pkt.tick);
+  w.U64(pkt.state_hash);
+  return w.Finish();
+}
+
+std::vector<uint8_t> SerializePing(const PktPing& pkt) {
+  Writer w;
+  w.Header(PacketType::Ping);
+  w.U32(pkt.seq);
+  w.U64(pkt.timestamp_us);
+  return w.Finish();
+}
+
+std::vector<uint8_t> SerializePong(const PktPong& pkt) {
+  Writer w;
+  w.Header(PacketType::Pong);
+  w.U32(pkt.seq);
+  w.U64(pkt.timestamp_us);
+  return w.Finish();
+}
+
+std::vector<uint8_t> SerializeBye(const PktBye& pkt) {
+  Writer w;
+  w.Header(PacketType::Bye);
+  w.U8(pkt.reason);
+  return w.Finish();
+}
+
+bool DeserializeHeader(std::span<const uint8_t> data, PacketType* out_type) {
+  if (!out_type || data.size() < 5) return false;
+  Reader r(data);
+  uint32_t magic = 0;
+  uint8_t type = 0;
+  if (!r.U32(&magic) || !r.U8(&type) || magic != kNetMagic) return false;
+  if (type < static_cast<uint8_t>(PacketType::Hello) ||
+      type > static_cast<uint8_t>(PacketType::Bye)) {
+    return false;
+  }
+  *out_type = static_cast<PacketType>(type);
+  return true;
+}
+
+bool DeserializeHello(std::span<const uint8_t> data, PktHello* out) {
+  if (!out) return false;
+  Reader r(data);
+  PktHello tmp{};
+  if (!r.ExpectHeader(PacketType::Hello) || !r.U16(&tmp.proto_ver) ||
+      !r.Bytes(tmp.xex_sha256) || !r.U32(&tmp.client_nonce) || !r.U32(&tmp.unlock_flags) ||
+      !r.AtEnd()) {
+    return false;
+  }
+  *out = tmp;
+  return true;
+}
+
+bool DeserializeWelcome(std::span<const uint8_t> data, PktWelcome* out) {
+  if (!out) return false;
+  Reader r(data);
+  PktWelcome tmp{};
+  if (!r.ExpectHeader(PacketType::Welcome) || !r.U16(&tmp.proto_ver) ||
+      !r.Bytes(tmp.xex_sha256) || !r.U32(&tmp.session_seed) || !r.U32(&tmp.clock_epoch) ||
+      !r.U8(&tmp.input_delay) || !r.U16(&tmp.hash_interval) || !r.U8(&tmp.cursor_mode) ||
+      !r.U32(&tmp.unlock_flags) || !r.U8(&tmp.accepted) || !r.AtEnd()) {
+    return false;
+  }
+  *out = tmp;
+  return true;
+}
+
+bool DeserializeTickInput(std::span<const uint8_t> data, PktTickInput* out) {
+  if (!out) return false;
+  Reader r(data);
+  PktTickInput tmp{};
+  uint8_t count = 0;
+  if (!r.ExpectHeader(PacketType::TickInput) || !r.U8(&tmp.player_slot) ||
+      !r.U32(&tmp.ack_tick) || !r.U32(&tmp.base_tick) || !r.U8(&count)) {
+    return false;
+  }
+  if (tmp.player_slot > 1 || count > kMaxRedundancyWindow) return false;
+  tmp.inputs.resize(count);
+  for (uint8_t i = 0; i < count; ++i) {
+    auto& ti = tmp.inputs[i];
+    ti.tick = tmp.base_tick + i;
+    uint8_t mcount = 0;
+    if (!r.U16(&ti.gamepad.buttons) || !r.U8(&ti.gamepad.left_trigger) ||
+        !r.U8(&ti.gamepad.right_trigger) || !r.I16(&ti.gamepad.thumb_lx) ||
+        !r.I16(&ti.gamepad.thumb_ly) || !r.I16(&ti.gamepad.thumb_rx) ||
+        !r.I16(&ti.gamepad.thumb_ry) || !r.U8(&ti.flags) || !r.U8(&mcount)) {
+      return false;
+    }
+    if (mcount > kMaxMouseEventsPerTick) return false;
+    if (tmp.player_slot != 0 && mcount != 0) return false;
+    ti.mouse_events.resize(mcount);
+    for (uint8_t j = 0; j < mcount; ++j) {
+      auto& m = ti.mouse_events[j];
+      if (!r.U8(&m.kind) || !r.U8(&m.flags) || !r.I8(&m.click) || !r.U8(&m.reason) ||
+          !r.U32(&m.x_bits) || !r.U32(&m.y_bits) || !r.I16(&m.delta)) {
+        return false;
+      }
+      if (m.kind > static_cast<uint8_t>(pvz::MouseEventKind::Key)) return false;
+      if (m.reason > static_cast<uint8_t>(pvz::MouseCancelReason::Overflow)) return false;
+    }
+  }
+  if (!r.AtEnd()) return false;
+  *out = std::move(tmp);
+  return true;
+}
+
+bool DeserializeStateHash(std::span<const uint8_t> data, PktStateHash* out) {
+  if (!out) return false;
+  Reader r(data);
+  PktStateHash tmp{};
+  if (!r.ExpectHeader(PacketType::StateHash) || !r.U32(&tmp.tick) ||
+      !r.U64(&tmp.state_hash) || !r.AtEnd()) {
+    return false;
+  }
+  *out = tmp;
+  return true;
+}
+
+bool DeserializePing(std::span<const uint8_t> data, PktPing* out) {
+  if (!out) return false;
+  Reader r(data);
+  PktPing tmp{};
+  if (!r.ExpectHeader(PacketType::Ping) || !r.U32(&tmp.seq) ||
+      !r.U64(&tmp.timestamp_us) || !r.AtEnd()) {
+    return false;
+  }
+  *out = tmp;
+  return true;
+}
+
+bool DeserializePong(std::span<const uint8_t> data, PktPong* out) {
+  if (!out) return false;
+  Reader r(data);
+  PktPong tmp{};
+  if (!r.ExpectHeader(PacketType::Pong) || !r.U32(&tmp.seq) ||
+      !r.U64(&tmp.timestamp_us) || !r.AtEnd()) {
+    return false;
+  }
+  *out = tmp;
+  return true;
+}
+
+bool DeserializeBye(std::span<const uint8_t> data, PktBye* out) {
+  if (!out) return false;
+  Reader r(data);
+  PktBye tmp{};
+  if (!r.ExpectHeader(PacketType::Bye) || !r.U8(&tmp.reason) || !r.AtEnd()) {
+    return false;
+  }
+  *out = tmp;
+  return true;
+}
+
+}  // namespace pvz::net

@@ -5,6 +5,7 @@
 #include "input_activity.h"
 #include "local_players.h"
 #include "mouse_bridge.h"
+#include "net/net_input_bridge.h"
 
 #include <rex/cvar.h>
 #include <rex/input/input_system.h>
@@ -123,6 +124,16 @@ class Assignment final : public DeviceAssignment {
   void DevicesForUser(uint32_t user, std::vector<DeviceId>& out) const override {
     std::lock_guard lock(players_mutex);
     out.clear();
+    if (pvz::net::IsSessionActive()) {
+      // In network lockstep mode, the game reads lockstepped inputs via xinput_seam.cpp,
+      // while net_input_bridge polls user 0 to read this PC's local physical/replay gamepad.
+      if (user == 0) {
+        for (const auto& device : devices_) {
+          if (!device.synthetic) out.push_back(device.id);
+        }
+      }
+      return;
+    }
     for (const auto& device : devices_) {
       const auto key = device.synthetic ? pvz::LocalPlayers::mouse : uint64_t(device.id);
       if (players.Accepts(int(user), key)) out.push_back(device.id);
@@ -153,6 +164,11 @@ class ObservedDriver final : public InputDriver {
   X_RESULT GetDeviceState(DeviceId id, X_INPUT_STATE* out) override {
     const auto result = inner_->GetDeviceState(id, out);
     if (result == X_ERROR_SUCCESS && out && is_active()) {
+      if (pvz::net::IsSessionActive()) {
+        // In network lockstep mode, LocalPlayers and controller-activity transitions
+        // are driven deterministically from the lockstepped tick inputs.
+        return result;
+      }
       const auto& g = out->gamepad;
       pvz::PadSample sample{uint16_t(g.buttons),
                             {int16_t(g.thumb_lx), int16_t(g.thumb_ly), int16_t(g.thumb_rx),
@@ -322,4 +338,16 @@ pvz::PadKind pvz::LocalPlayerPad(int user) {
   if (key == LocalPlayers::mouse) return PadKind::Mouse;
   const auto found = sony_devices.find(key);
   return found != sony_devices.end() && found->second ? PadKind::PlayStation : PadKind::Xbox;
+}
+
+void pvz::ObserveNetPadActivity(uint32_t slot, PadSample) {
+  constexpr LocalPlayers::Key kNetPadKeyBase = 0x4E45545041440000ULL;
+  const LocalPlayers::Key key = kNetPadKeyBase + (slot & 1u);
+  bool may_switch = false;
+  {
+    std::lock_guard lock(players_mutex);
+    players.Observe(key);
+    may_switch = !players.Active() || players.User(LocalPlayers::mouse) < 0;
+  }
+  if (may_switch) pvz::PublishControllerActivity();
 }

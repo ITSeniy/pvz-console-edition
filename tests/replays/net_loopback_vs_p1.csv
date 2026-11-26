@@ -1,0 +1,30 @@
+# pvz-frame-locked-v1
+# T37 Versus loopback replay - Host (Player 1)
+# Title click -> MainMenu -> More Ways to Play -> Versus -> Pick Sides -> Quick Play -> Board
+350,400,500,left_down
+356,400,500,left_up
+680,230,410,left_down
+686,230,410,left_up
+1050,476,350,move
+# P2 wakes at 1120; P1 opens Versus
+1250,4096,0,controller
+1256,0,0,controller
+1400,4096,0,controller
+1406,0,0,controller
+# Pick Sides (opens ~step 1750): P1 moves right (Zombies) and confirms Ready
+2100,8,0,controller
+2106,0,0,controller
+2350,4096,0,controller
+2356,0,0,controller
+# Quick Play confirm
+2750,4096,0,controller
+2756,0,0,controller
+# On Board (kScenePlaying): P1 selects seed (RB=512) and spawns zombies with A
+3250,512,0,controller
+3256,0,0,controller
+3450,4096,0,controller
+3456,0,0,controller
+3650,4096,0,controller
+3656,0,0,controller
+3850,4096,0,controller
+3856,0,0,controller

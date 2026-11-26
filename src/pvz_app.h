@@ -19,6 +19,7 @@
 #include "game_edition.h"
 #include "pc_menus.h"
 #include "io/io_seam.h"
+#include "net/net_input_bridge.h"
 #include "render/native_renderer.h"
 #include <rex/ui/graphics_provider.h>
 #include <rex/ui/windowed_app_context.h>
@@ -147,6 +148,7 @@ class PvzApp : public rex::ReXApp {
     if (auto point = CapturePointer(event)) pvz::PublishWheel(*point, event.scroll_y());
   }
   void OnWindowFocusChanged(bool focused) override {
+    if (pvz::net::IsSessionActive()) return;
     if (!focused && rex::cvar::Query<std::string>("pvz_input_replay").empty()) {
       pvz::PublishPointer(std::nullopt);
       pvz::PublishFocusLost();
@@ -166,8 +168,13 @@ class PvzApp : public rex::ReXApp {
         runtime()->user_data_root(),
         rex::filesystem::GetExecutableFolder());
     pvz::ConfigureGameSettings(runtime()->user_data_root() / "pvz.toml", runtime()->game_data_root());
+    if (!pvz::net::InitAndHandshake()) {
+      REXLOG_ERROR("PvZ net initialization failed; exiting");
+      std::_Exit(1);
+    }
   }
   void OnShutdown() override {
+    pvz::net::Shutdown();
     pvz::io::ShutdownIoSeam();
     pvz::StopHitchProfiler();
     host_settings_alive_->store(false);

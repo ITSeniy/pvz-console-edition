@@ -1,0 +1,51 @@
+# pvz-frame-locked-v1
+# T37 Co-op loopback replay - Host (Player 1)
+# Title click -> wait for MainMenu -> More Ways to Play -> Co-op -> Day 1 -> SeedChooser -> Board
+350,400,500,left_down
+356,400,500,left_up
+680,230,410,left_down
+686,230,410,left_up
+1050,476,405,move
+# P2 wakes at 1120; P1 selects Co-op
+1250,4096,0,controller
+1256,0,0,controller
+1400,4096,0,controller
+1406,0,0,controller
+# P2 joins WaitForSecondPlayer at 1650; P1 selects Co-op Day 1 on ChallengeScreen
+2000,4096,0,controller
+2006,0,0,controller
+2150,4096,0,controller
+2156,0,0,controller
+# SeedChooser: P1 picks 4 plants (right x4, then A / right x4)
+2700,8,0,controller
+2705,0,0,controller
+2730,8,0,controller
+2735,0,0,controller
+2760,8,0,controller
+2765,0,0,controller
+2790,8,0,controller
+2795,0,0,controller
+2830,4096,0,controller
+2835,0,0,controller
+2860,8,0,controller
+2865,0,0,controller
+2890,4096,0,controller
+2895,0,0,controller
+2920,8,0,controller
+2925,0,0,controller
+2950,4096,0,controller
+2955,0,0,controller
+2980,8,0,controller
+2985,0,0,controller
+3010,4096,0,controller
+3015,0,0,controller
+# P1 presses Start (LET'S ROCK)
+3100,16,0,controller
+3106,0,0,controller
+# On Board (kScenePlaying): P1 moves cursor and plants
+3450,8,0,controller
+3458,0,0,controller
+3520,4096,0,controller
+3526,0,0,controller
+3650,4096,0,controller
+3656,0,0,controller

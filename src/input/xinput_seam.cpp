@@ -14,6 +14,7 @@
 #include <rex/memory.h>
 #include <rex/ppc/context.h>
 #include "input/input_backend.h"
+#include "net/net_input_bridge.h"
 #endif
 
 REXCVAR_DEFINE_BOOL(pvz_native_input, true, "PvZ",
@@ -164,12 +165,24 @@ void ResetAuditStats() {
 }  // namespace pvz::input::seam
 
 #ifndef PVZ_XINPUT_SEAM_TEST
+namespace {
+rex::X_RESULT NetAwareGetState(uint32_t user_index, rex::input::X_INPUT_STATE* out_state) {
+  using rex::X_RESULT;
+  if (pvz::net::IsSessionActive()) {
+    return pvz::net::TryGetNetGamepadState(user_index, out_state)
+               ? X_ERROR_SUCCESS
+               : X_ERROR_DEVICE_NOT_CONNECTED;
+  }
+  return pvz::input::GetState(user_index, out_state);
+}
+}  // namespace
+
 REX_HOOK_RAW(sub_822CB588) {
   const uint32_t user = ctx.r3.u32;
   const uint32_t state_addr = ctx.r4.u32;
-  if (REXCVAR_GET(pvz_native_input)) {
+  if (pvz::net::IsSessionActive() || REXCVAR_GET(pvz_native_input)) {
     ctx.r3.u64 = pvz::input::seam::NativeXInputGetState(base, user, state_addr,
-                                                        &pvz::input::GetState);
+                                                        &NetAwareGetState);
   } else {
     g_audit.xdk_get_state.fetch_add(1, std::memory_order_relaxed);
     __imp__sub_822CB588(ctx, base);

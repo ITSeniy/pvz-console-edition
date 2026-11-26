@@ -1,0 +1,23 @@
+# pvz-frame-locked-v1
+# T37 Versus loopback replay - Client (Player 2)
+# Wake P2 pad
+1120,4096,0,controller
+1126,0,0,controller
+# P2 joins WaitForSecondPlayer -> opens Pick Sides (~step 1750)
+1600,4096,0,controller
+1606,0,0,controller
+# Pick Sides: P2 moves left (Plants) and confirms Ready
+2000,4,0,controller
+2006,0,0,controller
+2250,4096,0,controller
+2256,0,0,controller
+# Quick Play confirm
+2650,4096,0,controller
+2656,0,0,controller
+# On Board (kScenePlaying): P2 plants / acts with A
+3350,4096,0,controller
+3356,0,0,controller
+3550,4096,0,controller
+3556,0,0,controller
+3750,4096,0,controller
+3756,0,0,controller
