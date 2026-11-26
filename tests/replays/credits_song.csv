@@ -1,0 +1,5 @@
+# Enter Main Menu so --pvz_test_start=credits=0 launches the ending credits (ZombiesOnYourLawn.ogg).
+0,400,300,wait_title
+1,400,500,left_down
+1.15,400,500,left_up
+2,400,300,wait_menu
