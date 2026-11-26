@@ -107,13 +107,14 @@
 | [T34](tasks/T34-input-boundary.md) | Граница ввода (XInput / XAM / мышь / клавиатура): исследование шва и план выпрямления | 4 | T24, T25 | с T32, T33 | **принята** 26.11 и влита в `master`: 26 строк шва, 8/8 прямых вызовов (`uncovered=0`), аудит 71 хука; согласован единый `SDLInputDriver` + T25 только для `gamepad_repeat` |
 | [T35](tasks/T35-native-input-sdl3.md) | Нативный слой ввода `src/input/`: единый `SDLInputDriver`, `xinput_seam` и T25 `Sexy::Gamepad::Update` | 5 | T34 | с T36 | **принята** 26.11 и влита в `master`: единый `SDLInputDriver` без XInput/Win32, `Gamepad::Update` в T25 (187 строк), CTest 45/45, T12 276/276 (`false` и `true`), `pvz_native_input=true` по умолчанию |
 | [T36](tasks/T36-network-multiplayer-boundary.md) | Граница сетевого мультиплеера (Co-op / Versus): аудит `NetDll`/`XNet`, детерминизм и архитектура `src/net/` | 4 | T05b, T05c, T34 | с T35 | **принята** 26.11 и влита в `master`: 48 сетевых/Live-импортов (`uncovered=0`), доказано отсутствие Live-мультиплеера в XEX, полная карта детерминизма и спецификация `src/net/` |
-| [T37](tasks/T37-network-lockstep-mvp.md) | Сетевой мультиплеер MVP (`src/net/`): Deterministic Lockstep по UDP и loopback-тест (Co-op + Versus) | 5 | T35, T36 | — | **готова к выдаче** 26.11 |
+| [T37](tasks/T37-network-lockstep-mvp.md) | Сетевой мультиплеер MVP (`src/net/`): Deterministic Lockstep по UDP и loopback-тест (Co-op + Versus) | 5 | T35, T36 | — | **принята** 26.11 и влита в `master`: `src/net/` (Winsock2+POSIX UDP, FNV-1a хэш), CTest 46/46, Linux exit `0`, живой loopback Co-op + Versus `0` расхождений, desync control + дамп, офлайн T12 276/276 |
+| [T38](tasks/T38-network-lobby-dualmouse-internet.md) | Сетевая игра: ImGui-лобби, LAN discovery, дуал-маус, синхронизация анлоков и NAT/STUN/relay | 5 | T37 | — | **готова к выдаче** 26.11 |
 
 Статус обновляет проверяющий после приёмки (см. [review.md](review.md)), не исполнитель.
 
 Пакеты B001–B003, B005, B006, B008–B010, B012–B014, B017, B018, B020, B028, B035–B040 приняты (T13–T18, T20) и влиты в `master`. T20 принята с оговорками 24.11 как последний пакет; дальнейшие пакеты по классам не выдаются — см. «Порядок работ с 10.11.2026».
 
-Все четыре основные границы платформы — **рендер** (`T23`+`T26`+`T27`+`T33` D3D12+Vulkan), **аудио** (`T30` SDL3), **файлы/`.pak`/сохранения** (`T31`) и **ввод** (`T35` SDL3 + T25 `Gamepad::Update`) — приняты и включены по умолчанию (`default=true`). Исследование границы **сетевого мультиплеера** (`T36`) принято; готова к выдаче **T37** (MVP `src/net/` на Deterministic Lockstep по UDP с loopback-тестом Co-op и Versus).
+Все четыре основные границы платформы — **рендер** (`T23`+`T26`+`T27`+`T33` D3D12+Vulkan), **аудио** (`T30` SDL3), **файлы/`.pak`/сохранения** (`T31`) и **ввод** (`T35` SDL3 + T25 `Gamepad::Update`) — приняты и включены по умолчанию (`default=true`). Базовый сетевой мультиплеер MVP (`T37`, Deterministic Lockstep по UDP) принят; готова к выдаче **T38** (ImGui-лобби, LAN discovery, независимый дуал-маус, синхронизация анлоков и игра через интернет STUN/hole-punching/relay).
 
 Папки `research/cross-platform/` в основной папке на 10.11.2026 нет: выводы анализаторов
 T01, T08 и T11 нужно пересоздавать скриптами из `scripts/`. Вспомогательные скрипты T08
