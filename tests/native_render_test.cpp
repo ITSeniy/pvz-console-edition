@@ -2,6 +2,8 @@
 // BC fallback, vertex triangulation, blend/depth/uniform decoding, PWL gamma, ISeamSink).
 
 #include "render/seam_sink.h"
+#include "render/vulkan_backend.h"
+#include "render/vulkan_shaders.h"
 #include "render/xenos_common.h"
 
 #include <cmath>
@@ -288,6 +290,79 @@ int main() {
           "Zombiquarium fix preserves AddressU=CLAMP (2)");
   }
 
+  // 13. T33: embedded SPIR-V catalog (18 shaders + present VS/PS) is structurally valid.
+  {
+    using namespace pvz::render::vulkan;
+    Check(kSpirvModuleCount == 20, "SPIR-V catalog has 20 modules");
+    for (size_t i = 0; i < kSpirvModuleCount; ++i) {
+      const SpirvModule& m = kSpirvModules[i];
+      Check(m.words && m.word_count >= 40, "SPIR-V module is not empty");
+      if (!m.words || m.word_count < 5) continue;
+      Check(m.words[0] == 0x07230203u, "SPIR-V magic");
+      Check(m.words[1] == 0x00010000u, "SPIR-V version 1.0");
+      Check(m.words[3] > 1 && m.words[3] < 4096, "SPIR-V id bound sane");
+      Check(m.words[4] == 0, "SPIR-V schema 0");
+      size_t pos = 5;
+      bool walk_ok = true, has_entry = false, has_fn_end = false;
+      uint32_t model = 99;
+      while (pos < m.word_count) {
+        const uint32_t wc = m.words[pos] >> 16, op = m.words[pos] & 0xFFFFu;
+        if (wc == 0 || pos + wc > m.word_count) { walk_ok = false; break; }
+        if (op == 15) { has_entry = true; model = m.words[pos + 1]; }
+        if (op == 56) has_fn_end = true;
+        pos += wc;
+      }
+      Check(walk_ok && pos == m.word_count, "SPIR-V instruction stream walks to the end");
+      Check(has_entry && has_fn_end, "SPIR-V has OpEntryPoint and OpFunctionEnd");
+      Check(m.words[5] == 0x00020011u && m.words[6] == 1u, "SPIR-V starts with OpCapability Shader");
+      Check(model == (m.vertex ? 0u : 4u), "SPIR-V execution model matches stage");
+      Check(m.sha256 && std::strlen(m.sha256) == 64, "SPIR-V sha256 recorded");
+      Check(m.entry && std::strlen(m.entry) > 0, "SPIR-V entry name");
+    }
+    for (size_t i = 1; i <= 18; ++i) {
+      const auto* m = FindSpirvModule(static_cast<ShaderId>(i));
+      Check(m && std::string_view(m->name) == ShaderName(static_cast<ShaderId>(i)),
+            "FindSpirvModule follows ShaderId order");
+      if (m) Check(m->vertex == (i <= 3), "3 vertex + 15 pixel shaders");
+    }
+    Check(FindSpirvModule(ShaderId::kUnknown) == nullptr, "unknown ShaderId has no module");
+    Check(kSpirvModules[kSpirvPresentVsIndex].vertex && !kSpirvModules[kSpirvPresentPsIndex].vertex,
+          "present VS/PS present");
+  }
+
+  // 14. T33: Vulkan pipeline / sampler cache keys.
+  {
+    const uint32_t blend_over = 0x01010706u;  // As+Ad alpha, src_alpha / 1-src_alpha
+    const auto a = MakeVulkanPipelineKey(ShaderId::kVs0, ShaderId::kPs0, blend_over, 0, false);
+    const auto b = MakeVulkanPipelineKey(ShaderId::kVs0, ShaderId::kPs0, blend_over | 0xE0000000u,
+                                         0x7Fu, false);
+    Check(a == b, "unused blend/depth register bits do not split pipelines");
+    Check(!(a == MakeVulkanPipelineKey(ShaderId::kVs0, ShaderId::kPs1, blend_over, 0, false)),
+          "ps participates in the key");
+    Check(!(a == MakeVulkanPipelineKey(ShaderId::kVs1, ShaderId::kPs0, blend_over, 0, false)),
+          "vs participates in the key");
+    Check(!(a == MakeVulkanPipelineKey(ShaderId::kVs0, ShaderId::kPs0, 0x01010106u, 0, false)),
+          "additive vs alpha blend differ");
+    const auto d1 = MakeVulkanPipelineKey(ShaderId::kVs0, ShaderId::kPs0, blend_over, 0x16u, true);
+    const auto d2 = MakeVulkanPipelineKey(ShaderId::kVs0, ShaderId::kPs0, blend_over, 0x12u, true);
+    Check(!(d1 == d2) && !(d1 == a), "depth state / has_depth participate in the key");
+    Check(MakeVulkanPipelineKey(ShaderId::kVs0, ShaderId::kPs0, blend_over, 0x16u, false) == a,
+          "depth state ignored without depth attachment");
+    VulkanPipelineKeyHash h;
+    Check(h(a) == h(b) && h(a) != h(d1), "pipeline key hash consistent");
+
+    SamplerState wrap{}, clamp{};
+    clamp.dwords[0] = (2u << 10) | (2u << 13);
+    const auto sw = MakeVulkanSamplerKey(wrap, 0, 0);
+    const auto sc = MakeVulkanSamplerKey(clamp, 0, 0);
+    Check(!(sw == sc) && sw.clamp_x == 0 && sc.clamp_x == 2 && sc.clamp_y == 2,
+          "sampler key separates WRAP and CLAMP");
+    SamplerState mipped{};
+    mipped.dwords[3] = 1u << 23;  // linear mip filter
+    Check(MakeVulkanSamplerKey(mipped, 0, 0).mip_filter == 2u &&
+              MakeVulkanSamplerKey(mipped, 0, 4).mip_filter == 1u,
+          "mip filtering only counts with a real mip chain");
+  }
   if (g_failures > 0) {
     std::cerr << "native_render_test FAILED with " << g_failures << " errors\n";
     return 1;
