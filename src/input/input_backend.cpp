@@ -1,27 +1,33 @@
-#include "input_backend.h"
+#include "input/input_backend.h"
+
 #include "bridge_mnk_driver.h"
-#include "input_activity.h"
-#include "mouse_bridge.h"
 #include "controller_assets.h"
+#include "input_activity.h"
 #include "local_players.h"
+#include "mouse_bridge.h"
+
 #include <rex/cvar.h>
-#include <rex/logging.h>
 #include <rex/input/input_system.h>
-#include <rex/input/sdl/sdl_input_driver.h>
-#ifdef _WIN32
-#include <rex/input/xinput/xinput_input_driver.h>
-#endif
 #include <rex/input/mnk/mnk_input_driver.h>
 #include <rex/input/nop/nop_input_driver.h>
-#include <unordered_map>
+#include <rex/input/sdl/sdl_input_driver.h>
+#include <rex/logging.h>
+#include <rex/runtime.h>
+
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cctype>
 #include <mutex>
+#include <string>
+#include <unordered_map>
 
-using rex::X_STATUS;
 using rex::X_RESULT;
+using rex::X_STATUS;
 
-REXCVAR_DEFINE_BOOL(pvz_replay_controller, false, "Diagnostics", "Use a diagnostic pad state source during an explicit input replay");
+REXCVAR_DEFINE_BOOL(pvz_replay_controller, false, "Diagnostics",
+                    "Use a diagnostic pad state source during an explicit input replay");
+
 namespace {
 std::mutex replay_pad_mutex;
 std::array<pvz::PadSample, 2> replay_pad{};
@@ -30,22 +36,31 @@ std::mutex players_mutex;
 pvz::LocalPlayers players;
 // PlayStation pads by device, for the glyphs of each local player.
 std::unordered_map<uint64_t, bool> sony_devices;
+
 bool SonyDevice(const rex::input::DeviceInfo& device) {
   auto name = device.name;
-  std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+  std::transform(name.begin(), name.end(), name.begin(),
+                 [](unsigned char c) { return char(std::tolower(c)); });
   return (device.guid.size() >= 12 && device.guid.substr(8, 4) == "4c05") ||
-      name.find("dualshock") != std::string::npos || name.find("dualsense") != std::string::npos ||
-      name.find("ps3") != std::string::npos || name.find("ps4") != std::string::npos || name.find("ps5") != std::string::npos;
+         name.find("dualshock") != std::string::npos ||
+         name.find("dualsense") != std::string::npos ||
+         name.find("ps3") != std::string::npos ||
+         name.find("ps4") != std::string::npos ||
+         name.find("ps5") != std::string::npos;
 }
+
 constexpr uint64_t replay_id = 0x50565A52504C;
 using namespace rex::input;
+
 class ReplayPad final : public InputDriver {
  public:
   ReplayPad() : InputDriver(nullptr, 0) {}
   X_STATUS Setup() override { return X_STATUS_SUCCESS; }
   void EnumerateDevices(std::vector<DeviceInfo>& out) override {
     for (int i = 0; i < 2; ++i) {
-      DeviceInfo info; info.id = static_cast<DeviceId>(replay_id + i); info.name = "PvZ regression pad " + std::to_string(i + 1);
+      DeviceInfo info;
+      info.id = static_cast<DeviceId>(replay_id + i);
+      info.name = "PvZ regression pad " + std::to_string(i + 1);
       out.push_back(info);
     }
   }
@@ -54,22 +69,39 @@ class ReplayPad final : public InputDriver {
     std::lock_guard lock(replay_pad_mutex);
     const auto index = uint64_t(id) - replay_id;
     if (index >= 2) return X_ERROR_DEVICE_NOT_CONNECTED;
-    *out = {}; out->packet_number = replay_packet[index];
+    *out = {};
+    out->packet_number = replay_packet[index];
     if (!is_active()) return X_ERROR_SUCCESS;
-    auto& g = out->gamepad; const auto& sample = replay_pad[index]; g.buttons = sample.buttons;
-    g.thumb_lx = int16_t(sample.axes[0]); g.thumb_ly = int16_t(sample.axes[1]);
-    g.thumb_rx = int16_t(sample.axes[2]); g.thumb_ry = int16_t(sample.axes[3]);
-    g.left_trigger = uint8_t(sample.axes[4]); g.right_trigger = uint8_t(sample.axes[5]);
+    auto& g = out->gamepad;
+    const auto& sample = replay_pad[index];
+    g.buttons = sample.buttons;
+    g.thumb_lx = int16_t(sample.axes[0]);
+    g.thumb_ly = int16_t(sample.axes[1]);
+    g.thumb_rx = int16_t(sample.axes[2]);
+    g.thumb_ry = int16_t(sample.axes[3]);
+    g.left_trigger = uint8_t(sample.axes[4]);
+    g.right_trigger = uint8_t(sample.axes[5]);
     return X_ERROR_SUCCESS;
   }
   X_RESULT GetDeviceCapabilities(DeviceId, uint32_t, X_INPUT_CAPABILITIES* out) override {
-    if (out) { *out = {}; out->type = 1; out->sub_type = 1; out->gamepad.buttons = 0xFFFF; }
+    if (out) {
+      *out = {};
+      out->type = 1;
+      out->sub_type = 1;
+      out->gamepad.buttons = 0xFFFF;
+    }
     return X_ERROR_SUCCESS;
   }
   X_RESULT SetDeviceVibration(DeviceId, X_INPUT_VIBRATION*) override { return X_ERROR_SUCCESS; }
-  X_RESULT GetDeviceKeystroke(DeviceId, uint32_t, X_INPUT_KEYSTROKE*) override { return X_ERROR_EMPTY; }
+  X_RESULT GetDeviceKeystroke(DeviceId, uint32_t, X_INPUT_KEYSTROKE*) override {
+    return X_ERROR_EMPTY;
+  }
 };
-struct PrimaryPad { std::atomic<DeviceId> id{DeviceId::kInvalid}; };
+
+struct PrimaryPad {
+  std::atomic<DeviceId> id{DeviceId::kInvalid};
+};
+
 class Assignment final : public DeviceAssignment {
  public:
   explicit Assignment(std::shared_ptr<PrimaryPad> pad) : pad_(std::move(pad)) {}
@@ -96,6 +128,7 @@ class Assignment final : public DeviceAssignment {
       if (players.Accepts(int(user), key)) out.push_back(device.id);
     }
   }
+
  private:
   std::vector<DeviceInfo> devices_;
   std::shared_ptr<PrimaryPad> pad_;
@@ -113,15 +146,17 @@ class ObservedDriver final : public InputDriver {
     inner_->EnumerateDevices(out);
     std::lock_guard lock(activity_mutex_);
     std::erase_if(activity_, [&](const auto& entry) {
-      return std::none_of(out.begin(), out.end(), [&](const auto& d) { return d.id == entry.first; });
+      return std::none_of(out.begin(), out.end(),
+                          [&](const auto& d) { return d.id == entry.first; });
     });
   }
   X_RESULT GetDeviceState(DeviceId id, X_INPUT_STATE* out) override {
     const auto result = inner_->GetDeviceState(id, out);
     if (result == X_ERROR_SUCCESS && out && is_active()) {
       const auto& g = out->gamepad;
-      pvz::PadSample sample{uint16_t(g.buttons), {int16_t(g.thumb_lx), int16_t(g.thumb_ly),
-          int16_t(g.thumb_rx), int16_t(g.thumb_ry), g.left_trigger, g.right_trigger}};
+      pvz::PadSample sample{uint16_t(g.buttons),
+                            {int16_t(g.thumb_lx), int16_t(g.thumb_ly), int16_t(g.thumb_rx),
+                             int16_t(g.thumb_ry), g.left_trigger, g.right_trigger}};
       std::lock_guard lock(activity_mutex_);
       const bool activity = activity_[id].Observe(sample);
       bool may_switch = true, may_rumble = false, accepted = true;
@@ -130,26 +165,37 @@ class ObservedDriver final : public InputDriver {
         if (activity) players.Observe(uint64_t(id));
         may_switch = !players.Active() || players.User(pvz::LocalPlayers::mouse) < 0;
         accepted = !players.Active() || players.User(uint64_t(id)) >= 0 || !players.Player(1);
-        may_rumble = players.Active() ? players.User(uint64_t(id)) >= 0 :
-            !pvz::MouseOwnsInput() && players.FirstDevice() == uint64_t(id);
+        may_rumble = players.Active()
+                         ? players.User(uint64_t(id)) >= 0
+                         : !pvz::MouseOwnsInput() && players.FirstDevice() == uint64_t(id);
       }
       if (activity && may_switch) pvz::PublishControllerActivity();
       if (!may_rumble && !quiet_[id]) {
         X_INPUT_VIBRATION quiet{};
         inner_->SetDeviceVibration(id, &quiet);
         quiet_[id] = true;
-      } else if (may_rumble) quiet_[id] = false;
-      if (!accepted) { *out = {}; return X_ERROR_DEVICE_NOT_CONNECTED; }
+      } else if (may_rumble) {
+        quiet_[id] = false;
+      }
+      if (!accepted) {
+        *out = {};
+        return X_ERROR_DEVICE_NOT_CONNECTED;
+      }
     }
     return result;
   }
-  X_RESULT GetDeviceCapabilities(DeviceId id, uint32_t flags, X_INPUT_CAPABILITIES* out) override {
+  X_RESULT GetDeviceCapabilities(DeviceId id, uint32_t flags,
+                                 X_INPUT_CAPABILITIES* out) override {
     return inner_->GetDeviceCapabilities(id, flags, out);
   }
   X_RESULT SetDeviceVibration(DeviceId id, X_INPUT_VIBRATION* v) override {
     bool allowed;
-    { std::lock_guard lock(players_mutex); allowed = players.Active() ? players.User(uint64_t(id)) >= 0 :
-        !pvz::MouseOwnsInput() && players.FirstDevice() == uint64_t(id); }
+    {
+      std::lock_guard lock(players_mutex);
+      allowed = players.Active()
+                    ? players.User(uint64_t(id)) >= 0
+                    : !pvz::MouseOwnsInput() && players.FirstDevice() == uint64_t(id);
+    }
     if (!allowed) {
       X_INPUT_VIBRATION quiet{};
       return inner_->SetDeviceVibration(id, &quiet);
@@ -161,6 +207,7 @@ class ObservedDriver final : public InputDriver {
     if (GetDeviceState(id, &state) != X_ERROR_SUCCESS) return X_ERROR_DEVICE_NOT_CONNECTED;
     return inner_->GetDeviceKeystroke(id, flags, out);
   }
+
  private:
   std::unique_ptr<InputDriver> inner_;
   std::shared_ptr<PrimaryPad> pad_;
@@ -168,7 +215,7 @@ class ObservedDriver final : public InputDriver {
   std::unordered_map<DeviceId, bool> quiet_;
   std::mutex activity_mutex_;
 };
-}
+}  // namespace
 
 std::unique_ptr<rex::system::IInputSystem> CreatePvzInputSystem(bool tool_mode) {
   using namespace rex::input;
@@ -176,13 +223,15 @@ std::unique_ptr<rex::system::IInputSystem> CreatePvzInputSystem(bool tool_mode) 
   auto pad = std::make_shared<PrimaryPad>();
   if (!tool_mode) {
     std::unique_ptr<InputDriver> driver;
-    if (REXCVAR_GET(pvz_replay_controller) && !rex::cvar::Query<std::string>("pvz_input_replay").empty())
+    if (REXCVAR_GET(pvz_replay_controller) &&
+        !rex::cvar::Query<std::string>("pvz_input_replay").empty()) {
       driver = std::make_unique<ReplayPad>();
-#ifdef _WIN32
-    else if (rex::cvar::Query<std::string>("input_backend") == "xinput")
-      driver = std::make_unique<xinput::XinputInputDriver>(nullptr, 0);
-#endif
-    else driver = std::make_unique<sdl::SDLInputDriver>(nullptr, 0);
+    } else {
+      if (rex::cvar::Query<std::string>("input_backend") == "xinput") {
+        REXLOG_WARN("PvZ input_backend=xinput is deprecated; using SDLInputDriver (sdl)");
+      }
+      driver = std::make_unique<sdl::SDLInputDriver>(nullptr, 0);
+    }
     auto observed = std::make_unique<ObservedDriver>(std::move(driver), pad);
     if (observed->Setup() == X_STATUS_SUCCESS) input->AddDriver(std::move(observed));
     auto mnk = std::make_unique<pvz::BridgeMnkDriver>();
@@ -193,26 +242,70 @@ std::unique_ptr<rex::system::IInputSystem> CreatePvzInputSystem(bool tool_mode) 
   return input;
 }
 
-void pvz::PublishReplayPad(PadSample sample, uint32_t device) {
-  if (!REXCVAR_GET(pvz_replay_controller) || rex::cvar::Query<std::string>("pvz_input_replay").empty()) return;
-  if (device >= 2) return;
-  std::lock_guard lock(replay_pad_mutex); replay_pad[device] = sample; ++replay_packet[device];
+namespace pvz::input {
+rex::X_RESULT GetState(uint32_t user_index, rex::input::X_INPUT_STATE* out_state) {
+  auto* runtime = rex::Runtime::instance();
+  auto* sys = runtime ? static_cast<rex::input::InputSystem*>(runtime->input_system()) : nullptr;
+  if (!sys) return X_ERROR_DEVICE_NOT_CONNECTED;
+  return sys->GetState(user_index, out_state);
 }
+
+rex::X_RESULT SetVibration(uint32_t user_index, rex::input::X_INPUT_VIBRATION* vibration) {
+  auto* runtime = rex::Runtime::instance();
+  auto* sys = runtime ? static_cast<rex::input::InputSystem*>(runtime->input_system()) : nullptr;
+  if (!sys) return X_ERROR_DEVICE_NOT_CONNECTED;
+  return sys->SetState(user_index, vibration);
+}
+
+rex::X_RESULT GetCapabilities(uint32_t user_index, uint32_t flags,
+                              rex::input::X_INPUT_CAPABILITIES* out_caps) {
+  auto* runtime = rex::Runtime::instance();
+  auto* sys = runtime ? static_cast<rex::input::InputSystem*>(runtime->input_system()) : nullptr;
+  if (!sys) return X_ERROR_DEVICE_NOT_CONNECTED;
+  return sys->GetCapabilities(user_index, flags, out_caps);
+}
+}  // namespace pvz::input
+
+void pvz::PublishReplayPad(PadSample sample, uint32_t device) {
+  if (!REXCVAR_GET(pvz_replay_controller) ||
+      rex::cvar::Query<std::string>("pvz_input_replay").empty()) {
+    return;
+  }
+  if (device >= 2) return;
+  std::lock_guard lock(replay_pad_mutex);
+  replay_pad[device] = sample;
+  ++replay_packet[device];
+}
+
 void pvz::BeginLocalPlayers(bool mouse_first) {
   std::lock_guard lock(players_mutex);
   if (players.Active()) return;
   players.Begin(mouse_first ? LocalPlayers::mouse : players.FirstDevice());
   REXLOG_INFO("PvZ local players started: player 1 device {}", players.Player(0));
 }
-void pvz::ResetLocalPlayers() { std::lock_guard lock(players_mutex); players.Reset(); }
-bool pvz::LocalPlayersActive() { std::lock_guard lock(players_mutex); return players.Active(); }
-bool pvz::LocalMouseAssigned() { std::lock_guard lock(players_mutex); return players.Active() && players.User(LocalPlayers::mouse) >= 0; }
+
+void pvz::ResetLocalPlayers() {
+  std::lock_guard lock(players_mutex);
+  players.Reset();
+}
+
+bool pvz::LocalPlayersActive() {
+  std::lock_guard lock(players_mutex);
+  return players.Active();
+}
+
+bool pvz::LocalMouseAssigned() {
+  std::lock_guard lock(players_mutex);
+  return players.Active() && players.User(LocalPlayers::mouse) >= 0;
+}
+
 int pvz::MouseUserIndex() {
   std::lock_guard lock(players_mutex);
   if (!players.Active()) return 0;
   const auto user = players.User(LocalPlayers::mouse);
   return user < 0 && !players.Player(1) ? 1 : user;
 }
+
 void pvz::ObserveLocalMouse() {
   std::lock_guard lock(players_mutex);
   if (players.Active() && players.User(LocalPlayers::mouse) < 0) {
@@ -220,6 +313,7 @@ void pvz::ObserveLocalMouse() {
     if (user >= 0) REXLOG_INFO("PvZ local mouse joined player {}", user + 1);
   }
 }
+
 pvz::PadKind pvz::LocalPlayerPad(int user) {
   std::lock_guard lock(players_mutex);
   if (!players.Active() || user < 0 || user > 1) return PadKind::None;

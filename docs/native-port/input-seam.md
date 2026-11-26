@@ -105,3 +105,20 @@
    - Кооп и смена устройств: `tests/replays/feedback_coop_mouse_pad.csv`, `feedback_coop_pad_mouse.csv`, `feedback_coop_two_pads.csv`;
    - Versus P1+P2: `tests/replays/feedback_vs_join_mouse.csv`, `feedback_vs_join_pad.csv`, `feedback_vs_mouse_p2_sun.csv`;
    - Режимы курсора и автоповтор T07b: `tests/replays/cursor_modes.csv`, `t07b_coop_hold_matrix.csv`, `t07b_settings_hold_matrix.csv`, `t07b_repeat_acceleration.csv`, `sun_hold_regression.csv`.
+
+## 5. Фактическая реализация T35
+
+1. **Единый `SDLInputDriver` (`src/input/input_backend.{h,cpp}`):**
+   - `XinputInputDriver` и `#ifdef _WIN32` ветка XInput полностью удалены; в `src/input/*` отсутствуют `<Windows.h>` и Win32-зависимости.
+   - `CreatePvzInputSystem` на Windows и Linux использует `rex::input::sdl::SDLInputDriver`, `pvz::BridgeMnkDriver`, `ReplayPad` (`pvz_replay_controller`) и `nop::NopInputDriver`. Устаревший параметр `input_backend=xinput` логирует предупреждение и переключается на `sdl`.
+   - Заголовок `src/input_backend.h` сохранён как прокси к `src/input/input_backend.h`.
+   - Экспортированы `pvz::input::{GetState, SetVibration, GetCapabilities}`, обращающиеся к активному `rex::input::InputSystem` через `rex::Runtime::instance()->input_system()`.
+2. **Нативный шов `src/input/xinput_seam.{h,cpp}`:**
+   - Добавлен CVar `pvz_native_input` (`bool`, default `false` на этапе T35) и диагностические CVar `pvz_input_seam_trace`, `pvz_input_audit`.
+   - При `--pvz_native_input=true` хуки `sub_822CB588` (`XInputGetState`), `sub_822CB598` (`XInputSetState`) и `sub_822CA118` (`XShowKeyboardUI`) работают напрямую через `pvz::input::GetState`/`SetVibration` и безопасную заглушку `ERROR_CANCELLED` (`1223`) без вызова XDK/XAM-оригиналов (`xdk == 0`).
+   - При `--pvz_native_input=false` вызовы делегируются в `__imp__sub_*`.
+3. **Перенос `Sexy::Gamepad::Update` (`0x82580D88`) в форму T25 (`src/game/Gamepad.{h,cpp}`, `src/gamepad_repeat.cpp`):**
+   - 1694-строчное PPC-тело в `src/gamepad_repeat.cpp` удалено; `REX_HOOK_RAW(sub_82580D88)` вызывает типизированный метод `pvz::game::Gamepad::Update(repeat_steps)` поверх `src/native/typed.h` (0 вхождений `PPCContext` / `ctx.` / `c.r` / `sub_8` / `0x82` / `PPC_LOAD` в `src/game/Gamepad.cpp`).
+   - Сохранена политика 100 Hz-автоповтора (`pvz_gamepad_repeat_fix`, `pvz_gamepad_repeat_trace`, `RepeatSteps`), точная радиальная мёртвая зона (`9000.0f`), порог цифровых направлений стика (`24575`), порог триггеров (`30`), обработка отключения (`1167`) и таймер вибрации (`0.01f`).
+   - CTest `gamepad_repeat_body` переведён на `tests/gamepad_update_test.cpp` (тестирует чистый `Gamepad::Update` на синтетических гостевых буферах), добавлен CTest `xinput_seam` (`tests/xinput_seam_test.cpp`).
+   - Хуки группы C в `src/mouse_bridge.cpp`, `src/service_mouse.cpp`, `src/challenge_mouse.cpp` не затрагивались.

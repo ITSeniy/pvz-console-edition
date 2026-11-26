@@ -38,6 +38,7 @@ set(PVZ_SOURCES
     src/native/b005_scrollbar.cpp
     src/native/b008_dialog.cpp
     src/game/Dialog.cpp
+    src/game/Gamepad.cpp
     src/game/GamepadControls.cpp
     src/native/gamepad_draw.cpp
     src/native/b014_buttons.cpp
@@ -73,7 +74,8 @@ set(PVZ_SOURCES
     src/deterministic_replay.cpp
     src/state_dump.cpp
     src/replay_fixtures.cpp
-    src/input_backend.cpp
+    src/input/input_backend.cpp
+    src/input/xinput_seam.cpp
     src/windows_identity.cpp
     src/display_sync.cpp
     src/game_settings.cpp
@@ -292,11 +294,17 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/input_audit_manifest_test.py)
         add_test(NAME state_dump_compare COMMAND ${Python3_EXECUTABLE} -I
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/compare_state_dumps.py --self-test)
-        # src/gamepad_repeat.cpp carries a copy of generated 82580D88.
-        add_test(NAME gamepad_repeat_body COMMAND ${Python3_EXECUTABLE} -I
-            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gamepad_repeat_body.py --self-test)
-        set_tests_properties(gamepad_repeat_body PROPERTIES SKIP_RETURN_CODE 77)
     endif()
+    add_executable(gamepad_update_test tests/gamepad_update_test.cpp)
+    target_compile_definitions(gamepad_update_test PRIVATE PVZ_NATIVE_REPLACEMENT_TEST=1)
+    target_include_directories(gamepad_update_test PRIVATE src)
+    add_test(NAME gamepad_repeat_body COMMAND gamepad_update_test)
+    add_executable(xinput_seam_test tests/xinput_seam_test.cpp src/input/xinput_seam.cpp)
+    target_compile_definitions(xinput_seam_test PRIVATE PVZ_XINPUT_SEAM_TEST=1)
+    target_include_directories(xinput_seam_test PRIVATE src)
+    target_link_libraries(xinput_seam_test PRIVATE rex::runtime)
+    rexglue_apply_target_settings(xinput_seam_test)
+    add_test(NAME xinput_seam COMMAND xinput_seam_test)
     add_executable(state_dump_test src/state_dump.cpp)
     target_compile_definitions(state_dump_test PRIVATE PVZ_STATE_DUMP_TEST=1)
     target_include_directories(state_dump_test PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
