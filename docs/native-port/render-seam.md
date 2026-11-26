@@ -601,3 +601,23 @@ python -I scripts/analyze_render_seam.py --self-test
 248 зафиксированных входов. Это предотвращает перегенерацию общих Xbox inputs.
 `--verify-frozen` проверяется до и после сборки. После нового configure процедуру
 нужно повторить; изменения общих generated для T21 не нужны.
+
+## Статус Vulkan-бэкенда (T33)
+
+`src/render/vulkan_backend.cpp` доведён до функционального паритета с `d3d12_backend.cpp`
+(только `#ifndef _WIN32`; без `<Windows.h>`/D3D12). Состав:
+
+| Область | Реализация |
+|---|---|
+| Шейдеры | `src/render/vulkan_shaders.h`: 20 модулей SPIR-V 1.0 (18 шейдеров каталога + `present_vs/ps` с PWL LUT). Генерирует `scripts/compile_vulkan_shaders.py` без внешнего компилятора (на машине нет `glslc`, а `dxc.exe` из Windows SDK собран без SPIR-V); `--check` сверяет файл побайтно и прогоняет валидатор |
+| Раскладка | set 0: b0 = `DrawUniforms` (1280 Б), 1..3 = `tex0..tex2` (SAMPLED_IMAGE), 4 = SAMPLER; вершина `HostVertex` (40 Б): loc0 pos, loc1 col, loc2 uv. Вершинные стадии инвертируют Y (аналог `dxc -fvk-invert-y`), viewport — с положительной высотой |
+| Pipeline-кэш | `VulkanPipelineKey` = (vs, ps, blend_state, depth_state, color_format, has_depth), `vulkan_backend.h`; все режимы blend из `xenos_common.h`; динамические viewport/scissor; уничтожаются в `Shutdown()` |
+| Sampler-кэш | `VulkanSamplerKey`: фильтры, AddressU/V (WRAP/CLAMP/…), mip-диапазон и смещение — как в D3D12 |
+| Текстуры | BC1/BC2/BC3 (если устройство даёт `textureCompressionBC`, иначе CPU-декод в RGBA8), RGBA8, R8 (планарные Y/U/V, шрифты), R8G8; `VkComponentMapping` из swizzle; мип-цепочки; LRU-кэш 1024 с защитой текстур текущего draw |
+| Буферы | кольцо 32 МиБ (вершины + 1280-байтные uniform + загрузка текстур), сбрасывается в `FlushAndWait`; пул дескрипторов сбрасывается там же |
+| Проходы и layout | render pass (с глубиной и без) с явными зависимостями; `COLOR_ATTACHMENT_OPTIMAL` ↔ `SHADER_READ_ONLY_OPTIMAL` ↔ `TRANSFER_SRC/DST`; подряд идущие draw в одну цель остаются в одном проходе |
+| T27 | viewport/scissor/rect-clear/Resolve масштабируются `ScaleLogicalViewport`/`ScaleLogicalRect` для `IsMainScreenRt`; offscreen `rt/N` остаются логического размера |
+| Present | проход PWL LUT в `shadow_output`, letterbox/pillarbox, blit в `VulkanPresenter::RefreshGuestOutput`; readback без CPU-гаммы (как D3D12) |
+| Завершение | `vkDeviceWaitIdle`, затем освобождение всех объектов |
+
+Отчёт и проверки: [reports/T33.md](reports/T33.md).
