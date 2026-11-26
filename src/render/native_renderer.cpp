@@ -15,7 +15,7 @@
 #include "vulkan_backend.h"
 #endif
 
-REXCVAR_DEFINE_BOOL(pvz_native_render, false, "PvZ",
+REXCVAR_DEFINE_BOOL(pvz_native_render, true, "PvZ",
                     "T23 Stage B: display the native GPU backend frame on screen (under ImGui and toasts)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(pvz_native_render_shadow, false, "PvZ",

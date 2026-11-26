@@ -57,7 +57,7 @@ foreach ($case in @(
     @{name='tree_intro'; seconds=60; replay='services_tree_intro.csv'; delay=15; count=10; interval=4},
     @{name='tree_purchase'; seconds=74; replay='services_tree_purchase.csv'; delay=28; count=10; interval=4},
     @{name='almanac'; seconds=56; replay='services_almanac_regression.csv'; delay=18; count=6; interval=4},
-    @{name='quit'; seconds=25; replay='services_quit_confirm.csv'; delay=14; count=2; interval=3}
+    @{name='quit'; seconds=25; replay='services_quit_confirm.csv'; delay=12; count=2; interval=3}
 )) {
     if($Cases.Count -and $case.name -notin $Cases){continue}
     $runRoot = Join-Path $testRoot $case.name

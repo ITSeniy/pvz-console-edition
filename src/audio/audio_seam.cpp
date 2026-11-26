@@ -32,7 +32,7 @@ REXCVAR_DEFINE_UINT32(pvz_audio_seam_max_step, 0, "Diagnostics",
                       "T30 stop recording seam trace after logical step N (0=unlimited)");
 REXCVAR_DEFINE_BOOL(pvz_audio_audit, false, "Diagnostics",
                     "T30 audit summary of XDK/FMOD/WMV audio calls");
-REXCVAR_DEFINE_BOOL(pvz_native_audio, false, "PvZ",
+REXCVAR_DEFINE_BOOL(pvz_native_audio, true, "PvZ",
                     "T30 route game SFX/music through native SDL3 audio backend");
 REXCVAR_DECLARE(bool, pvz_skip_intro);
 

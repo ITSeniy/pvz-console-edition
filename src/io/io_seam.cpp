@@ -23,7 +23,7 @@
 #include <vector>
 
 REXCVAR_DEFINE_BOOL(pvz_native_io,
-                    false,
+                    true,
                     "PvZ",
                     "Use portable native C++23 PAK/VFS/save/profile I/O without XDK storage/file calls");
 
