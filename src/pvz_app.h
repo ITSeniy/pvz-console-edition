@@ -18,13 +18,19 @@
 #include "import_dialog.h"
 #include "game_edition.h"
 #include "pc_menus.h"
+#include "audio/audio_seam.h"
+#include "audio/native_audio.h"
 #include "io/io_seam.h"
 #include "net/net_input_bridge.h"
 #include "net/net_lobby_ui.h"
 #include "render/native_renderer.h"
 #include <rex/ui/graphics_provider.h>
+#include <rex/ui/imgui_dialog.h>
 #include <rex/ui/windowed_app_context.h>
+#include <imgui.h>
 #include <atomic>
+#include <chrono>
+#include <mutex>
 #include <thread>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -40,6 +46,52 @@
 
 std::jthread StartFrameCapture(rex::Runtime* runtime);
 std::jthread StartInputReplay();
+
+// Subtle black fade-in overlay to mask the initial intro/loading seam without
+// blocking input or affecting automated replays/frame captures.
+class StartupFadeOverlay : public rex::ui::ImGuiDialog {
+ public:
+  explicit StartupFadeOverlay(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) {}
+
+  void Trigger(uint32_t duration_ms) {
+    if (duration_ms == 0) return;
+    if (!rex::cvar::Query<std::string>("pvz_input_replay").empty() ||
+        !rex::cvar::Query<std::string>("pvz_capture_frame").empty()) {
+      return;
+    }
+    std::lock_guard lock(mutex_);
+    start_ = std::chrono::steady_clock::now();
+    duration_ms_ = duration_ms;
+    active_ = true;
+  }
+
+  void OnDraw(ImGuiIO& io) override {
+    float alpha = 0.0f;
+    {
+      std::lock_guard lock(mutex_);
+      if (!active_) return;
+      const double elapsed_ms = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - start_).count();
+      if (elapsed_ms >= static_cast<double>(duration_ms_)) {
+        active_ = false;
+        return;
+      }
+      const float t = static_cast<float>(elapsed_ms / static_cast<double>(duration_ms_));
+      alpha = (1.0f - t) * (1.0f - t);  // smooth ease-out from black
+    }
+    if (alpha <= 0.001f) return;
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (!dl) return;
+    const ImU32 col = IM_COL32(0, 0, 0, static_cast<int>(alpha * 255.0f));
+    dl->AddRectFilled(ImVec2(0.0f, 0.0f), io.DisplaySize, col);
+  }
+
+ private:
+  std::mutex mutex_;
+  std::chrono::steady_clock::time_point start_{};
+  uint32_t duration_ms_ = 0;
+  bool active_ = false;
+};
 
 class PvzApp : public rex::ReXApp {
  public:
@@ -119,6 +171,14 @@ class PvzApp : public rex::ReXApp {
         REXLOG_INFO("T23 Stage B: attached native Presenter to window and ImGui stack");
       });
     }
+    // Pre-warm the native GPU backend (18 HLSL/SPIR-V shaders + common PSOs)
+    // and SDL3 audio stream before default.xex starts the XMV intro player.
+    if (pvz::render::IsNativeRenderActive()) {
+      (void)pvz::render::GetNativeRenderSink();
+    }
+    if (pvz::audio::IsNativeAudioEnabled()) {
+      pvz::audio::NativeAudioEngine::Instance().Initialize();
+    }
     pvz::SetHostSettingsCallback([this, alive = host_settings_alive_] {
       if (!alive->load()) return;
       app_context().CallInUIThreadDeferred([this, alive] {
@@ -144,6 +204,10 @@ class PvzApp : public rex::ReXApp {
     });
     if (imgui_drawer()) {
       net_lobby_ = std::make_unique<NetLobbyDialog>(imgui_drawer());
+      startup_fade_ = std::make_unique<StartupFadeOverlay>(imgui_drawer());
+      pvz::SetStartupFadeCallback([this, alive = host_settings_alive_](uint32_t duration_ms) {
+        if (alive->load() && startup_fade_) startup_fade_->Trigger(duration_ms);
+      });
     }
   }
   void OnMouseDown(rex::ui::MouseEvent& event) override { CaptureButton(event, true); }
@@ -184,7 +248,9 @@ class PvzApp : public rex::ReXApp {
     host_settings_alive_->store(false);
     pvz::SetHostSettingsCallback({});
     pvz::SetHostMenuCallback({});
+    pvz::SetStartupFadeCallback({});
     pc_menu_.reset();
+    startup_fade_.reset();
     if (net_lobby_) { net_lobby_->Hide(); net_lobby_.reset(); }
     if (import_dialog_) { import_dialog_->Hide(); import_dialog_.reset(); }
 #ifdef _WIN32
@@ -215,6 +281,7 @@ class PvzApp : public rex::ReXApp {
   bool icon_applied_ = false;
   std::unique_ptr<PcMenuDialog> pc_menu_;
   std::unique_ptr<NetLobbyDialog> net_lobby_;
+  std::unique_ptr<StartupFadeOverlay> startup_fade_;
   std::unique_ptr<ImportDialog> import_dialog_;
   // XBLA package file chosen by the player (or pvz_unlock_package in replays).
   std::filesystem::path ChooseGamePackageFile() {

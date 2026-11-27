@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <thread>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -26,6 +27,16 @@ REX_EXTERN(__imp__sub_822B2138); // D3DDevice swap, the sole VdSwap caller
 REX_EXTERN(__imp__sub_822B5E20); // D3DDevice_InsertCallback (used by XMV triple-buffer retirement)
 namespace {
 std::atomic_bool skip_requested{false}, intro_active{false};
+std::mutex fade_cb_mutex;
+std::function<void(uint32_t)> fade_cb;
+void TriggerStartupFade(uint32_t duration_ms) {
+  std::function<void(uint32_t)> cb;
+  {
+    std::lock_guard lock(fade_cb_mutex);
+    cb = fade_cb;
+  }
+  if (cb) cb(duration_ms);
+}
 struct FrameClock {
   using Clock = std::chrono::steady_clock;
   Clock::time_point next{}, report = Clock::now(), previous{};
@@ -38,10 +49,16 @@ struct FrameClock {
   void Wait() {
     const auto interval = std::chrono::nanoseconds(1000000000 / rex::cvar::Query<int32_t>("pvz_frame_limit"));
     auto now = Clock::now();
-    // With VSync the display refresh is the clock; the timer is the fallback.
-    if (pvz::WaitForDisplayRefresh()) next = Clock::now();
-    else if (next == Clock::time_point{} || now > next + interval * 2) next = now;
-    else if (now < next) {
+    // During the 30 FPS XMV intro video, sub_822DAC58 already paces frames to
+    // the movie audio clock; adding multi-refresh WaitForDisplayRefresh stalls
+    // on top turns 33.3 ms frames into 36–42 ms judder on high-Hz monitors.
+    if (intro_active.load(std::memory_order_relaxed)) {
+      next = now;
+    } else if (pvz::WaitForDisplayRefresh()) {
+      next = Clock::now();
+    } else if (next == Clock::time_point{} || now > next + interval * 2) {
+      next = now;
+    } else if (now < next) {
 #ifdef _WIN32
       LARGE_INTEGER due{};
       due.QuadPart = -std::chrono::duration_cast<std::chrono::nanoseconds>(next - now).count() / 100;
@@ -75,10 +92,15 @@ bool pvz::RequestIntroSkip() {
   if (!intro_active.load()) return false;
   skip_requested.store(true); return true;
 }
+void pvz::SetStartupFadeCallback(std::function<void(uint32_t duration_ms)> callback) {
+  std::lock_guard lock(fade_cb_mutex);
+  fade_cb = std::move(callback);
+}
 REX_HOOK_RAW(sub_822DB228) {
   // Keep player/device initialization; skip through the end-of-movie path.
   if (ctx.lr == 0x8219FE2C) {
     skip_requested.store(false); intro_active.store(true);
+    if (!rex::cvar::Query<bool>("pvz_skip_intro")) TriggerStartupFade(280);
   }
   __imp__sub_822DB228(ctx, base);
 }
@@ -89,7 +111,10 @@ REX_HOOK_RAW(sub_822DAC58) {
     REXLOG_INFO("PvZ startup intro skipped ({})", rex::cvar::Query<bool>("pvz_skip_intro") ? "setting" : "click"); return;
   }
   __imp__sub_822DAC58(ctx, base);
-  if (ctx.lr == 0x8219FEF0 && ctx.r3.u32 == 0x16660026) intro_active.store(false);
+  if (ctx.lr == 0x8219FEF0 && ctx.r3.u32 == 0x16660026) {
+    intro_active.store(false);
+    TriggerStartupFade(250);
+  }
 }
 REX_HOOK_RAW(sub_822B2138) {
   // Pace front-buffer submissions, regardless of the native D3D wrapper.

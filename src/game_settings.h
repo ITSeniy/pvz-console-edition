@@ -6,6 +6,7 @@
 
 namespace pvz {
 bool RequestIntroSkip();
+void SetStartupFadeCallback(std::function<void(uint32_t duration_ms)> callback);
 // True when the game data came from a checked package import (first launch
 // or Import-Game.ps1): the in-game unlock then only confirms ownership.
 bool HasImportedPackage();

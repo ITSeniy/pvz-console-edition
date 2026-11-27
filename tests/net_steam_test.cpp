@@ -210,9 +210,17 @@ class MockSteamApi final : public ISteamApi {
 void TestMissingDllGracefulDegradation() {
   DynamicSteamApi steam;
   std::string err;
-  Require(!steam.Init(0, &err), "Init must fail cleanly when steam_api64.dll is absent");
-  Require(!steam.IsInitialized(), "Steam must remain uninitialized");
-  Require(!err.empty(), "Error message must explain missing Steam library");
+  if (steam.Init(0, &err)) {
+    // When a real steam_api64.dll + steam_appid.txt + running Steam client are
+    // present next to the test binary, verify live C-ABI init and clean shutdown.
+    Require(steam.IsInitialized(), "Steam must report initialized on success");
+    Require(steam.GetSteamID() != 0, "Live SteamID64 must be non-zero");
+    steam.Shutdown();
+    Require(!steam.IsInitialized(), "Steam must report uninitialized after Shutdown");
+  } else {
+    Require(!steam.IsInitialized(), "Steam must remain uninitialized");
+    Require(!err.empty(), "Error message must explain missing Steam library");
+  }
 }
 
 void TestSteamTransportLobbyAndDatagrams() {

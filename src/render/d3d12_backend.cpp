@@ -38,7 +38,9 @@ constexpr uint32_t kMaxDsvs = 64;
 constexpr uint32_t kMaxCpuSrvs = 4096;
 constexpr uint32_t kMaxGpuSrvs = 65536;
 constexpr uint32_t kMaxSamplers = 256;
-constexpr size_t kUploadRingSize = 32 * 1024 * 1024;  // 32 MiB
+constexpr size_t kUploadRingSize = 64 * 1024 * 1024;  // 64 MiB
+constexpr uint64_t kTexHeapChunkSize = 16ull * 1024ull * 1024ull;  // 16 MiB per placed texture heap
+constexpr uint64_t kTexHeapMaxAlloc = 4ull * 1024ull * 1024ull;    // Larger textures use committed resources
 
 D3D12_BLEND MapBlendFactor(uint32_t factor, bool is_alpha) {
   switch (factor) {
@@ -284,6 +286,15 @@ class D3D12Backend final : public ISeamSink {
     active_tv_ = GetTargetViewport();
     if (!CompileAllShaders()) return false;
     if (!CreatePresentResources(active_tv_)) return false;
+
+    // Pre-warm the most frequent startup & UI PSOs so the first intro video
+    // and loading frames do not stall in CreateGraphicsPipelineState.
+    GetOrCreatePso(ShaderId::kBinkVs, ShaderId::kBinkPs1, 0x00010001u, 0, false);
+    GetOrCreatePso(ShaderId::kVs0, ShaderId::kPs0, 0x01010706u, 0, false);
+    GetOrCreatePso(ShaderId::kVs0, ShaderId::kPs1, 0x01010706u, 0, false);
+    GetOrCreatePso(ShaderId::kVs1, ShaderId::kPs0, 0x01010706u, 0, false);
+    GetOrCreatePso(ShaderId::kVs1, ShaderId::kPs1, 0x01010706u, 0, false);
+    GetOrCreatePso(ShaderId::kVs1, ShaderId::kPs1, 0x00010001u, 0, false);
 
     FlushAndWait();
     initialized_ = true;
@@ -740,6 +751,8 @@ class D3D12Backend final : public ISeamSink {
     present_ps_.Reset();
     blit_cs_.Reset();
     deferred_release_.clear();
+    deferred_heap_releases_.clear();
+    tex_heaps_.clear();
     readback_buf_.Reset();
     shadow_output_.Reset();
     gamma_lut_tex_.Reset();
@@ -785,6 +798,14 @@ class D3D12Backend final : public ISeamSink {
     ComPtr<ID3D12Resource> resource;
     uint32_t srv_idx = UINT32_MAX;
     uint64_t last_used_seq = 0;
+    int32_t heap_idx = -1;
+  };
+
+  struct TextureHeapChunk {
+    ComPtr<ID3D12Heap> heap;
+    uint64_t offset = 0;
+    uint64_t size = 0;
+    uint32_t live_count = 0;
   };
 
   D3D12_CPU_DESCRIPTOR_HANDLE RtvHandle(uint32_t idx) const {
@@ -887,6 +908,15 @@ class D3D12Backend final : public ISeamSink {
     upload_offset_ = 0;
     gpu_srv_cursor_ = 0;
     deferred_release_.clear();
+    for (int32_t hi : deferred_heap_releases_) {
+      if (hi >= 0 && static_cast<size_t>(hi) < tex_heaps_.size()) {
+        auto& chunk = tex_heaps_[static_cast<size_t>(hi)];
+        if (chunk.live_count > 0 && --chunk.live_count == 0) {
+          chunk.offset = 0;
+        }
+      }
+    }
+    deferred_heap_releases_.clear();
     for (uint32_t i : deferred_rtvs_) free_rtvs_.push_back(i);
     deferred_rtvs_.clear();
     for (uint32_t i : deferred_dsvs_) free_dsvs_.push_back(i);
@@ -1332,19 +1362,64 @@ class D3D12Backend final : public ISeamSink {
     rd.SampleDesc.Count = 1;
 
     ComPtr<ID3D12Resource> res;
-    if (FAILED(device_->CreateCommittedResource(&def_heap, D3D12_HEAP_FLAG_NONE, &rd,
-                                                D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                                IID_PPV_ARGS(&res)))) {
-      REXLOG_ERROR("T23 D3D12: failed to create texture {}x{} fmt={}", tb.width, tb.height, fmt);
-      return 0;
+    int32_t heap_idx = -1;
+    const D3D12_RESOURCE_ALLOCATION_INFO alloc = device_->GetResourceAllocationInfo(0, 1, &rd);
+    if (alloc.SizeInBytes > 0 && alloc.SizeInBytes <= kTexHeapMaxAlloc) {
+      const uint64_t align = std::max<uint64_t>(alloc.Alignment, 65536ull);
+      for (size_t i = 0; i < tex_heaps_.size(); ++i) {
+        auto& chunk = tex_heaps_[i];
+        const uint64_t aligned = (chunk.offset + align - 1ull) & ~(align - 1ull);
+        if (aligned + alloc.SizeInBytes <= chunk.size) {
+          if (SUCCEEDED(device_->CreatePlacedResource(chunk.heap.Get(), aligned, &rd,
+                                                      D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                      IID_PPV_ARGS(&res)))) {
+            chunk.offset = aligned + alloc.SizeInBytes;
+            ++chunk.live_count;
+            heap_idx = static_cast<int32_t>(i);
+            break;
+          }
+        }
+      }
+      if (!res) {
+        D3D12_HEAP_DESC hd{};
+        hd.SizeInBytes = kTexHeapChunkSize;
+        hd.Properties = def_heap;
+        hd.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+        hd.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
+        ComPtr<ID3D12Heap> new_heap;
+        if (SUCCEEDED(device_->CreateHeap(&hd, IID_PPV_ARGS(&new_heap)))) {
+          if (SUCCEEDED(device_->CreatePlacedResource(new_heap.Get(), 0, &rd,
+                                                      D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                      IID_PPV_ARGS(&res)))) {
+            heap_idx = static_cast<int32_t>(tex_heaps_.size());
+            tex_heaps_.push_back(TextureHeapChunk{std::move(new_heap), alloc.SizeInBytes,
+                                                  kTexHeapChunkSize, 1u});
+          }
+        }
+      }
+    }
+    if (!res) {
+      if (FAILED(device_->CreateCommittedResource(&def_heap, D3D12_HEAP_FLAG_NONE, &rd,
+                                                  D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                  IID_PPV_ARGS(&res)))) {
+        REXLOG_ERROR("T23 D3D12: failed to create texture {}x{} fmt={}", tb.width, tb.height, fmt);
+        return 0;
+      }
     }
 
     for (uint32_t m = 0; m < mip_count; ++m) {
       const auto& mip = tb.mips[m];
-      std::vector<uint8_t> temp(mip.data, mip.data + mip.size);
-      ApplyEndianSwap(temp, tb.endian);
-      if (fallback_rgba8) {
-        temp = DecodeFallbackToRgba8(temp, mip.width, mip.height, fmt, tb.swizzle);
+      const uint8_t* src_bytes = mip.data;
+      size_t src_size = mip.size;
+      if (tb.endian != 0 || fallback_rgba8) {
+        tex_upload_scratch_.assign(mip.data, mip.data + mip.size);
+        ApplyEndianSwap(tex_upload_scratch_, tb.endian);
+        if (fallback_rgba8) {
+          tex_upload_scratch_ =
+              DecodeFallbackToRgba8(tex_upload_scratch_, mip.width, mip.height, fmt, tb.swizzle);
+        }
+        src_bytes = tex_upload_scratch_.data();
+        src_size = tex_upload_scratch_.size();
       }
 
       const uint32_t bx = (mip.width + block_w - 1) / block_w;
@@ -1362,10 +1437,10 @@ class D3D12Backend final : public ISeamSink {
       }
       for (uint32_t y = 0; y < by; ++y) {
         const size_t src_off = size_t(y) * src_row_bytes;
-        const size_t copy_len = (src_off + src_row_bytes <= temp.size()) ? src_row_bytes : 0;
+        const size_t copy_len = (src_off + src_row_bytes <= src_size) ? src_row_bytes : 0;
         if (copy_len) {
           std::memcpy(upload_mapped_ + aligned_off + size_t(y) * dst_row_pitch,
-                      temp.data() + src_off, copy_len);
+                      src_bytes + src_off, copy_len);
         }
       }
       upload_offset_ = aligned_off + total_upload;
@@ -1402,7 +1477,7 @@ class D3D12Backend final : public ISeamSink {
     srv.Texture2D.MipLevels = mip_count;
     device_->CreateShaderResourceView(res.Get(), &srv, CpuSrvHandle(srv_idx));
 
-    tex_cache_.emplace(tb.content_key, GpuTexture{std::move(res), srv_idx, ++tex_use_seq_});
+    tex_cache_.emplace(tb.content_key, GpuTexture{std::move(res), srv_idx, ++tex_use_seq_, heap_idx});
     return srv_idx;
   }
 
@@ -1417,6 +1492,9 @@ class D3D12Backend final : public ISeamSink {
       if (it != tex_cache_.end()) {
         deferred_release_.push_back(it->second.resource);
         deferred_srvs_.push_back(it->second.srv_idx);
+        if (it->second.heap_idx >= 0) {
+          deferred_heap_releases_.push_back(it->second.heap_idx);
+        }
         tex_cache_.erase(it);
       }
     }
@@ -1535,9 +1613,12 @@ class D3D12Backend final : public ISeamSink {
   ComPtr<ID3D12Resource> gamma_lut_tex_;
   uint32_t gamma_lut_srv_ = UINT32_MAX;
 
+  std::vector<TextureHeapChunk> tex_heaps_;
+  std::vector<int32_t> deferred_heap_releases_;
   std::vector<ComPtr<ID3D12Resource>> deferred_release_;
   std::vector<uint32_t> deferred_rtvs_, deferred_dsvs_, deferred_srvs_;
   std::vector<HostVertex> verts_scratch_;
+  std::vector<uint8_t> tex_upload_scratch_;
 };
 
 }  // namespace
