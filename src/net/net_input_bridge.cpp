@@ -20,6 +20,8 @@
 #include "io/save_storage.h"
 #include "mouse_bridge.h"
 #include "net/state_hash.h"
+#include "net/steam_loader.h"
+#include "net/steam_transport.h"
 
 REXCVAR_DEFINE_UINT32(pvz_net_host, 0, "Network",
                       "T37 host a lockstep multiplayer session on this UDP port (0 = disabled)");
@@ -43,6 +45,12 @@ REXCVAR_DEFINE_STRING(pvz_net_stun_server, "stun.l.google.com:19302", "Network",
                       "T38 STUN server host:port for NAT traversal (empty = disabled)");
 REXCVAR_DEFINE_UINT32(pvz_net_discovery_port, 27016, "Network",
                       "T38 UDP broadcast port for LAN lobby discovery");
+REXCVAR_DEFINE_UINT32(pvz_steam_appid, 0, "Network",
+                      "T39 optional Steam AppID (0 = read steam_appid.txt beside executable)");
+REXCVAR_DEFINE_BOOL(pvz_net_steam_host, false, "Network",
+                    "T39 host a Steam Lobby + SDR P2P session on startup");
+REXCVAR_DEFINE_STRING(pvz_net_steam_join, "", "Network",
+                      "T39 join a Steam Lobby ID or Host SteamID64 on startup");
 
 namespace pvz {
 void InjectNetMouseEvents(uint8_t player_slot, std::span<const MouseInputEvent> events);
@@ -134,6 +142,23 @@ std::array<pvz::PadActivity, 2> g_net_pad_activity{};
 void SetLastError(std::string msg) {
   std::lock_guard lock(g_error_mutex);
   g_last_error = std::move(msg);
+}
+
+bool ParseU64Decimal(std::string_view text, uint64_t* out) {
+  if (text.empty() || !out) return false;
+  uint64_t v = 0;
+  const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), v);
+  if (ec != std::errc{} || ptr != text.data() + text.size()) return false;
+  *out = v;
+  return true;
+}
+
+std::string EffectiveSteamJoinArg() {
+  std::string join = REXCVAR_GET(pvz_net_steam_join);
+  if (join.empty()) {
+    join = ExtractConnectLobbyFromCommandLine();
+  }
+  return join;
 }
 
 bool ParseU32Decimal(std::string_view text, uint32_t* out) {
@@ -284,7 +309,8 @@ bool RestoreGuestProfileSnapshot(uint8_t* base, uint32_t profile_addr,
 }
 
 bool IsNetConfigured() {
-  return REXCVAR_GET(pvz_net_host) != 0u || !REXCVAR_GET(pvz_net_join).empty();
+  return REXCVAR_GET(pvz_net_host) != 0u || !REXCVAR_GET(pvz_net_join).empty() ||
+         REXCVAR_GET(pvz_net_steam_host) || !EffectiveSteamJoinArg().empty();
 }
 
 bool IsSessionActive() { return g_session_active.load(std::memory_order_relaxed); }
@@ -385,6 +411,11 @@ SessionConfig BuildSessionConfig() {
 }
 
 bool StartSessionAsync(const SessionConfig& cfg, std::string* error) {
+  return StartSessionAsync(cfg, nullptr, error);
+}
+
+bool StartSessionAsync(const SessionConfig& cfg, std::unique_ptr<INetTransport> transport,
+                       std::string* error) {
   if (IsSessionActive() || IsHandshakePending()) {
     Shutdown();
   }
@@ -411,7 +442,7 @@ bool StartSessionAsync(const SessionConfig& cfg, std::string* error) {
   SetupSessionCallbacks();
 
   std::string err;
-  if (!g_session.Start(cfg, &err)) {
+  if (!g_session.Start(cfg, std::move(transport), &err)) {
     REXLOG_ERROR("PvZ net failed to start: {}", err);
     SetLastError(err);
     if (error) *error = err;
@@ -420,6 +451,43 @@ bool StartSessionAsync(const SessionConfig& cfg, std::string* error) {
 
   g_handshake_pending.store(true, std::memory_order_release);
   return true;
+}
+
+bool StartSteamSessionAsync(bool is_host, uint64_t target_id, uint8_t input_delay,
+                            std::string* error) {
+  if (!SteamLoader::Init(REXCVAR_GET(pvz_steam_appid))) {
+    const std::string err = SteamLoader::LastError();
+    SetLastError(err);
+    if (error) *error = err;
+    return false;
+  }
+
+  SteamTransportConfig steam_cfg{};
+  steam_cfg.is_host = is_host;
+  if (!is_host) {
+    // Individual SteamID64 has EAccountType == 1 in bits 52..55; Lobby ID has EAccountType == 8.
+    const uint32_t account_type = static_cast<uint32_t>((target_id >> 52) & 0xFu);
+    if (account_type == 1u) {
+      steam_cfg.target_host_steam_id = target_id;
+    } else {
+      steam_cfg.target_lobby_id = target_id;
+    }
+  }
+
+  auto transport = std::make_unique<SteamNetTransport>(SteamLoader::Api(), steam_cfg);
+  std::string err;
+  if (!transport->Open(&err)) {
+    SetLastError(err);
+    if (error) *error = err;
+    return false;
+  }
+
+  SessionConfig cfg = BuildSessionConfig();
+  cfg.role = is_host ? NetRole::Host : NetRole::Client;
+  if (input_delay >= 1u && input_delay <= 16u) {
+    cfg.input_delay = input_delay;
+  }
+  return StartSessionAsync(cfg, std::move(transport), error);
 }
 
 void PollPendingHandshake() {
@@ -458,8 +526,39 @@ bool StartSession(const SessionConfig& cfg) {
 bool InitAndHandshake() {
   if (!IsNetConfigured()) return true;
 
+  const bool steam_host = REXCVAR_GET(pvz_net_steam_host);
+  const std::string steam_join = EffectiveSteamJoinArg();
   const uint32_t host_port = REXCVAR_GET(pvz_net_host);
   const std::string join_addr = REXCVAR_GET(pvz_net_join);
+
+  if (steam_host || !steam_join.empty()) {
+    if (steam_host && !steam_join.empty()) {
+      REXLOG_ERROR("PvZ net: cannot set both --pvz_net_steam_host and --pvz_net_steam_join");
+      return false;
+    }
+    uint64_t target_id = 0;
+    if (!steam_host && (!ParseU64Decimal(steam_join, &target_id) || target_id == 0)) {
+      REXLOG_ERROR("PvZ net: invalid Steam Lobby/SteamID '{}'", steam_join);
+      return false;
+    }
+    const uint8_t delay =
+        static_cast<uint8_t>(std::clamp<uint32_t>(REXCVAR_GET(pvz_net_delay), 1u, 16u));
+    std::string err;
+    if (!StartSteamSessionAsync(steam_host, target_id, delay, &err)) {
+      REXLOG_ERROR("PvZ net Steam start failed: {}", err);
+      return false;
+    }
+    if (!g_session.WaitForHandshake(60000u, &g_stop_requested)) {
+      REXLOG_ERROR("PvZ net Steam handshake failed or timed out");
+      SetLastError("Steam handshake failed or timed out");
+      g_handshake_pending.store(false, std::memory_order_release);
+      g_session.Shutdown(1);
+      return false;
+    }
+    ActivateConnectedSession();
+    return true;
+  }
+
   if (host_port != 0u && !join_addr.empty()) {
     REXLOG_ERROR("PvZ net: cannot set both --pvz_net_host and --pvz_net_join");
     return false;
@@ -653,6 +752,27 @@ uint8_t GetSessionInputDelay() {
 }
 
 bool GetSessionRelayed() { return g_session.RelayEnabled(); }
+
+std::string GetSessionTransportLabel() { return g_session.TransportLabel(); }
+
+uint64_t GetPendingSteamLobbyId() {
+  auto* t = dynamic_cast<SteamNetTransport*>(g_session.Transport());
+  return t ? t->LobbyId() : 0;
+}
+
+std::string GetPendingSteamStatus() {
+  auto* t = dynamic_cast<SteamNetTransport*>(g_session.Transport());
+  return t ? t->StatusText() : std::string{};
+}
+
+void InviteSteamFriend() {
+  const uint64_t lobby_id = GetPendingSteamLobbyId();
+  if (lobby_id != 0 && SteamLoader::Api()) {
+    SteamLoader::Api()->ActivateGameOverlayInviteDialog(lobby_id);
+  }
+}
+
+uint32_t GetSteamAppIdCvar() { return REXCVAR_GET(pvz_steam_appid); }
 
 uint16_t GetDiscoveryPort() {
   const uint32_t p = REXCVAR_GET(pvz_net_discovery_port);

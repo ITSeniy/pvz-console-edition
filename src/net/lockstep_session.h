@@ -6,12 +6,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "net/net_protocol.h"
+#include "net/net_transport.h"
 #include "net/udp_socket.h"
 
 namespace pvz::net {
@@ -142,6 +144,8 @@ class LockstepSession {
   }
 
   bool Start(const SessionConfig& config, std::string* error = nullptr);
+  bool Start(const SessionConfig& config, std::unique_ptr<INetTransport> transport,
+             std::string* error = nullptr);
   bool WaitForHandshake(uint32_t timeout_ms, const std::atomic<bool>* stop_flag = nullptr);
   // Non-blocking step for unit tests / polling during handshake or play.
   void PollOnce(int poll_timeout_ms = 0);
@@ -163,9 +167,13 @@ class LockstepSession {
   NetRole Role() const { return config_.role; }
   uint8_t LocalSlot() const { return local_slot_; }
   uint8_t RemoteSlot() const { return remote_slot_; }
-  uint16_t LocalPort() const { return socket_.LocalPort(); }
+  uint16_t LocalPort() const { return transport_ ? transport_->LocalPort() : 0; }
   Endpoint PeerEndpoint() const { return peer_; }
   bool RelayEnabled() const { return config_.relay_endpoint.IsValid(); }
+  std::string TransportLabel() const {
+    return transport_ ? transport_->TransportLabel() : std::string{};
+  }
+  INetTransport* Transport() const { return transport_.get(); }
 
   uint32_t SessionSeed() const { return session_seed_; }
   uint32_t ClockEpoch() const { return clock_epoch_; }
@@ -193,15 +201,15 @@ class LockstepSession {
   void PreseedNeutralDelayTicks();
   bool SendPacket(std::span<const uint8_t> data, bool is_tick_input = false);
   void SendHello();
-  void SendWelcome(const Endpoint& to, uint8_t accepted);
+  void SendWelcome(uint8_t accepted);
   void SendTickWindow(uint32_t newest_tick);
   void MaybeSendPing(Clock::time_point now);
   void DrainIncoming();
-  void HandlePacket(std::span<const uint8_t> data, const Endpoint& from);
+  void HandlePacket(std::span<const uint8_t> data);
   void CompareHashIfReady(uint32_t tick);
 
   SessionConfig config_{};
-  UdpSocket socket_{};
+  std::unique_ptr<INetTransport> transport_{};
   Endpoint peer_{};
   SessionState state_ = SessionState::Idle;
   uint8_t local_slot_ = 0;

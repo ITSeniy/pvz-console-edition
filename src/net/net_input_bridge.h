@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 
@@ -24,6 +25,10 @@ bool IsClientProfileOverridden();
 
 // T38 lobby: non-blocking session start & handshake polling (does not freeze UI).
 bool StartSessionAsync(const SessionConfig& config, std::string* error = nullptr);
+bool StartSessionAsync(const SessionConfig& config, std::unique_ptr<INetTransport> transport,
+                       std::string* error = nullptr);
+bool StartSteamSessionAsync(bool is_host, uint64_t target_id, uint8_t input_delay,
+                            std::string* error = nullptr);
 bool IsHandshakePending();
 void PollPendingHandshake();
 void CancelPendingHandshake();
@@ -80,10 +85,15 @@ bool TryReadHostProfileSetting(uint32_t setting_id, std::vector<uint8_t>* out_by
 // Current session statistics snapshot.
 SessionStats GetSessionStats();
 
-// T38 lobby HUD: agreed role/input delay, and whether packets go via relay.
+// T38/T39 lobby HUD: agreed role/input delay, transport label, and Steam lobby state.
 NetRole GetSessionRole();
 uint8_t GetSessionInputDelay();
 bool GetSessionRelayed();
+std::string GetSessionTransportLabel();
+uint64_t GetPendingSteamLobbyId();
+std::string GetPendingSteamStatus();
+void InviteSteamFriend();
+uint32_t GetSteamAppIdCvar();
 uint16_t GetDiscoveryPort();
 std::string GetStunServer();
 

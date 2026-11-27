@@ -61,4 +61,10 @@ class NetLobbyDialog final : public rex::ui::ImGuiDialog {
   // HUD timing.
   bool was_active_ = false;
   double session_started_ = 0.0;
+
+  // Steam tab state.
+  bool steam_init_attempted_ = false;
+  int steam_delay_ = 3;
+  char steam_join_id_buf_[64] = "";
+  char steam_lobby_id_buf_[64] = "";
 };

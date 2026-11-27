@@ -78,6 +78,9 @@ set(PVZ_SOURCES
     src/input/xinput_seam.cpp
     src/net/udp_socket.cpp
     src/net/net_protocol.cpp
+    src/net/net_transport.cpp
+    src/net/steam_loader.cpp
+    src/net/steam_transport.cpp
     src/net/state_hash.cpp
     src/net/lockstep_session.cpp
     src/net/net_input_bridge.cpp
@@ -193,6 +196,7 @@ if(UNIX AND NOT APPLE)
     if(NOT PVZ_WAYLAND_INCLUDE_DIR)
         target_include_directories(pvz AFTER PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/render/linux_wsi_shims")
     endif()
+    target_link_libraries(pvz PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 include(CTest)
@@ -317,6 +321,7 @@ if(BUILD_TESTING)
         tests/net_lockstep_test.cpp
         src/net/udp_socket.cpp
         src/net/net_protocol.cpp
+        src/net/net_transport.cpp
         src/net/state_hash.cpp
         src/net/lockstep_session.cpp
         src/net/lan_discovery.cpp
@@ -326,6 +331,22 @@ if(BUILD_TESTING)
         target_link_libraries(net_lockstep_test PRIVATE ws2_32)
     endif()
     add_test(NAME net_lockstep COMMAND net_lockstep_test)
+    add_executable(net_steam_test
+        tests/net_steam_test.cpp
+        src/net/udp_socket.cpp
+        src/net/net_protocol.cpp
+        src/net/net_transport.cpp
+        src/net/steam_loader.cpp
+        src/net/steam_transport.cpp
+        src/net/state_hash.cpp
+        src/net/lockstep_session.cpp)
+    target_include_directories(net_steam_test PRIVATE src)
+    if(WIN32)
+        target_link_libraries(net_steam_test PRIVATE ws2_32)
+    elseif(UNIX AND NOT APPLE)
+        target_link_libraries(net_steam_test PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    add_test(NAME net_steam COMMAND net_steam_test)
     add_executable(net_t38_test
         tests/net_t38_test.cpp
         src/net/udp_socket.cpp

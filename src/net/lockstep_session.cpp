@@ -34,6 +34,11 @@ void LockstepSession::Log(int level, std::string_view msg) const {
 }
 
 bool LockstepSession::Start(const SessionConfig& config, std::string* error) {
+  return Start(config, nullptr, error);
+}
+
+bool LockstepSession::Start(const SessionConfig& config, std::unique_ptr<INetTransport> transport,
+                            std::string* error) {
   if (config.role == NetRole::None) {
     if (error) *error = "NetRole::None cannot start a session";
     return false;
@@ -68,18 +73,26 @@ bool LockstepSession::Start(const SessionConfig& config, std::string* error) {
   hash_interval_ = config_.hash_interval;
   cursor_mode_ = config_.cursor_mode;
 
-  const uint16_t bind_port =
-      (config_.role == NetRole::Host) ? config_.host_port : config_.local_bind_port;
-  if (!socket_.Bind(bind_port, error)) {
+  if (!transport) {
+    auto udp = std::make_unique<UdpNetTransport>();
+    const uint16_t bind_port =
+        (config_.role == NetRole::Host) ? config_.host_port : config_.local_bind_port;
+    if (!udp->Open(config_.role == NetRole::Host, bind_port, config_.remote_endpoint,
+                   config_.relay_endpoint, config_.relay_token, error)) {
+      state_ = SessionState::Disconnected;
+      return false;
+    }
+    transport = std::move(udp);
+  } else if (!transport->IsOpen()) {
+    if (error) *error = "Provided INetTransport is not open";
     state_ = SessionState::Disconnected;
     return false;
   }
+  transport_ = std::move(transport);
 
   local_slot_ = (config_.role == NetRole::Host) ? 0u : 1u;
   remote_slot_ = (config_.role == NetRole::Host) ? 1u : 0u;
   peer_ = (config_.role == NetRole::Client) ? config_.remote_endpoint : Endpoint{};
-  // A relayed client talks to the relay; the host learns the same address from
-  // the first forwarded HELLO.
   if (RelayEnabled() && config_.role == NetRole::Client && !peer_.IsValid()) {
     peer_ = config_.relay_endpoint;
   }
@@ -92,18 +105,16 @@ bool LockstepSession::Start(const SessionConfig& config, std::string* error) {
   state_ = SessionState::Handshake;
 
   if (config_.role == NetRole::Host) {
-    Log(0, "PvZ net host listening on UDP port " + std::to_string(socket_.LocalPort()));
-    if (RelayEnabled()) {
-      // Register host endpoint with the UDP relay immediately.
-      const std::array<uint8_t, 4> reg_payload{'R', 'E', 'G', 0};
-      socket_.SendTo(config_.relay_endpoint, WrapRelayFrame(config_.relay_token, reg_payload));
-      last_relay_reg_time_ = start_time_;
-    }
+    Log(0, "PvZ net host listening (" + transport_->TransportLabel() +
+               (transport_->LocalPort() ? (", port " + std::to_string(transport_->LocalPort()))
+                                        : std::string()) +
+               ")");
   } else {
-    Log(0, "PvZ net client connecting to " + FormatEndpoint(peer_) + " from UDP port " +
-               std::to_string(socket_.LocalPort()));
-    SendHello();
-    last_hello_time_ = start_time_;
+    Log(0, "PvZ net client connecting (" + transport_->TransportLabel() + ")");
+    if (transport_->IsReadyToSend()) {
+      SendHello();
+      last_hello_time_ = start_time_;
+    }
   }
   return true;
 }
@@ -119,24 +130,19 @@ void LockstepSession::PreseedNeutralDelayTicks() {
 }
 
 bool LockstepSession::SendPacket(std::span<const uint8_t> data, bool is_tick_input) {
-  if (!peer_.IsValid() || !socket_.IsOpen()) return false;
+  if (!transport_ || !transport_->IsOpen() || !transport_->IsReadyToSend()) return false;
   if (is_tick_input && drop_next_tick_packets_ > 0) {
     --drop_next_tick_packets_;
     return true;
   }
-  if (RelayEnabled()) {
-    if (config_.relay_token.size() > 255u) return false;
-    const auto frame = WrapRelayFrame(config_.relay_token, data);
-    if (!socket_.SendTo(config_.relay_endpoint, frame)) return false;
-  } else if (!socket_.SendTo(peer_, data)) {
-    return false;
-  }
+  if (!transport_->Send(data)) return false;
   ++stats_.packets_sent;
   stats_.bytes_sent += data.size();
   return true;
 }
 
 void LockstepSession::SendHello() {
+  if (!transport_ || !transport_->IsReadyToSend()) return;
   PktHello hello{};
   hello.proto_ver = kNetProtocolVersion;
   hello.xex_sha256 = config_.xex_sha256;
@@ -146,7 +152,7 @@ void LockstepSession::SendHello() {
   SendPacket(bytes);
 }
 
-void LockstepSession::SendWelcome(const Endpoint& to, uint8_t accepted) {
+void LockstepSession::SendWelcome(uint8_t accepted) {
   PktWelcome welcome{};
   welcome.proto_ver = kNetProtocolVersion;
   welcome.xex_sha256 = config_.xex_sha256;
@@ -158,16 +164,7 @@ void LockstepSession::SendWelcome(const Endpoint& to, uint8_t accepted) {
   welcome.unlock_flags = config_.unlock_flags;
   welcome.accepted = accepted;
   const auto bytes = SerializeWelcome(welcome);
-  // Relayed sessions must wrap even these low-level replies so the peer can
-  // unwrap them; `to` is the relay when relay mode is on.
-  const bool sent = RelayEnabled()
-                        ? socket_.SendTo(config_.relay_endpoint,
-                                         WrapRelayFrame(config_.relay_token, bytes))
-                        : socket_.SendTo(to, bytes);
-  if (sent) {
-    ++stats_.packets_sent;
-    stats_.bytes_sent += bytes.size();
-  }
+  SendPacket(bytes);
 }
 
 void LockstepSession::SendTickWindow(uint32_t newest_tick) {
@@ -212,32 +209,34 @@ void LockstepSession::MaybeSendPing(Clock::time_point now) {
 }
 
 void LockstepSession::PollOnce(int poll_timeout_ms) {
-  if (!socket_.IsOpen()) return;
+  if (!transport_ || !transport_->IsOpen()) return;
+  transport_->Tick();
   if (poll_timeout_ms > 0) {
-    socket_.PollReadable(poll_timeout_ms);
+    transport_->PollReadable(poll_timeout_ms);
   }
   DrainIncoming();
+  if (!transport_->IsOpen()) {
+    state_ = SessionState::Disconnected;
+    return;
+  }
 
   const auto now = Clock::now();
-  if (state_ == SessionState::Handshake && config_.role == NetRole::Client) {
+  if (state_ == SessionState::Handshake && config_.role == NetRole::Client &&
+      transport_->IsReadyToSend()) {
     if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_hello_time_).count() >=
         50) {
       SendHello();
       last_hello_time_ = now;
-    }
-  } else if (state_ == SessionState::Handshake && config_.role == NetRole::Host && RelayEnabled()) {
-    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_relay_reg_time_).count() >=
-        100) {
-      const std::array<uint8_t, 4> reg_payload{'R', 'E', 'G', 0};
-      socket_.SendTo(config_.relay_endpoint, WrapRelayFrame(config_.relay_token, reg_payload));
-      last_relay_reg_time_ = now;
     }
   }
   MaybeSendPing(now);
 }
 
 bool LockstepSession::SendHostUnlockSnapshot(const PktHostUnlockSnapshot& snapshot) {
-  if (config_.role != NetRole::Host || !peer_.IsValid() || !socket_.IsOpen()) return false;
+  if (config_.role != NetRole::Host || !transport_ || !transport_->IsOpen() ||
+      !transport_->IsReadyToSend()) {
+    return false;
+  }
   host_unlock_snapshot_ = snapshot;
   has_profile_snapshot_to_resend_ = true;
   bool ok = true;
@@ -344,8 +343,13 @@ bool LockstepSession::BeginTick(uint32_t tick, const NetGamepadState& local_pad,
       ++stats_.wait_stalls;
     }
 
-    socket_.PollReadable(2);
+    transport_->PollReadable(2);
+    transport_->Tick();
     DrainIncoming();
+    if (!transport_->IsOpen()) {
+      state_ = SessionState::Disconnected;
+      return false;
+    }
     if (remote_buf_.Has(tick)) break;
     if (state_ == SessionState::Disconnected) return false;
 
@@ -410,38 +414,34 @@ void LockstepSession::EndTick(uint32_t tick, uint64_t state_hash) {
 }
 
 void LockstepSession::Shutdown(uint8_t bye_reason) {
-  if (socket_.IsOpen() && peer_.IsValid() &&
+  if (transport_ && transport_->IsOpen() && transport_->IsReadyToSend() &&
       (state_ == SessionState::Playing || state_ == SessionState::Desynced)) {
     const auto bytes = SerializeBye(PktBye{bye_reason});
     for (int i = 0; i < 2; ++i) {
       SendPacket(bytes);
     }
   }
-  socket_.Close();
+  if (transport_) {
+    transport_->Close();
+    transport_.reset();
+  }
   state_ = SessionState::Disconnected;
 }
 
 void LockstepSession::DrainIncoming() {
+  if (!transport_ || !transport_->IsOpen()) return;
   std::array<uint8_t, kMaxUdpPacketBytes> buffer{};
   for (int i = 0; i < 128; ++i) {
-    Endpoint from{};
-    const int n = socket_.RecvFrom(buffer, &from);
+    const int n = transport_->Recv(buffer);
     if (n <= 0) break;
     ++stats_.packets_received;
     stats_.bytes_received += static_cast<uint64_t>(n);
     auto payload = std::span<const uint8_t>(buffer.data(), static_cast<size_t>(n));
-    if (RelayEnabled()) {
-      // Only the relay may speak to us in relay mode; unwrap its frame so the
-      // rest of the state machine keeps seeing plain game packets.
-      if (from != config_.relay_endpoint) continue;
-      payload = UnwrapRelayFrame(payload, config_.relay_token);
-      if (payload.empty()) continue;
-    }
-    HandlePacket(payload, from);
+    HandlePacket(payload);
   }
 }
 
-void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint& from) {
+void LockstepSession::HandlePacket(std::span<const uint8_t> data) {
   PacketType type{};
   if (!DeserializeHeader(data, &type)) return;
 
@@ -454,13 +454,13 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint
       const bool version_ok = (hello.proto_ver == kNetProtocolVersion);
       const bool xex_ok = (hello.xex_sha256 == config_.xex_sha256);
       if (!version_ok || !xex_ok) {
-        Log(2, "PvZ net host rejected client from " + FormatEndpoint(from) +
-                   (version_ok ? " (xex_sha256 mismatch)" : " (protocol version mismatch)"));
-        SendWelcome(from, 0);
+        Log(2, std::string("PvZ net host rejected client (") +
+                   (version_ok ? "xex_sha256 mismatch)" : "protocol version mismatch)"));
+        SendWelcome(0);
         return;
       }
       if (state_ == SessionState::Handshake) {
-        peer_ = from;
+        transport_->OnHandshakeAccepted();
         last_recv_time_ = now;
         if (hello.unlock_flags != config_.unlock_flags) {
           unlock_mismatch_ = true;
@@ -470,7 +470,7 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint
         }
         PreseedNeutralDelayTicks();
         state_ = SessionState::Playing;
-        Log(0, "PvZ net host accepted client " + FormatEndpoint(from) + " seed=" +
+        Log(0, "PvZ net host accepted client (" + transport_->TransportLabel() + ") seed=" +
                    std::to_string(session_seed_) + " epoch=" + std::to_string(clock_epoch_) +
                    " delay=" + std::to_string(input_delay_) +
                    " hash_interval=" + std::to_string(hash_interval_));
@@ -479,22 +479,19 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint
           SendHostUnlockSnapshot(config_.unlock_snapshot);
         }
       }
-      if (from == peer_) {
-        last_recv_time_ = now;
-        SendWelcome(from, 1);
-      }
+      last_recv_time_ = now;
+      SendWelcome(1);
       break;
     }
 
     case PacketType::Welcome: {
       if (config_.role != NetRole::Client) return;
-      if (from != peer_) return;
       PktWelcome welcome{};
       if (!DeserializeWelcome(data, &welcome)) return;
       last_recv_time_ = now;
       if (!welcome.accepted || welcome.proto_ver != kNetProtocolVersion ||
           welcome.xex_sha256 != config_.xex_sha256) {
-        Log(2, "PvZ net client rejected by host " + FormatEndpoint(from));
+        Log(2, "PvZ net client rejected by host");
         state_ = SessionState::Disconnected;
         return;
       }
@@ -512,7 +509,7 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint
         }
         PreseedNeutralDelayTicks();
         state_ = SessionState::Playing;
-        Log(0, "PvZ net client connected to " + FormatEndpoint(from) + " seed=" +
+        Log(0, "PvZ net client connected (" + transport_->TransportLabel() + ") seed=" +
                    std::to_string(session_seed_) + " epoch=" + std::to_string(clock_epoch_) +
                    " delay=" + std::to_string(input_delay_) +
                    " hash_interval=" + std::to_string(hash_interval_));
@@ -522,10 +519,9 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint
 
     case PacketType::HostUnlockSnapshot: {
       if (config_.role != NetRole::Client) return;
-      if (from != peer_) return;
       PktHostUnlockSnapshot snapshot{};
       if (!DeserializeHostUnlockSnapshot(data, &snapshot)) {
-        Log(1, "PvZ net malformed host unlock snapshot from " + FormatEndpoint(from));
+        Log(1, "PvZ net malformed host unlock snapshot");
         return;
       }
       last_recv_time_ = now;
@@ -560,7 +556,6 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint
     }
 
     case PacketType::TickInput: {
-      if (from != peer_) return;
       PktTickInput pkt{};
       if (!DeserializeTickInput(data, &pkt)) return;
       if (pkt.player_slot != remote_slot_) return;
@@ -578,7 +573,6 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint
     }
 
     case PacketType::StateHash: {
-      if (from != peer_) return;
       PktStateHash pkt{};
       if (!DeserializeStateHash(data, &pkt)) return;
       last_recv_time_ = now;
@@ -588,7 +582,6 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint
     }
 
     case PacketType::Ping: {
-      if (from != peer_) return;
       PktPing ping{};
       if (!DeserializePing(data, &ping)) return;
       last_recv_time_ = now;
@@ -598,7 +591,6 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint
     }
 
     case PacketType::Pong: {
-      if (from != peer_) return;
       PktPong pong{};
       if (!DeserializePong(data, &pong)) return;
       last_recv_time_ = now;
@@ -620,7 +612,6 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint
     }
 
     case PacketType::Bye: {
-      if (from != peer_) return;
       PktBye bye{};
       if (!DeserializeBye(data, &bye)) return;
       last_recv_time_ = now;

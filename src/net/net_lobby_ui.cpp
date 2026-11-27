@@ -1,5 +1,6 @@
 #include "net_lobby_ui.h"
 
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 
@@ -7,6 +8,7 @@
 #include <rex/logging.h>
 
 #include "net/nat_traversal.h"
+#include "net/steam_loader.h"
 #include "net/udp_socket.h"
 
 namespace {
@@ -92,8 +94,11 @@ void NetLobbyDialog::OnDraw(ImGuiIO& io) {
     if (!was_active_) session_started_ = now;
     was_active_ = true;
 
-    ImGui::Text("Role: %s%s", role == pvz::net::NetRole::Host ? "Host (P1)" : "Client (P2)",
-                pvz::net::GetSessionRelayed() ? " [Relay]" : " [Direct]");
+    const std::string label = pvz::net::GetSessionTransportLabel();
+    const char* tag = (label == "steam-sdr") ? " [Steam SDR]"
+                      : (label == "relay")   ? " [Relay]"
+                                             : " [Direct]";
+    ImGui::Text("Role: %s%s", role == pvz::net::NetRole::Host ? "Host (P1)" : "Client (P2)", tag);
     ImGui::Text("Input delay: %u ticks (%u ms)", unsigned(pvz::net::GetSessionInputDelay()),
                 unsigned(pvz::net::GetSessionInputDelay()) * 10u);
     if (stats.rtt_samples > 0) {
@@ -126,20 +131,42 @@ void NetLobbyDialog::OnDraw(ImGuiIO& io) {
   // 2. Non-blocking handshake in progress (waiting for peer or connecting).
   if (pvz::net::IsHandshakePending()) {
     const bool is_host = (pvz::net::GetSessionRole() == pvz::net::NetRole::Host);
-    ImGui::Text("%s", is_host ? "Hosting — waiting for peer to connect..."
-                              : "Connecting to host...");
-    if (is_host) {
-      ImGui::Text("Local address: %s", LocalAddressText(host_port_).c_str());
-      if (!public_endpoint_.empty()) {
-        ImGui::Text("Public STUN address: %s", public_endpoint_.c_str());
+    const bool is_steam = (pvz::net::GetSessionTransportLabel() == "steam-sdr");
+    if (is_steam) {
+      const std::string status = pvz::net::GetPendingSteamStatus();
+      ImGui::Text("%s", status.empty() ? "Connecting via Steam SDR..." : status.c_str());
+      if (is_host) {
+        const uint64_t lobby_id = pvz::net::GetPendingSteamLobbyId();
+        if (lobby_id != 0) {
+          std::snprintf(steam_lobby_id_buf_, sizeof(steam_lobby_id_buf_), "%llu",
+                        static_cast<unsigned long long>(lobby_id));
+          ImGui::InputText("Lobby ID", steam_lobby_id_buf_, sizeof(steam_lobby_id_buf_),
+                           ImGuiInputTextFlags_ReadOnly);
+          if (ImGui::Button("Copy Lobby ID")) {
+            ImGui::SetClipboardText(steam_lobby_id_buf_);
+          }
+          ImGui::SameLine();
+          if (ImGui::Button("Invite Friend (Overlay)")) {
+            pvz::net::InviteSteamFriend();
+          }
+        }
       }
-      if (advertiser_ && advertiser_->IsRunning()) {
-        ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Broadcasting on LAN (UDP %u)...",
-                           unsigned(advertiser_->AnnouncePort()));
+    } else {
+      ImGui::Text("%s", is_host ? "Hosting — waiting for peer to connect..."
+                                : "Connecting to host...");
+      if (is_host) {
+        ImGui::Text("Local address: %s", LocalAddressText(host_port_).c_str());
+        if (!public_endpoint_.empty()) {
+          ImGui::Text("Public STUN address: %s", public_endpoint_.c_str());
+        }
+        if (advertiser_ && advertiser_->IsRunning()) {
+          ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Broadcasting on LAN (UDP %u)...",
+                             unsigned(advertiser_->AnnouncePort()));
+        }
       }
-    }
-    if (pvz::net::GetSessionRelayed()) {
-      ImGui::Text("Relay: %s  Room: %s", relay_endpoint_buf_, relay_room_buf_);
+      if (pvz::net::GetSessionRelayed()) {
+        ImGui::Text("Relay: %s  Room: %s", relay_endpoint_buf_, relay_room_buf_);
+      }
     }
     if (ImGui::Button("Cancel")) {
       pvz::net::CancelPendingHandshake();
@@ -312,6 +339,64 @@ void NetLobbyDialog::OnDraw(ImGuiIO& io) {
           std::string err;
           if (!pvz::net::StartSessionAsync(cfg, &err)) {
             error_ = err.empty() ? "Connect failed, see log" : err;
+          }
+        }
+      }
+      ImGui::EndTabItem();
+    }
+
+    if (ImGui::BeginTabItem("Steam")) {
+      if (!steam_init_attempted_) {
+        steam_init_attempted_ = true;
+        pvz::net::SteamLoader::Init(pvz::net::GetSteamAppIdCvar());
+      }
+      auto* steam = pvz::net::SteamLoader::Api();
+      if (!steam) {
+        const std::string err = pvz::net::SteamLoader::LastError();
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Steam unavailable: %s",
+                           err.empty() ? "not initialized" : err.c_str());
+        ImGui::TextWrapped(
+            "Place steam_api64.dll (or libsteam_api.so on Linux) and steam_appid.txt next to the "
+            "executable, start Steam, and click Retry Steam Init.");
+        if (ImGui::Button("Retry Steam Init")) {
+          error_.clear();
+          pvz::net::SteamLoader::Init(pvz::net::GetSteamAppIdCvar());
+        }
+      } else {
+        const std::string persona = steam->GetPersonaName();
+        const uint64_t steam_id = steam->GetSteamID();
+        ImGui::Text("Signed in as: %s (%llu)", persona.c_str(),
+                    static_cast<unsigned long long>(steam_id));
+        ImGui::Separator();
+
+        ImGui::TextUnformatted("Host via Steam:");
+        ImGui::SliderInt("Input delay (ticks)##steam", &steam_delay_, 1, 12);
+        if (ImGui::Button("Create Steam Lobby")) {
+          error_.clear();
+          std::string err;
+          if (!pvz::net::StartSteamSessionAsync(true, 0, static_cast<uint8_t>(steam_delay_),
+                                                &err)) {
+            error_ = err.empty() ? "Failed to create Steam lobby" : err;
+          }
+        }
+
+        ImGui::Separator();
+        ImGui::TextUnformatted("Join via Steam:");
+        ImGui::InputText("Lobby ID / Host SteamID", steam_join_id_buf_,
+                         sizeof(steam_join_id_buf_));
+        if (ImGui::Button("Join Steam Lobby")) {
+          error_.clear();
+          uint64_t target_id = 0;
+          const std::string_view sv(steam_join_id_buf_);
+          const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), target_id);
+          if (sv.empty() || ec != std::errc{} || ptr != sv.data() + sv.size() || target_id == 0) {
+            error_ = "Enter a valid numeric Steam Lobby ID or SteamID64";
+          } else {
+            std::string err;
+            if (!pvz::net::StartSteamSessionAsync(false, target_id,
+                                                  static_cast<uint8_t>(steam_delay_), &err)) {
+              error_ = err.empty() ? "Failed to join Steam lobby" : err;
+            }
           }
         }
       }
