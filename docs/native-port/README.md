@@ -109,6 +109,7 @@
 | [T36](tasks/T36-network-multiplayer-boundary.md) | Граница сетевого мультиплеера (Co-op / Versus): аудит `NetDll`/`XNet`, детерминизм и архитектура `src/net/` | 4 | T05b, T05c, T34 | с T35 | **принята** 26.11 и влита в `master`: 48 сетевых/Live-импортов (`uncovered=0`), доказано отсутствие Live-мультиплеера в XEX, полная карта детерминизма и спецификация `src/net/` |
 | [T37](tasks/T37-network-lockstep-mvp.md) | Сетевой мультиплеер MVP (`src/net/`): Deterministic Lockstep по UDP и loopback-тест (Co-op + Versus) | 5 | T35, T36 | — | **принята** 26.11 и влита в `master`: `src/net/` (Winsock2+POSIX UDP, FNV-1a хэш), CTest 46/46, Linux exit `0`, живой loopback Co-op + Versus `0` расхождений, desync control + дамп, офлайн T12 276/276 |
 | [T38](tasks/T38-network-lobby-dualmouse-internet.md) | Сетевая игра: ImGui-лобби, LAN discovery, дуал-маус, синхронизация анлоков и NAT/STUN/relay | 5 | T37 | — | **принята** 27.11 и влита в `master`: неблокирующее ImGui-лобби (`F9`), LAN UDP discovery, дуал-маус (`proto_ver=2`), синхронизация `63E83FFF/E/D` без записи на диск клиента, STUN/hole-punching + `pvz-udp-relay`, CTest 47/47, Linux exit `0`, все 6 loopback-сценариев `0` расхождений |
+| [T39](tasks/T39-steam-networking-transport.md) | Сетевой транспорт Steam (`ISteamNetworkingSockets` SDR + Steam Lobby) через динамический C-ABI загрузчик | 5 | T38 | — | **готова к выдаче** 27.11 |
 
 Статус обновляет проверяющий после приёмки (см. [review.md](review.md)), не исполнитель.
 
