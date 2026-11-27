@@ -81,6 +81,9 @@ set(PVZ_SOURCES
     src/net/state_hash.cpp
     src/net/lockstep_session.cpp
     src/net/net_input_bridge.cpp
+    src/net/lan_discovery.cpp
+    src/net/nat_traversal.cpp
+    src/net/net_lobby_ui.cpp
     src/windows_identity.cpp
     src/display_sync.cpp
     src/game_settings.cpp
@@ -315,12 +318,29 @@ if(BUILD_TESTING)
         src/net/udp_socket.cpp
         src/net/net_protocol.cpp
         src/net/state_hash.cpp
-        src/net/lockstep_session.cpp)
+        src/net/lockstep_session.cpp
+        src/net/lan_discovery.cpp
+        src/net/nat_traversal.cpp)
     target_include_directories(net_lockstep_test PRIVATE src)
     if(WIN32)
         target_link_libraries(net_lockstep_test PRIVATE ws2_32)
     endif()
     add_test(NAME net_lockstep COMMAND net_lockstep_test)
+    add_executable(net_t38_test
+        tests/net_t38_test.cpp
+        src/net/udp_socket.cpp
+        src/net/net_protocol.cpp
+        src/net/lan_discovery.cpp
+        src/net/nat_traversal.cpp)
+    target_include_directories(net_t38_test PRIVATE src)
+    if(WIN32)
+        target_link_libraries(net_t38_test PRIVATE ws2_32)
+    endif()
+    add_test(NAME net_t38 COMMAND net_t38_test)
+    add_executable(pvz-udp-relay tools/pvz_udp_relay.cpp)
+    if(WIN32)
+        target_link_libraries(pvz-udp-relay PRIVATE ws2_32)
+    endif()
     add_executable(state_dump_test src/state_dump.cpp)
     target_compile_definitions(state_dump_test PRIVATE PVZ_STATE_DUMP_TEST=1)
     target_include_directories(state_dump_test PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})

@@ -1,0 +1,22 @@
+# pvz-frame-locked-v1
+# T38 Dual-mouse Versus loopback replay - Client (Player 2, independent mouse + pad)
+1120,4096,0,controller
+1126,0,0,controller
+1600,4096,0,controller
+1606,0,0,controller
+2000,4,0,controller
+2006,0,0,controller
+2250,4096,0,controller
+2256,0,0,controller
+2650,4096,0,controller
+2656,0,0,controller
+# On Board: Client (P2) moves its own independent mouse and clicks simultaneously with P1
+3220,360,260,move
+3260,360,260,left_down
+3266,360,260,left_up
+3420,460,380,move
+3460,460,380,left_down
+3466,460,380,left_up
+3620,520,320,move
+3670,4096,0,controller
+3676,0,0,controller

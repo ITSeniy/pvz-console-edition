@@ -54,6 +54,11 @@ bool LockstepSession::Start(const SessionConfig& config, std::string* error) {
   last_sent_newest_tick_ = 0;
   has_sent_tick_ = false;
   unlock_mismatch_ = false;
+  unlock_snapshot_sent_ = false;
+  has_host_unlock_snapshot_ = false;
+  has_profile_snapshot_to_resend_ = false;
+  host_profile_chunks_mask_ = 0;
+  for (auto& c : host_profile_chunks_) c.clear();
   ping_seq_ = 0;
   rtt_us_sum_ = 0.0;
 
@@ -63,7 +68,8 @@ bool LockstepSession::Start(const SessionConfig& config, std::string* error) {
   hash_interval_ = config_.hash_interval;
   cursor_mode_ = config_.cursor_mode;
 
-  const uint16_t bind_port = (config_.role == NetRole::Host) ? config_.host_port : 0u;
+  const uint16_t bind_port =
+      (config_.role == NetRole::Host) ? config_.host_port : config_.local_bind_port;
   if (!socket_.Bind(bind_port, error)) {
     state_ = SessionState::Disconnected;
     return false;
@@ -72,15 +78,27 @@ bool LockstepSession::Start(const SessionConfig& config, std::string* error) {
   local_slot_ = (config_.role == NetRole::Host) ? 0u : 1u;
   remote_slot_ = (config_.role == NetRole::Host) ? 1u : 0u;
   peer_ = (config_.role == NetRole::Client) ? config_.remote_endpoint : Endpoint{};
+  // A relayed client talks to the relay; the host learns the same address from
+  // the first forwarded HELLO.
+  if (RelayEnabled() && config_.role == NetRole::Client && !peer_.IsValid()) {
+    peer_ = config_.relay_endpoint;
+  }
 
   start_time_ = Clock::now();
   last_recv_time_ = start_time_;
   last_hello_time_ = start_time_ - std::chrono::seconds(1);
+  last_relay_reg_time_ = start_time_ - std::chrono::seconds(1);
   last_ping_time_ = start_time_;
   state_ = SessionState::Handshake;
 
   if (config_.role == NetRole::Host) {
     Log(0, "PvZ net host listening on UDP port " + std::to_string(socket_.LocalPort()));
+    if (RelayEnabled()) {
+      // Register host endpoint with the UDP relay immediately.
+      const std::array<uint8_t, 4> reg_payload{'R', 'E', 'G', 0};
+      socket_.SendTo(config_.relay_endpoint, WrapRelayFrame(config_.relay_token, reg_payload));
+      last_relay_reg_time_ = start_time_;
+    }
   } else {
     Log(0, "PvZ net client connecting to " + FormatEndpoint(peer_) + " from UDP port " +
                std::to_string(socket_.LocalPort()));
@@ -106,7 +124,13 @@ bool LockstepSession::SendPacket(std::span<const uint8_t> data, bool is_tick_inp
     --drop_next_tick_packets_;
     return true;
   }
-  if (!socket_.SendTo(peer_, data)) return false;
+  if (RelayEnabled()) {
+    if (config_.relay_token.size() > 255u) return false;
+    const auto frame = WrapRelayFrame(config_.relay_token, data);
+    if (!socket_.SendTo(config_.relay_endpoint, frame)) return false;
+  } else if (!socket_.SendTo(peer_, data)) {
+    return false;
+  }
   ++stats_.packets_sent;
   stats_.bytes_sent += data.size();
   return true;
@@ -134,7 +158,13 @@ void LockstepSession::SendWelcome(const Endpoint& to, uint8_t accepted) {
   welcome.unlock_flags = config_.unlock_flags;
   welcome.accepted = accepted;
   const auto bytes = SerializeWelcome(welcome);
-  if (socket_.SendTo(to, bytes)) {
+  // Relayed sessions must wrap even these low-level replies so the peer can
+  // unwrap them; `to` is the relay when relay mode is on.
+  const bool sent = RelayEnabled()
+                        ? socket_.SendTo(config_.relay_endpoint,
+                                         WrapRelayFrame(config_.relay_token, bytes))
+                        : socket_.SendTo(to, bytes);
+  if (sent) {
     ++stats_.packets_sent;
     stats_.bytes_sent += bytes.size();
   }
@@ -195,8 +225,67 @@ void LockstepSession::PollOnce(int poll_timeout_ms) {
       SendHello();
       last_hello_time_ = now;
     }
+  } else if (state_ == SessionState::Handshake && config_.role == NetRole::Host && RelayEnabled()) {
+    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_relay_reg_time_).count() >=
+        100) {
+      const std::array<uint8_t, 4> reg_payload{'R', 'E', 'G', 0};
+      socket_.SendTo(config_.relay_endpoint, WrapRelayFrame(config_.relay_token, reg_payload));
+      last_relay_reg_time_ = now;
+    }
   }
   MaybeSendPing(now);
+}
+
+bool LockstepSession::SendHostUnlockSnapshot(const PktHostUnlockSnapshot& snapshot) {
+  if (config_.role != NetRole::Host || !peer_.IsValid() || !socket_.IsOpen()) return false;
+  host_unlock_snapshot_ = snapshot;
+  has_profile_snapshot_to_resend_ = true;
+  bool ok = true;
+  if (snapshot.has_profile_blocks && snapshot.chunk_data.size() > PktHostUnlockSnapshot::kMaxChunkBytes) {
+    const size_t total = snapshot.chunk_data.size();
+    const uint8_t count = static_cast<uint8_t>(
+        (total + PktHostUnlockSnapshot::kMaxChunkBytes - 1u) / PktHostUnlockSnapshot::kMaxChunkBytes);
+    for (uint8_t i = 0; i < count; ++i) {
+      PktHostUnlockSnapshot part = snapshot;
+      part.chunk_index = i;
+      part.chunk_count = count;
+      const size_t off = i * PktHostUnlockSnapshot::kMaxChunkBytes;
+      const size_t len = std::min(PktHostUnlockSnapshot::kMaxChunkBytes, total - off);
+      part.chunk_data.assign(snapshot.chunk_data.begin() + off,
+                             snapshot.chunk_data.begin() + off + len);
+      const auto bytes = SerializeHostUnlockSnapshot(part);
+      ok = SendPacket(bytes) && ok;
+      SendPacket(bytes);
+    }
+  } else {
+    const auto bytes = SerializeHostUnlockSnapshot(snapshot);
+    ok = SendPacket(bytes);
+    SendPacket(bytes);
+  }
+  if (ok) {
+    unlock_snapshot_sent_ = true;
+    Log(0, "PvZ net host unlock snapshot sent (" + std::to_string(snapshot.chunk_data.size()) +
+               " profile bytes, profile_blocks=" + std::to_string(snapshot.has_profile_blocks) + ")");
+  }
+  return ok;
+}
+
+bool LockstepSession::WaitForHostUnlockSnapshot(uint32_t timeout_ms,
+                                                const std::atomic<bool>* stop_flag) {
+  if (config_.role != NetRole::Client) return true;
+  const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+  while (!has_host_unlock_snapshot_) {
+    if (stop_flag && stop_flag->load(std::memory_order_relaxed)) return false;
+    if (state_ == SessionState::Disconnected) return false;
+    PollOnce(10);
+    if (has_host_unlock_snapshot_) return true;
+    if (Clock::now() >= deadline) {
+      Log(1, "PvZ net timed out waiting for host unlock snapshot after " +
+                 std::to_string(timeout_ms) + " ms");
+      return false;
+    }
+  }
+  return true;
 }
 
 bool LockstepSession::WaitForHandshake(uint32_t timeout_ms, const std::atomic<bool>* stop_flag) {
@@ -230,7 +319,7 @@ bool LockstepSession::BeginTick(uint32_t tick, const NetGamepadState& local_pad,
   entry.tick = target_tick;
   entry.gamepad = local_pad;
   entry.flags = flags;
-  if (local_slot_ == 0) {
+  if (!local_mouse.empty()) {
     if (local_mouse.size() > kMaxMouseEventsPerTick) {
       local_mouse.resize(kMaxMouseEventsPerTick);
     }
@@ -340,7 +429,15 @@ void LockstepSession::DrainIncoming() {
     if (n <= 0) break;
     ++stats_.packets_received;
     stats_.bytes_received += static_cast<uint64_t>(n);
-    HandlePacket(std::span<const uint8_t>(buffer.data(), static_cast<size_t>(n)), from);
+    auto payload = std::span<const uint8_t>(buffer.data(), static_cast<size_t>(n));
+    if (RelayEnabled()) {
+      // Only the relay may speak to us in relay mode; unwrap its frame so the
+      // rest of the state machine keeps seeing plain game packets.
+      if (from != config_.relay_endpoint) continue;
+      payload = UnwrapRelayFrame(payload, config_.relay_token);
+      if (payload.empty()) continue;
+    }
+    HandlePacket(payload, from);
   }
 }
 
@@ -377,6 +474,10 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint
                    std::to_string(session_seed_) + " epoch=" + std::to_string(clock_epoch_) +
                    " delay=" + std::to_string(input_delay_) +
                    " hash_interval=" + std::to_string(hash_interval_));
+        // T38: push the host's unlock snapshot immediately only if pre-populated.
+        if (!unlock_snapshot_sent_ && config_.unlock_snapshot.has_profile_blocks) {
+          SendHostUnlockSnapshot(config_.unlock_snapshot);
+        }
       }
       if (from == peer_) {
         last_recv_time_ = now;
@@ -415,6 +516,45 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data, const Endpoint
                    std::to_string(session_seed_) + " epoch=" + std::to_string(clock_epoch_) +
                    " delay=" + std::to_string(input_delay_) +
                    " hash_interval=" + std::to_string(hash_interval_));
+      }
+      break;
+    }
+
+    case PacketType::HostUnlockSnapshot: {
+      if (config_.role != NetRole::Client) return;
+      if (from != peer_) return;
+      PktHostUnlockSnapshot snapshot{};
+      if (!DeserializeHostUnlockSnapshot(data, &snapshot)) {
+        Log(1, "PvZ net malformed host unlock snapshot from " + FormatEndpoint(from));
+        return;
+      }
+      last_recv_time_ = now;
+      if (snapshot.has_profile_blocks && snapshot.chunk_count > 1u && snapshot.chunk_count <= 4u) {
+        host_profile_chunks_[snapshot.chunk_index] = snapshot.chunk_data;
+        host_profile_chunks_mask_ |= static_cast<uint8_t>(1u << snapshot.chunk_index);
+        const uint8_t full_mask = static_cast<uint8_t>((1u << snapshot.chunk_count) - 1u);
+        if ((host_profile_chunks_mask_ & full_mask) == full_mask) {
+          PktHostUnlockSnapshot combined = snapshot;
+          combined.chunk_index = 0;
+          combined.chunk_count = 1;
+          combined.chunk_data.clear();
+          for (uint8_t i = 0; i < snapshot.chunk_count; ++i) {
+            combined.chunk_data.insert(combined.chunk_data.end(), host_profile_chunks_[i].begin(),
+                                       host_profile_chunks_[i].end());
+          }
+          host_unlock_snapshot_ = std::move(combined);
+          has_host_unlock_snapshot_ = true;
+          Log(0, "PvZ net host unlock snapshot reassembled (" +
+                     std::to_string(host_unlock_snapshot_.chunk_data.size()) + " profile bytes)");
+          if (unlock_snapshot_cb_) unlock_snapshot_cb_(host_unlock_snapshot_);
+        }
+      } else {
+        host_unlock_snapshot_ = std::move(snapshot);
+        has_host_unlock_snapshot_ = true;
+        Log(0, "PvZ net host unlock snapshot received (profile_blocks=" +
+                   std::to_string(host_unlock_snapshot_.has_profile_blocks) + ", adventure=" +
+                   std::to_string(host_unlock_snapshot_.levels_adventure) + ")");
+        if (unlock_snapshot_cb_) unlock_snapshot_cb_(host_unlock_snapshot_);
       }
       break;
     }

@@ -143,6 +143,7 @@
    - для каждого тика: `X_INPUT_GAMEPAD` (12 байт) + компактный массив `MouseInputEvent` (до `N` событий за тик: `kind`, `x_q16`, `y_q16`, `click`, `down`, `delta`).
 4. **`PKT_STATE_HASH` (P2P раз в `hash_interval` тиков):** `tick` (`u32`), `state_hash` (`u64`). При несовпадении — лог `PvZ net desync at tick T: local=..., remote=...`, опциональная остановка (`--pvz_net_desync_action=abort`) и сохранение диагностического дампа.
 5. **`PKT_PING` / `PKT_PONG` / `PKT_BYE`:** измерение RTT и штатное завершение сессии (таймаут разрыва связи — например, 5 секунд без пакетов → пауза/уведомление).
+6. **`PKT_HOST_UNLOCK_SNAPSHOT` (T38, Host → Client, сразу после `PKT_WELCOME`):** `award_flags` (`u64`), `minigame_flags` (`u64`), `puzzle_flags` (`u64`), `levels_adventure` (`u32`), `shop_items` (`u32`), `seed_slots` (`u32`), `full_version` (`u8`). Клиент применяет снимок через `LockstepSession::SetUnlockSnapshotCallback` — у обоих игроков одинаковый набор миниигр, головоломок и предметов магазина.
 
 ### 5.4. CLI-флаги MVP (T37) и этапы развития
 
@@ -154,7 +155,7 @@
   - `--pvz_net_desync_action=<log|abort>` — реакция на рассинхрон.
 - **План этапов:**
   - **T37 (MVP Lockstep + Loopback-тест):** `src/net/*`, CLI-флаги, синхронизация RNG/Clock/UpdateF/Alt-Tab, поддержка P1+P2 геймпадов (и при согласовании с владельцем — P1 мышь + P2 геймпад или дуал-маус), автоматический loopback-тест двух процессов.
-  - **T38 (UI лобби и интернет):** ImGui-окно хоста/подключения в меню порта, LAN UDP broadcast discovery, полноценная поддержка независимой мыши на обоих ПК (если отложена из T37), STUN/UDP hole-punching или простой relay-сервер для игры через NAT.
+  - **T38 (UI лобби и интернет):** реализовано — ImGui-лобби (`src/net/net_lobby_ui.{h,cpp}`: вкладки Host/Join, список LAN-игр, ручной endpoint, галочки STUN и UDP-релея, HUD сессии с RTT/тикaми и кнопкой Disconnect, открывается по F9 из `pvz_app.h`), LAN discovery (`src/net/lan_discovery.{h,cpp}`: UDP broadcast-анонсы хоста раз в секунду + unicast-ответы на probe, клиент собирает список игр), синхронизация анлоков (`PKT_HOST_UNLOCK_SNAPSHOT`, `proto_ver 2`: хост после handshake отправляет снимок анлоков, клиент применяет через callback `SetUnlockSnapshotCallback`), NAT-траверсал (`src/net/nat_traversal.{h,cpp}`: STUN Binding Request по RFC 5389 с разбором XOR-MAPPED-ADDRESS + UDP hole punching повторяющимися PUNCH-пакетами), relay-инструмент `tools/pvz_udp_relay.cpp` (таргет `pvz-udp-relay`: пара peer'ов, проверка токена, форвардинг датаграмм для симметричных NAT) и клиентская поддержка релея: `SessionConfig.relay_endpoint`/`relay_token` + `WrapRelayFrame`/`UnwrapRelayFrame` в `net_protocol` (фрейм `'PVZR'+ver+token_len+token+payload`, тот же формат, что парсит relay), юнит-проверки в `tests/net_t38_test.cpp` (`TestRelayFraming`).
 
 ---
 

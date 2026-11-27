@@ -191,8 +191,7 @@ std::vector<uint8_t> SerializeTickInput(const PktTickInput& pkt) {
     w.I16(ti.gamepad.thumb_rx);
     w.I16(ti.gamepad.thumb_ry);
     w.U8(ti.flags);
-    const size_t mcount =
-        (pkt.player_slot == 0) ? std::min(ti.mouse_events.size(), kMaxMouseEventsPerTick) : 0u;
+    const size_t mcount = std::min(ti.mouse_events.size(), kMaxMouseEventsPerTick);
     w.U8(static_cast<uint8_t>(mcount));
     for (size_t j = 0; j < mcount; ++j) {
       const auto& m = ti.mouse_events[j];
@@ -239,6 +238,54 @@ std::vector<uint8_t> SerializeBye(const PktBye& pkt) {
   return w.Finish();
 }
 
+std::vector<uint8_t> SerializeHostUnlockSnapshot(const PktHostUnlockSnapshot& pkt) {
+  Writer w;
+  w.Header(PacketType::HostUnlockSnapshot);
+  w.U64(pkt.award_flags);
+  w.U64(pkt.minigame_flags);
+  w.U64(pkt.puzzle_flags);
+  w.U32(pkt.levels_adventure);
+  w.U32(pkt.shop_items);
+  w.U32(pkt.seed_slots);
+  w.U8(pkt.full_version);
+  w.U8(pkt.has_profile_blocks ? 1u : 0u);
+  if (pkt.has_profile_blocks) {
+    const size_t n = std::min(pkt.chunk_data.size(), PktHostUnlockSnapshot::kMaxChunkBytes);
+    w.U8(pkt.chunk_index);
+    w.U8(pkt.chunk_count);
+    w.U16(static_cast<uint16_t>(n));
+    w.Bytes(std::span<const uint8_t>(pkt.chunk_data.data(), n));
+  }
+  return w.Finish();
+}
+
+bool DeserializeHostUnlockSnapshot(std::span<const uint8_t> data, PktHostUnlockSnapshot* out) {
+  if (!out) return false;
+  Reader r(data);
+  PktHostUnlockSnapshot tmp{};
+  if (!r.ExpectHeader(PacketType::HostUnlockSnapshot) || !r.U64(&tmp.award_flags) ||
+      !r.U64(&tmp.minigame_flags) || !r.U64(&tmp.puzzle_flags) ||
+      !r.U32(&tmp.levels_adventure) || !r.U32(&tmp.shop_items) ||
+      !r.U32(&tmp.seed_slots) || !r.U8(&tmp.full_version) ||
+      !r.U8(&tmp.has_profile_blocks)) {
+    return false;
+  }
+  if (tmp.has_profile_blocks > 1u) return false;
+  if (tmp.has_profile_blocks) {
+    uint16_t n = 0;
+    if (!r.U8(&tmp.chunk_index) || !r.U8(&tmp.chunk_count) || !r.U16(&n)) return false;
+    if (tmp.chunk_count == 0u || tmp.chunk_count > 4u || tmp.chunk_index >= tmp.chunk_count ||
+        n > PktHostUnlockSnapshot::kMaxChunkBytes) {
+      return false;
+    }
+    tmp.chunk_data.resize(n);
+    if (!r.Bytes(tmp.chunk_data)) return false;
+  }
+  if (!r.AtEnd()) return false;
+  *out = std::move(tmp);
+  return true;
+}
+
 bool DeserializeHeader(std::span<const uint8_t> data, PacketType* out_type) {
   if (!out_type || data.size() < 5) return false;
   Reader r(data);
@@ -246,7 +293,7 @@ bool DeserializeHeader(std::span<const uint8_t> data, PacketType* out_type) {
   uint8_t type = 0;
   if (!r.U32(&magic) || !r.U8(&type) || magic != kNetMagic) return false;
   if (type < static_cast<uint8_t>(PacketType::Hello) ||
-      type > static_cast<uint8_t>(PacketType::Bye)) {
+      type > static_cast<uint8_t>(PacketType::HostUnlockSnapshot)) {
     return false;
   }
   *out_type = static_cast<PacketType>(type);
@@ -302,7 +349,6 @@ bool DeserializeTickInput(std::span<const uint8_t> data, PktTickInput* out) {
       return false;
     }
     if (mcount > kMaxMouseEventsPerTick) return false;
-    if (tmp.player_slot != 0 && mcount != 0) return false;
     ti.mouse_events.resize(mcount);
     for (uint8_t j = 0; j < mcount; ++j) {
       auto& m = ti.mouse_events[j];
@@ -364,6 +410,37 @@ bool DeserializeBye(std::span<const uint8_t> data, PktBye* out) {
   }
   *out = tmp;
   return true;
+}
+
+// Relay framing, byte-for-byte the wire format tools/pvz_udp_relay.cpp parses:
+// 'PVZR' + ver(1) + token_len(1) + token + payload.
+constexpr uint32_t kRelayMagic = 0x525A5650u;  // 'PVZR' little-endian
+constexpr uint8_t kRelayVersion = 1u;
+
+std::vector<uint8_t> WrapRelayFrame(std::string_view token, std::span<const uint8_t> payload) {
+  std::vector<uint8_t> frame;
+  frame.reserve(6 + token.size() + payload.size());
+  frame.push_back(static_cast<uint8_t>(kRelayMagic & 0xFFu));
+  frame.push_back(static_cast<uint8_t>((kRelayMagic >> 8) & 0xFFu));
+  frame.push_back(static_cast<uint8_t>((kRelayMagic >> 16) & 0xFFu));
+  frame.push_back(static_cast<uint8_t>((kRelayMagic >> 24) & 0xFFu));
+  frame.push_back(kRelayVersion);
+  frame.push_back(static_cast<uint8_t>(token.size()));
+  frame.insert(frame.end(), token.begin(), token.end());
+  frame.insert(frame.end(), payload.begin(), payload.end());
+  return frame;
+}
+
+std::span<const uint8_t> UnwrapRelayFrame(std::span<const uint8_t> data,
+                                          std::string_view token) {
+  if (token.empty() || token.size() > 255u) return {};
+  if (data.size() < 6 + token.size()) return {};
+  const uint32_t magic = static_cast<uint32_t>(data[0]) | (uint32_t(data[1]) << 8) |
+                         (uint32_t(data[2]) << 16) | (uint32_t(data[3]) << 24);
+  if (magic != kRelayMagic || data[4] != kRelayVersion) return {};
+  if (static_cast<size_t>(data[5]) != token.size()) return {};
+  if (!std::equal(token.begin(), token.end(), data.begin() + 6)) return {};
+  return data.subspan(6 + token.size());
 }
 
 }  // namespace pvz::net

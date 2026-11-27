@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
 
 #include <rex/input/input.h>
 
@@ -17,11 +18,30 @@ bool IsNetConfigured();
 // When false (offline default), all hooks have zero overhead.
 bool IsSessionActive();
 
+// True while a client's in-RAM LawnPlayerInfo is temporarily overridden with
+// the host's unlock snapshot (blocks overwriting client's game_0.dat on disk).
+bool IsClientProfileOverridden();
+
+// T38 lobby: non-blocking session start & handshake polling (does not freeze UI).
+bool StartSessionAsync(const SessionConfig& config, std::string* error = nullptr);
+bool IsHandshakePending();
+void PollPendingHandshake();
+void CancelPendingHandshake();
+std::string LastSessionError();
+
+// Blocking session start (used by CLI InitAndHandshake and tests).
+bool StartSession(const SessionConfig& config);
+
+// Builds a SessionConfig from the standard cvars (including T38 relay/room);
+// callers may override role and endpoints.
+SessionConfig BuildSessionConfig();
+
 // Starts UDP socket and performs blocking HELLO/WELCOME handshake before module launch.
 // Returns true if net is not configured or handshake succeeded.
 bool InitAndHandshake();
 
-// Cleanly closes the session (sends PKT_BYE and logs summary statistics).
+// Cleanly closes the session (sends PKT_BYE, restores client profile if overridden,
+// and logs summary statistics).
 void Shutdown();
 
 // Agreed deterministic parameters from PKT_WELCOME.
@@ -42,7 +62,29 @@ bool TryGetNetGamepadState(uint32_t user_index, rex::input::X_INPUT_STATE* out_s
 bool CaptureLocalMouseEvent(const pvz::MouseInputEvent& ev);
 bool CaptureLocalMouseBatch(std::span<const pvz::MouseInputEvent> events);
 
+// Guest LawnPlayerInfo snapshot helpers (also covered by unit tests).
+bool CaptureGuestProfileSnapshot(const uint8_t* base, uint32_t profile_addr,
+                                 PktHostUnlockSnapshot* out);
+bool ApplyHostProfileSnapshot(uint8_t* base, uint32_t profile_addr,
+                              const PktHostUnlockSnapshot& host_snap,
+                              PktHostUnlockSnapshot* client_backup_out);
+bool RestoreGuestProfileSnapshot(uint8_t* base, uint32_t profile_addr,
+                                 const PktHostUnlockSnapshot& backup);
+
+// T38: called from src/io/io_seam.cpp XUserReadProfileSettings on Client so the
+// game's own Xbox profile loader parses Host's exact 63E83FFF/E/D blobs in RAM
+// without touching Client's local files on disk.
+bool TryReadHostProfileSetting(uint32_t setting_id, std::vector<uint8_t>* out_bytes,
+                               bool* out_present);
+
 // Current session statistics snapshot.
 SessionStats GetSessionStats();
+
+// T38 lobby HUD: agreed role/input delay, and whether packets go via relay.
+NetRole GetSessionRole();
+uint8_t GetSessionInputDelay();
+bool GetSessionRelayed();
+uint16_t GetDiscoveryPort();
+std::string GetStunServer();
 
 }  // namespace pvz::net

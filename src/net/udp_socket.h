@@ -18,7 +18,11 @@ struct Endpoint {
 };
 
 std::optional<Endpoint> ParseEndpoint(std::string_view text);
+// Parses ip:port or resolves a DNS hostname:port (IPv4).
+std::optional<Endpoint> ResolveEndpoint(std::string_view text);
 std::string FormatEndpoint(const Endpoint& ep);
+// Best-effort local IPv4 address usable by LAN peers (route probe, no packets).
+std::optional<Endpoint> LocalIpv4();
 
 class UdpSocket {
  public:
@@ -31,6 +35,8 @@ class UdpSocket {
   UdpSocket& operator=(UdpSocket&& other) noexcept;
 
   bool Bind(uint16_t port, std::string* error = nullptr);
+  // Enables SO_BROADCAST for LAN discovery announcements. No-op on failure.
+  bool SetBroadcast(bool enable, std::string* error = nullptr);
   void Close();
   bool IsOpen() const;
   uint16_t LocalPort() const;

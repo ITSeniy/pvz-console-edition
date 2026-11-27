@@ -32,6 +32,7 @@ REXCVAR_DEFINE_BOOL(pvz_full_version, false, "PvZ", "Full edition status from va
 REXCVAR_DEFINE_STRING(pvz_unlock_package, "", "Diagnostics", "Replay-only: XBLA package for the in-game unlock instead of the file dialog");
 REXCVAR_DEFINE_STRING(pvz_import_answer, "", "Diagnostics", "Replay-only: answer the first-run import unattended (full or trial)");
 REXCVAR_DEFINE_BOOL(pvz_test_unlock, false, "Diagnostics", "Enable Full access for test saves without an import receipt (restart required)");
+REXCVAR_DEFINE_BOOL(pvz_net_host_unlock_sync, false, "PvZ", "Network: client has applied the host's unlock snapshot (set at runtime)");
 REXCVAR_DEFINE_BOOL(pvz_pause_on_focus_loss, true, "PvZ", "Pause gameplay when the game window loses focus");
 REXCVAR_DEFINE_STRING(pvz_display_mode, "windowed", "PvZ", "Display mode")
     .allowed({"windowed", "fullscreen", "borderless"});

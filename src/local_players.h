@@ -10,6 +10,9 @@ class LocalPlayers {
  public:
   using Key = uint64_t;
   static constexpr Key none = 0, mouse = std::numeric_limits<Key>::max();
+  // T38 dual-mouse: second physical mouse (or the same mouse owned by player 2
+  // after the first mouse is taken). Key slot; never auto-promotes on unplug.
+  static constexpr Key mouse2 = std::numeric_limits<Key>::max() - 1;
   void Reset() { active_ = false; players_ = {}; }
   void Begin(Key first) { active_ = true; players_ = {first ? first : mouse, none}; }
   bool Active() const { return active_; }
@@ -22,6 +25,14 @@ class LocalPlayers {
     if (!active_) return 0;
     if (const auto user = User(key); user >= 0) return user;
     if (!players_[1] && key && key != players_[0]) { players_[1] = key; return 1; }
+    return -1;
+  }
+  // T38: player 2's mouse joins on first input when slot 1 is free. Never
+  // steals slot 0 from another device.
+  int ObserveMouse2() {
+    if (!active_) return 1;
+    if (const auto user = User(mouse2); user >= 0) return user;
+    if (!players_[1] && players_[0] != mouse2) { players_[1] = mouse2; return 1; }
     return -1;
   }
   bool Accepts(int user, Key key) const {

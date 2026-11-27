@@ -25,7 +25,10 @@ void ResetLocalPlayers();
 bool LocalPlayersActive();
 bool LocalMouseAssigned();
 int MouseUserIndex();
+// T38 dual-mouse: player 2's mouse slot (-1 when no second mouse joined).
+int MouseUserIndex2();
 void ObserveLocalMouse();
+void ObserveLocalMouse2();
 // The device a local player (0, 1) uses: none yet, the mouse, or a pad.
 enum class PadKind { None, Mouse, Xbox, PlayStation };
 PadKind LocalPlayerPad(int user);

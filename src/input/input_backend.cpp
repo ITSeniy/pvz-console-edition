@@ -330,6 +330,21 @@ void pvz::ObserveLocalMouse() {
   }
 }
 
+// T38 dual-mouse: registers player 2's mouse without taking the gamepad slot.
+void pvz::ObserveLocalMouse2() {
+  std::lock_guard lock(players_mutex);
+  const auto user = players.ObserveMouse2();
+  if (user >= 0 && players.User(LocalPlayers::mouse2) == user) {
+    REXLOG_INFO("PvZ local mouse 2 joined player {}", user + 1);
+  }
+}
+
+int pvz::MouseUserIndex2() {
+  std::lock_guard lock(players_mutex);
+  if (!players.Active()) return -1;
+  return players.User(LocalPlayers::mouse2);
+}
+
 pvz::PadKind pvz::LocalPlayerPad(int user) {
   std::lock_guard lock(players_mutex);
   if (!players.Active() || user < 0 || user > 1) return PadKind::None;

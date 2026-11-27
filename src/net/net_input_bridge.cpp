@@ -1,9 +1,11 @@
 #include "net/net_input_bridge.h"
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -14,6 +16,8 @@
 #include "game_content_lock.h"
 #include "guest_memory.h"
 #include "input/input_backend.h"
+#include "io/asset_vfs.h"
+#include "io/save_storage.h"
 #include "mouse_bridge.h"
 #include "net/state_hash.h"
 
@@ -28,11 +32,20 @@ REXCVAR_DEFINE_UINT32(pvz_net_hash_interval, 10, "Network",
 REXCVAR_DEFINE_STRING(pvz_net_desync_action, "log", "Network",
                       "T37 action on STATE_HASH mismatch: log or abort")
     .allowed({"log", "abort"});
-REXCVAR_DEFINE_STRING(pvz_net_desync_dump, "", "Network",
-                      "T37 path to write diagnostic state dump on desync (default logs/net-desync-tick-<T>.json)");
+REXCVAR_DEFINE_STRING(
+    pvz_net_desync_dump, "", "Network",
+    "T37 path to write diagnostic state dump on desync (default logs/net-desync-tick-<T>.json)");
+REXCVAR_DEFINE_STRING(pvz_net_relay, "", "Network",
+                      "T38 optional UDP relay endpoint ip:port or host:port (empty = direct)");
+REXCVAR_DEFINE_STRING(pvz_net_room, "", "Network",
+                      "T38 room code / token for UDP relay sessions");
+REXCVAR_DEFINE_STRING(pvz_net_stun_server, "stun.l.google.com:19302", "Network",
+                      "T38 STUN server host:port for NAT traversal (empty = disabled)");
+REXCVAR_DEFINE_UINT32(pvz_net_discovery_port, 27016, "Network",
+                      "T38 UDP broadcast port for LAN lobby discovery");
 
 namespace pvz {
-void InjectNetMouseEvents(std::span<const MouseInputEvent> events);
+void InjectNetMouseEvents(uint8_t player_slot, std::span<const MouseInputEvent> events);
 void ObserveNetPadActivity(uint32_t slot, PadSample sample);
 }  // namespace pvz
 
@@ -40,7 +53,13 @@ namespace pvz::net {
 
 namespace {
 
+constexpr uint32_t kAppProfileOffset = 0x9FCu;
+constexpr uint32_t kAppSceneOffset = 0x9D0u;
+
 std::atomic<bool> g_session_active{false};
+std::atomic<bool> g_handshake_pending{false};
+std::atomic<bool> g_client_profile_overridden{false};
+std::atomic<uint32_t> g_storage_load_seq{0};
 std::atomic<bool> g_stop_requested{false};
 std::atomic<bool> g_abort_requested{false};
 std::atomic<uint32_t> g_session_seed{42u};
@@ -49,10 +68,73 @@ std::atomic<uint32_t> g_clock_epoch{1792195200u};
 LockstepSession g_session;
 std::mutex g_mouse_mutex;
 std::vector<NetMouseEvent> g_pending_local_mouse;
-const uint8_t* g_current_base = nullptr;
+std::mutex g_error_mutex;
+std::string g_last_error;
+
+uint8_t* g_current_base = nullptr;
 bool g_desync_dump_written = false;
+bool g_profile_synced = false;
+std::mutex g_profile_blobs_mutex;
+std::unordered_map<uint32_t, std::vector<uint8_t>> g_host_profile_blobs;
+bool g_host_profile_blobs_ready = false;
+PktHostUnlockSnapshot g_client_profile_backup{};
+
+constexpr std::array<uint32_t, 3> kPvzProfileSettingIds = {
+    0x63E83FFFu, 0x63E83FFEu, 0x63E83FFDu};
+
+std::vector<uint8_t> PackProfileSettingBlobs() {
+  const pvz::io::SaveStorage storage(pvz::io::AssetVfs::Global());
+  std::vector<uint8_t> out;
+  auto push_u32 = [&](uint32_t v) {
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+  };
+  push_u32(static_cast<uint32_t>(kPvzProfileSettingIds.size()));
+  for (const uint32_t id : kPvzProfileSettingIds) {
+    std::vector<uint8_t> blob;
+    const bool present = storage.ReadProfileSetting(id, blob);
+    push_u32(id);
+    push_u32(present ? static_cast<uint32_t>(blob.size()) : 0xFFFFFFFFu);
+    if (present && !blob.empty()) {
+      out.insert(out.end(), blob.begin(), blob.end());
+    }
+  }
+  return out;
+}
+
+bool UnpackProfileSettingBlobs(std::span<const uint8_t> data,
+                               std::unordered_map<uint32_t, std::vector<uint8_t>>* out) {
+  if (!out || data.size() < 4) return false;
+  size_t off = 0;
+  auto read_u32 = [&](uint32_t* v) -> bool {
+    if (off + 4 > data.size()) return false;
+    *v = (uint32_t(data[off]) << 24) | (uint32_t(data[off + 1]) << 16) |
+         (uint32_t(data[off + 2]) << 8) | uint32_t(data[off + 3]);
+    off += 4;
+    return true;
+  };
+  uint32_t count = 0;
+  if (!read_u32(&count) || count > 16u) return false;
+  out->clear();
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t id = 0, len = 0;
+    if (!read_u32(&id) || !read_u32(&len)) return false;
+    if (len == 0xFFFFFFFFu) continue;
+    if (off + len > data.size()) return false;
+    (*out)[id] = std::vector<uint8_t>(data.begin() + off, data.begin() + off + len);
+    off += len;
+  }
+  return off == data.size();
+}
 
 std::array<pvz::PadActivity, 2> g_net_pad_activity{};
+
+void SetLastError(std::string msg) {
+  std::lock_guard lock(g_error_mutex);
+  g_last_error = std::move(msg);
+}
 
 bool ParseU32Decimal(std::string_view text, uint32_t* out) {
   if (text.empty() || !out) return false;
@@ -86,87 +168,18 @@ bool HasPadInput(const NetGamepadState& g) {
          g.thumb_lx != 0 || g.thumb_ly != 0 || g.thumb_rx != 0 || g.thumb_ry != 0;
 }
 
-}  // namespace
-
-bool IsNetConfigured() {
-  return REXCVAR_GET(pvz_net_host) != 0u || !REXCVAR_GET(pvz_net_join).empty();
+uint32_t ReadGuestProfilePtr(const uint8_t* base, bool* past_loading_out = nullptr) {
+  if (past_loading_out) *past_loading_out = false;
+  if (!base) return 0u;
+  auto* mut = const_cast<uint8_t*>(base);
+  const uint32_t app = pvz::guest::Read(mut, kDefaultAppGlobalAddr);
+  if (!app) return 0u;
+  const uint32_t scene = pvz::guest::Read(mut, app + kAppSceneOffset);
+  if (past_loading_out) *past_loading_out = (scene >= 1u);
+  return pvz::guest::Read(mut, app + kAppProfileOffset);
 }
 
-bool IsSessionActive() { return g_session_active.load(std::memory_order_relaxed); }
-
-uint32_t SessionSeed() { return g_session_seed.load(std::memory_order_relaxed); }
-
-uint32_t ClockEpoch() { return g_clock_epoch.load(std::memory_order_relaxed); }
-
-bool InitAndHandshake() {
-  if (!IsNetConfigured()) return true;
-
-  g_stop_requested.store(false, std::memory_order_relaxed);
-  g_abort_requested.store(false, std::memory_order_relaxed);
-  g_desync_dump_written = false;
-  g_net_pad_activity = {};
-
-  SessionConfig cfg{};
-  const uint32_t host_port = REXCVAR_GET(pvz_net_host);
-  const std::string join_addr = REXCVAR_GET(pvz_net_join);
-  if (host_port != 0u && !join_addr.empty()) {
-    REXLOG_ERROR("PvZ net: cannot set both --pvz_net_host and --pvz_net_join");
-    return false;
-  }
-
-  if (host_port != 0u) {
-    if (host_port > 65535u) {
-      REXLOG_ERROR("PvZ net: invalid host port {}", host_port);
-      return false;
-    }
-    cfg.role = NetRole::Host;
-    cfg.host_port = static_cast<uint16_t>(host_port);
-  } else {
-    const auto ep = ParseEndpoint(join_addr);
-    if (!ep) {
-      REXLOG_ERROR("PvZ net: invalid --pvz_net_join endpoint '{}'", join_addr);
-      return false;
-    }
-    cfg.role = NetRole::Client;
-    cfg.remote_endpoint = *ep;
-  }
-
-  if (!ParseHexSha256(pvz::kGameContentHashes[0].second, &cfg.xex_sha256)) {
-    REXLOG_WARN("PvZ net: could not parse default.xex SHA-256 lock; using zero hash");
-  }
-
-  uint32_t seed = 0;
-  if (ParseU32Decimal(rex::cvar::Query<std::string>("pvz_deterministic_seed"), &seed)) {
-    cfg.session_seed = seed;
-  } else {
-    const auto now_ns = static_cast<uint64_t>(
-        std::chrono::steady_clock::now().time_since_epoch().count());
-    cfg.session_seed = static_cast<uint32_t>(now_ns ^ (now_ns >> 32) ^ 0x50565A37u);
-  }
-
-  uint32_t epoch = 0;
-  if (ParseU32Decimal(rex::cvar::Query<std::string>("pvz_deterministic_clock"), &epoch) &&
-      epoch <= 0x7FFFD27Fu) {
-    cfg.clock_epoch = epoch;
-  } else {
-    cfg.clock_epoch = 1792195200u;
-  }
-
-  cfg.input_delay = static_cast<uint8_t>(std::clamp<uint32_t>(REXCVAR_GET(pvz_net_delay), 1u, 16u));
-  cfg.hash_interval =
-      static_cast<uint16_t>(std::min<uint32_t>(REXCVAR_GET(pvz_net_hash_interval), 65535u));
-  cfg.cursor_mode = (rex::cvar::Query<std::string>("pvz_cursor_mode") == "pc") ? 1u : 0u;
-  cfg.unlock_flags = (rex::cvar::Query<bool>("pvz_test_unlock") ? 1u : 0u) |
-                     (rex::cvar::Query<bool>("pvz_full_version") ? 2u : 0u);
-  cfg.disconnect_timeout_ms = 5000u;
-  cfg.initial_tick_timeout_ms = 20000u;
-  cfg.handshake_timeout_ms = 60000u;
-  cfg.redundancy_window = 6u;
-
-  // Enforce deterministic runtime policy for the duration of the network session.
-  rex::cvar::SetFlagByName("pvz_gamepad_repeat_fix", "true");
-  rex::cvar::SetFlagByName("pvz_pause_on_focus_loss", "false");
-
+void SetupSessionCallbacks() {
   g_session.SetLogCallback([](int level, std::string_view msg) {
     if (level >= 2) {
       REXLOG_ERROR("{}", msg);
@@ -195,42 +208,309 @@ bool InitAndHandshake() {
       g_abort_requested.store(true, std::memory_order_relaxed);
     }
   });
+}
 
-  std::string err;
-  if (!g_session.Start(cfg, &err)) {
-    REXLOG_ERROR("PvZ net failed to start: {}", err);
-    return false;
-  }
-
-  if (!g_session.WaitForHandshake(cfg.handshake_timeout_ms, &g_stop_requested)) {
-    REXLOG_ERROR("PvZ net handshake failed or timed out");
-    g_session.Shutdown(1);
-    return false;
-  }
-
+void ActivateConnectedSession() {
   g_session_seed.store(g_session.SessionSeed(), std::memory_order_relaxed);
   g_clock_epoch.store(g_session.ClockEpoch(), std::memory_order_relaxed);
   rex::cvar::SetFlagByName("pvz_cursor_mode", g_session.CursorMode() ? "pc" : "console");
   pvz::NotifyMouseModeChanged();
 
+  g_handshake_pending.store(false, std::memory_order_release);
   g_session_active.store(true, std::memory_order_release);
-  REXLOG_INFO("PvZ net lockstep active: role={} delay={} hash_interval={} seed={} epoch={}",
-              g_session.Role() == NetRole::Host ? "host" : "client",
-              g_session.InputDelay(), g_session.HashInterval(),
-              g_session.SessionSeed(), g_session.ClockEpoch());
+
+  // T38: Host immediately sends its raw Xbox profile blobs (63E83FFF/E/D) right
+  // after handshake so Client's XUserReadProfileSettings loads the exact same
+  // unlocks/progression before MainMenu is constructed.
+  if (g_session.Role() == NetRole::Host) {
+    PktHostUnlockSnapshot snap{};
+    snap.full_version = 1u;
+    snap.has_profile_blocks = 1u;
+    snap.chunk_data = PackProfileSettingBlobs();
+    g_session.SendHostUnlockSnapshot(snap);
+    g_profile_synced = true;
+  }
+
+  REXLOG_INFO(
+      "PvZ net lockstep active: role={} relay={} delay={} hash_interval={} seed={} epoch={}",
+      g_session.Role() == NetRole::Host ? "host" : "client",
+      g_session.RelayEnabled() ? "true" : "false", g_session.InputDelay(),
+      g_session.HashInterval(), g_session.SessionSeed(), g_session.ClockEpoch());
+}
+
+}  // namespace
+
+bool CaptureGuestProfileSnapshot(const uint8_t* base, uint32_t profile_addr,
+                                 PktHostUnlockSnapshot* out) {
+  if (!base || !profile_addr || !out) return false;
+  *out = {};
+  out->chunk_data.resize(PktHostUnlockSnapshot::kProfileTotalSize);
+  std::memcpy(out->chunk_data.data(), base + profile_addr + PktHostUnlockSnapshot::kProfileOffset,
+              PktHostUnlockSnapshot::kProfileTotalSize);
+  auto* mut = const_cast<uint8_t*>(base);
+  out->levels_adventure = pvz::guest::Read(mut, profile_addr + 0x224u);
+  out->award_flags = pvz::guest::Read(mut, profile_addr + 0x994u);
+  out->full_version = 1u;
+  out->has_profile_blocks = 1u;
+  out->chunk_index = 0;
+  out->chunk_count = 1;
   return true;
+}
+
+bool ApplyHostProfileSnapshot(uint8_t* base, uint32_t profile_addr,
+                              const PktHostUnlockSnapshot& host_snap,
+                              PktHostUnlockSnapshot* client_backup_out) {
+  if (!base || !profile_addr || !host_snap.has_profile_blocks ||
+      host_snap.chunk_data.size() != PktHostUnlockSnapshot::kProfileTotalSize) {
+    return false;
+  }
+  if (client_backup_out) {
+    CaptureGuestProfileSnapshot(base, profile_addr, client_backup_out);
+  }
+  std::memcpy(base + profile_addr + PktHostUnlockSnapshot::kProfileOffset,
+              host_snap.chunk_data.data(), PktHostUnlockSnapshot::kProfileTotalSize);
+  return true;
+}
+
+bool RestoreGuestProfileSnapshot(uint8_t* base, uint32_t profile_addr,
+                                 const PktHostUnlockSnapshot& backup) {
+  if (!base || !profile_addr || !backup.has_profile_blocks ||
+      backup.chunk_data.size() != PktHostUnlockSnapshot::kProfileTotalSize) {
+    return false;
+  }
+  std::memcpy(base + profile_addr + PktHostUnlockSnapshot::kProfileOffset,
+              backup.chunk_data.data(), PktHostUnlockSnapshot::kProfileTotalSize);
+  return true;
+}
+
+bool IsNetConfigured() {
+  return REXCVAR_GET(pvz_net_host) != 0u || !REXCVAR_GET(pvz_net_join).empty();
+}
+
+bool IsSessionActive() { return g_session_active.load(std::memory_order_relaxed); }
+
+bool IsClientProfileOverridden() {
+  return g_client_profile_overridden.load(std::memory_order_relaxed);
+}
+
+bool TryReadHostProfileSetting(uint32_t setting_id, std::vector<uint8_t>* out_bytes,
+                               bool* out_present) {
+  if (!IsSessionActive() || g_session.Role() != NetRole::Client) return false;
+  if (!out_bytes || !out_present) return false;
+
+  std::lock_guard lock(g_profile_blobs_mutex);
+  if (!g_host_profile_blobs_ready) {
+    if (g_session.WaitForHostUnlockSnapshot(5000u, &g_stop_requested)) {
+      const auto& snap = g_session.HostUnlockSnapshot();
+      if (snap.has_profile_blocks &&
+          UnpackProfileSettingBlobs(snap.chunk_data, &g_host_profile_blobs)) {
+        g_host_profile_blobs_ready = true;
+        g_client_profile_overridden.store(true, std::memory_order_release);
+        REXLOG_INFO(
+            "PvZ net applied host profile blobs ({} settings, {} B) in XUserReadProfileSettings; "
+            "client disk saves protected",
+            g_host_profile_blobs.size(), snap.chunk_data.size());
+      }
+    }
+  }
+  if (!g_host_profile_blobs_ready) return false;
+
+  const auto it = g_host_profile_blobs.find(setting_id);
+  if (it != g_host_profile_blobs.end()) {
+    *out_bytes = it->second;
+    *out_present = true;
+  } else {
+    out_bytes->clear();
+    *out_present = false;
+  }
+  return true;
+}
+
+bool IsHandshakePending() { return g_handshake_pending.load(std::memory_order_relaxed); }
+
+std::string LastSessionError() {
+  std::lock_guard lock(g_error_mutex);
+  return g_last_error;
+}
+
+uint32_t SessionSeed() { return g_session_seed.load(std::memory_order_relaxed); }
+
+uint32_t ClockEpoch() { return g_clock_epoch.load(std::memory_order_relaxed); }
+
+SessionConfig BuildSessionConfig() {
+  SessionConfig cfg{};
+  cfg.input_delay =
+      static_cast<uint8_t>(std::clamp<uint32_t>(REXCVAR_GET(pvz_net_delay), 1u, 16u));
+  if (!ParseHexSha256(pvz::kGameContentHashes[0].second, &cfg.xex_sha256)) {
+    REXLOG_WARN("PvZ net: could not parse default.xex SHA-256 lock; using zero hash");
+  }
+
+  uint32_t seed = 0;
+  if (ParseU32Decimal(rex::cvar::Query<std::string>("pvz_deterministic_seed"), &seed)) {
+    cfg.session_seed = seed;
+  } else {
+    const auto now_ns = static_cast<uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    cfg.session_seed = static_cast<uint32_t>(now_ns ^ (now_ns >> 32) ^ 0x50565A37u);
+  }
+
+  uint32_t epoch = 0;
+  if (ParseU32Decimal(rex::cvar::Query<std::string>("pvz_deterministic_clock"), &epoch) &&
+      epoch <= 0x7FFFD27Fu) {
+    cfg.clock_epoch = epoch;
+  } else {
+    cfg.clock_epoch = 1792195200u;
+  }
+
+  cfg.hash_interval =
+      static_cast<uint16_t>(std::min<uint32_t>(REXCVAR_GET(pvz_net_hash_interval), 65535u));
+  cfg.cursor_mode = (rex::cvar::Query<std::string>("pvz_cursor_mode") == "pc") ? 1u : 0u;
+  cfg.unlock_flags = (rex::cvar::Query<bool>("pvz_test_unlock") ? 1u : 0u);
+  cfg.disconnect_timeout_ms = 5000u;
+  cfg.initial_tick_timeout_ms = 20000u;
+  cfg.handshake_timeout_ms = 60000u;
+  cfg.redundancy_window = 6u;
+
+  const std::string relay_str = REXCVAR_GET(pvz_net_relay);
+  const std::string room_str = REXCVAR_GET(pvz_net_room);
+  if (!relay_str.empty() && !room_str.empty()) {
+    if (auto ep = ResolveEndpoint(relay_str); ep) {
+      cfg.relay_endpoint = *ep;
+      cfg.relay_token = room_str;
+    } else {
+      REXLOG_WARN("PvZ net: failed to resolve --pvz_net_relay '{}'", relay_str);
+    }
+  }
+  return cfg;
+}
+
+bool StartSessionAsync(const SessionConfig& cfg, std::string* error) {
+  if (IsSessionActive() || IsHandshakePending()) {
+    Shutdown();
+  }
+  SetLastError("");
+  g_stop_requested.store(false, std::memory_order_relaxed);
+  g_abort_requested.store(false, std::memory_order_relaxed);
+  g_desync_dump_written = false;
+  g_profile_synced = false;
+  {
+    std::lock_guard lock(g_profile_blobs_mutex);
+    g_host_profile_blobs.clear();
+    g_host_profile_blobs_ready = false;
+  }
+  g_client_profile_overridden.store(false, std::memory_order_relaxed);
+  g_client_profile_backup = {};
+  g_net_pad_activity = {};
+  {
+    std::lock_guard lock(g_mouse_mutex);
+    g_pending_local_mouse.clear();
+  }
+
+  rex::cvar::SetFlagByName("pvz_gamepad_repeat_fix", "true");
+  rex::cvar::SetFlagByName("pvz_pause_on_focus_loss", "false");
+  SetupSessionCallbacks();
+
+  std::string err;
+  if (!g_session.Start(cfg, &err)) {
+    REXLOG_ERROR("PvZ net failed to start: {}", err);
+    SetLastError(err);
+    if (error) *error = err;
+    return false;
+  }
+
+  g_handshake_pending.store(true, std::memory_order_release);
+  return true;
+}
+
+void PollPendingHandshake() {
+  if (!IsHandshakePending()) return;
+  g_session.PollOnce(0);
+  if (g_session.State() == SessionState::Playing) {
+    ActivateConnectedSession();
+  } else if (g_session.State() == SessionState::Disconnected) {
+    g_handshake_pending.store(false, std::memory_order_release);
+    SetLastError("Handshake rejected or disconnected");
+  }
+}
+
+void CancelPendingHandshake() {
+  if (!g_handshake_pending.exchange(false, std::memory_order_acq_rel)) return;
+  g_stop_requested.store(true, std::memory_order_relaxed);
+  g_session.Shutdown(1);
+}
+
+bool StartSession(const SessionConfig& cfg) {
+  std::string err;
+  if (!StartSessionAsync(cfg, &err)) return false;
+
+  if (!g_session.WaitForHandshake(cfg.handshake_timeout_ms, &g_stop_requested)) {
+    REXLOG_ERROR("PvZ net handshake failed or timed out");
+    SetLastError("Handshake failed or timed out");
+    g_handshake_pending.store(false, std::memory_order_release);
+    g_session.Shutdown(1);
+    return false;
+  }
+
+  ActivateConnectedSession();
+  return true;
+}
+
+bool InitAndHandshake() {
+  if (!IsNetConfigured()) return true;
+
+  const uint32_t host_port = REXCVAR_GET(pvz_net_host);
+  const std::string join_addr = REXCVAR_GET(pvz_net_join);
+  if (host_port != 0u && !join_addr.empty()) {
+    REXLOG_ERROR("PvZ net: cannot set both --pvz_net_host and --pvz_net_join");
+    return false;
+  }
+
+  SessionConfig cfg = BuildSessionConfig();
+  if (host_port != 0u) {
+    if (host_port > 65535u) {
+      REXLOG_ERROR("PvZ net: invalid host port {}", host_port);
+      return false;
+    }
+    cfg.role = NetRole::Host;
+    cfg.host_port = static_cast<uint16_t>(host_port);
+  } else {
+    cfg.role = NetRole::Client;
+    if (join_addr != "relay") {
+      const auto ep = ResolveEndpoint(join_addr);
+      if (!ep) {
+        REXLOG_ERROR("PvZ net: invalid --pvz_net_join endpoint '{}'", join_addr);
+        return false;
+      }
+      cfg.remote_endpoint = *ep;
+    } else if (!cfg.relay_endpoint.IsValid()) {
+      REXLOG_ERROR("PvZ net: --pvz_net_join=relay requires --pvz_net_relay and --pvz_net_room");
+      return false;
+    }
+  }
+  return StartSession(cfg);
 }
 
 void Shutdown() {
   g_stop_requested.store(true, std::memory_order_relaxed);
+  g_handshake_pending.store(false, std::memory_order_release);
+  if (g_client_profile_overridden.exchange(false, std::memory_order_acq_rel)) {
+    const uint32_t profile = ReadGuestProfilePtr(g_current_base);
+    if (profile && RestoreGuestProfileSnapshot(g_current_base, profile, g_client_profile_backup)) {
+      REXLOG_INFO("PvZ net restored client LawnPlayerInfo profile after disconnect");
+    }
+    g_client_profile_backup = {};
+  }
+  g_profile_synced = false;
   if (!g_session_active.exchange(false, std::memory_order_acq_rel)) {
+    g_session.Shutdown(0);
     return;
   }
   const auto s = g_session.Stats();
   REXLOG_INFO(
-      "PvZ net summary: role={} ticks={} sent={} ({} B) recv={} ({} B) resends={} stalls={} "
-      "hashes={} desyncs={} rtt_us(n={}, min={:.1f}, avg={:.1f}, max={:.1f})",
-      g_session.Role() == NetRole::Host ? "host" : "client", s.ticks_completed, s.packets_sent,
+      "PvZ net summary: role={} relay={} ticks={} sent={} ({} B) recv={} ({} B) resends={} "
+      "stalls={} hashes={} desyncs={} rtt_us(n={}, min={:.1f}, avg={:.1f}, max={:.1f})",
+      g_session.Role() == NetRole::Host ? "host" : "client",
+      g_session.RelayEnabled() ? "true" : "false", s.ticks_completed, s.packets_sent,
       s.bytes_sent, s.packets_received, s.bytes_received, s.resends, s.wait_stalls,
       s.hashes_checked, s.desync_count, s.rtt_samples, s.rtt_us_min, s.rtt_us_avg, s.rtt_us_max);
   g_session.Shutdown(0);
@@ -238,6 +518,9 @@ void Shutdown() {
 
 void OnBeforeLogicalTick(uint64_t step, uint8_t* base) {
   using rex::X_RESULT;
+  if (IsHandshakePending()) {
+    PollPendingHandshake();
+  }
   if (!IsSessionActive()) return;
   g_current_base = base;
 
@@ -257,13 +540,12 @@ void OnBeforeLogicalTick(uint64_t step, uint8_t* base) {
     }
   }
 
+  // T38 dual-mouse: both Host (slot 0) and Client (slot 1) send their local mouse events.
   std::vector<NetMouseEvent> local_mouse;
   {
     std::lock_guard lock(g_mouse_mutex);
-    if (g_session.LocalSlot() == 0 && !g_pending_local_mouse.empty()) {
+    if (!g_pending_local_mouse.empty()) {
       local_mouse.swap(g_pending_local_mouse);
-    } else {
-      g_pending_local_mouse.clear();
     }
   }
 
@@ -287,14 +569,17 @@ void OnBeforeLogicalTick(uint64_t step, uint8_t* base) {
     }
   }
 
-  const auto& p1 = g_session.CurrentInput(0);
-  if (!p1.mouse_events.empty()) {
-    std::vector<pvz::MouseInputEvent> events;
-    events.reserve(p1.mouse_events.size());
-    for (const auto& m : p1.mouse_events) {
-      events.push_back(FromNetMouseEvent(m));
+  // Inject lockstepped mouse events for both P1 (slot 0) and P2 (slot 1).
+  for (uint8_t slot = 0; slot < 2; ++slot) {
+    const auto& ti = g_session.CurrentInput(slot);
+    if (!ti.mouse_events.empty()) {
+      std::vector<pvz::MouseInputEvent> events;
+      events.reserve(ti.mouse_events.size());
+      for (const auto& m : ti.mouse_events) {
+        events.push_back(FromNetMouseEvent(m));
+      }
+      pvz::InjectNetMouseEvents(slot, events);
     }
-    pvz::InjectNetMouseEvents(events);
   }
 }
 
@@ -302,15 +587,8 @@ void OnAfterLogicalTick(uint64_t step, uint8_t* base) {
   if (!IsSessionActive()) return;
   g_current_base = base;
 
-  // Only hash and verify once the game has left the async loading screen (scene >= 1),
-  // matching state_dump.cpp's gate to avoid comparing background loading thread progress.
   bool past_loading = false;
-  if (base) {
-    const uint32_t app = pvz::guest::Read(base, kDefaultAppGlobalAddr);
-    if (app && pvz::guest::Read(base, app + 0x9D0) >= 1u) {
-      past_loading = true;
-    }
-  }
+  ReadGuestProfilePtr(base, &past_loading);
 
   if (past_loading) {
     const uint16_t interval = g_session.HashInterval();
@@ -347,27 +625,40 @@ bool TryGetNetGamepadState(uint32_t user_index, rex::input::X_INPUT_STATE* out_s
 
 bool CaptureLocalMouseEvent(const pvz::MouseInputEvent& ev) {
   if (!IsSessionActive()) return false;
-  if (g_session.LocalSlot() == 0) {
-    std::lock_guard lock(g_mouse_mutex);
-    if (g_pending_local_mouse.size() < kMaxMouseEventsPerTick) {
-      g_pending_local_mouse.push_back(ToNetMouseEvent(ev));
-    }
+  std::lock_guard lock(g_mouse_mutex);
+  if (g_pending_local_mouse.size() < kMaxMouseEventsPerTick) {
+    g_pending_local_mouse.push_back(ToNetMouseEvent(ev));
   }
   return true;
 }
 
 bool CaptureLocalMouseBatch(std::span<const pvz::MouseInputEvent> events) {
   if (!IsSessionActive()) return false;
-  if (g_session.LocalSlot() == 0) {
-    std::lock_guard lock(g_mouse_mutex);
-    for (const auto& ev : events) {
-      if (g_pending_local_mouse.size() >= kMaxMouseEventsPerTick) break;
-      g_pending_local_mouse.push_back(ToNetMouseEvent(ev));
-    }
+  std::lock_guard lock(g_mouse_mutex);
+  for (const auto& ev : events) {
+    if (g_pending_local_mouse.size() >= kMaxMouseEventsPerTick) break;
+    g_pending_local_mouse.push_back(ToNetMouseEvent(ev));
   }
   return true;
 }
 
 SessionStats GetSessionStats() { return g_session.Stats(); }
+
+NetRole GetSessionRole() {
+  return (IsSessionActive() || IsHandshakePending()) ? g_session.Role() : NetRole::None;
+}
+
+uint8_t GetSessionInputDelay() {
+  return (IsSessionActive() || IsHandshakePending()) ? g_session.InputDelay() : 0u;
+}
+
+bool GetSessionRelayed() { return g_session.RelayEnabled(); }
+
+uint16_t GetDiscoveryPort() {
+  const uint32_t p = REXCVAR_GET(pvz_net_discovery_port);
+  return (p > 0u && p <= 65535u) ? static_cast<uint16_t>(p) : kDefaultDiscoveryPort;
+}
+
+std::string GetStunServer() { return REXCVAR_GET(pvz_net_stun_server); }
 
 }  // namespace pvz::net

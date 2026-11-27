@@ -20,6 +20,7 @@
 #include "pc_menus.h"
 #include "io/io_seam.h"
 #include "net/net_input_bridge.h"
+#include "net/net_lobby_ui.h"
 #include "render/native_renderer.h"
 #include <rex/ui/graphics_provider.h>
 #include <rex/ui/windowed_app_context.h>
@@ -141,6 +142,9 @@ class PvzApp : public rex::ReXApp {
         app_context().CallInUIThreadSynchronous(show);
       else app_context().CallInUIThreadDeferred(show);
     });
+    if (imgui_drawer()) {
+      net_lobby_ = std::make_unique<NetLobbyDialog>(imgui_drawer());
+    }
   }
   void OnMouseDown(rex::ui::MouseEvent& event) override { CaptureButton(event, true); }
   void OnMouseUp(rex::ui::MouseEvent& event) override { CaptureButton(event, false); }
@@ -181,6 +185,7 @@ class PvzApp : public rex::ReXApp {
     pvz::SetHostSettingsCallback({});
     pvz::SetHostMenuCallback({});
     pc_menu_.reset();
+    if (net_lobby_) { net_lobby_->Hide(); net_lobby_.reset(); }
     if (import_dialog_) { import_dialog_->Hide(); import_dialog_.reset(); }
 #ifdef _WIN32
     if (!display_device_.empty()) ChangeDisplaySettingsExW(display_device_.c_str(), nullptr, nullptr, 0, nullptr);
@@ -209,6 +214,7 @@ class PvzApp : public rex::ReXApp {
   std::optional<bool> applied_vsync_;
   bool icon_applied_ = false;
   std::unique_ptr<PcMenuDialog> pc_menu_;
+  std::unique_ptr<NetLobbyDialog> net_lobby_;
   std::unique_ptr<ImportDialog> import_dialog_;
   // XBLA package file chosen by the player (or pvz_unlock_package in replays).
   std::filesystem::path ChooseGamePackageFile() {

@@ -6,6 +6,9 @@
 
 namespace pvz {
 void PublishPointer(std::optional<Point> position);
+// T38 dual-mouse: true while a second independent mouse cursor is active
+// (LAN/internet player 2, or the second physical mouse on one PC).
+bool DualMouseActive();
 // click_count follows Sexy's convention: 1 = left, -1 = right.
 void PublishButton(Point position, int click_count, bool down);
 void PublishWheel(Point position, int delta);
@@ -13,7 +16,7 @@ void PublishWheel(Point position, int delta);
 void PublishKeyAction(int action, bool down);
 void NotifyMouseModeChanged();
 void PublishReplayMouseBatch(std::span<const MouseInputEvent> events);
-void InjectNetMouseEvents(std::span<const MouseInputEvent> events);
+void InjectNetMouseEvents(uint8_t player_slot, std::span<const MouseInputEvent> events);
 bool ReplayScreenReady(uint32_t vtable);
 bool ReplayInputIdle();
 bool MouseOwnsInput();

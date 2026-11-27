@@ -123,6 +123,15 @@ std::mutex pointer_mutex;
 std::optional<pvz::Point> pointer;
 struct ButtonEvent { pvz::Point point; int click; bool down; };
 pvz::MouseInputStream mouse_events;
+// T38 dual-mouse: second cursor stream (network player 2).
+std::optional<pvz::Point> pointer_2;
+pvz::MouseInputStream mouse_events_2;
+pvz::MouseButtons mouse_buttons_2;
+std::atomic_bool dual_mouse_active{false};
+thread_local int active_dispatch_user = -1;
+int ActiveMouseUser() {
+  return active_dispatch_user >= 0 ? active_dispatch_user : pvz::MouseUserIndex();
+}
 pvz::MouseButtons mouse_buttons;
 pvz::MouseWheel mouse_wheel;
 std::atomic_bool mouse_owner{true};
@@ -585,7 +594,7 @@ uint32_t MouseSeedBank(uint32_t board, uint32_t controls, uint8_t* base) {
   return board ? Read(base, board + 0x1A4 + (controls && mode >= 77 && mode <= 89 ? Read(base, controls + 0x9C) * 4 : 0)) : 0;
 }
 uint32_t MouseControls(uint32_t board, uint8_t* base) {
-  const auto user = pvz::MouseUserIndex();
+  const auto user = ActiveMouseUser();
   if (board && user >= 0 && pvz::LocalPlayersActive()) {
     // VS sides can swap player indices. Input ownership is the native
     // controls' signed-in user, rather than the plant/zombie side number.
@@ -606,7 +615,7 @@ uint32_t MouseCursorType(uint32_t board, uint8_t* base) {
   return cursor ? Read(base, cursor + 0x4C) : 0;
 }
 void RouteMouseGuestCall(PPCFunc* fn, PPCContext& work, uint8_t* base) {
-  const auto user = pvz::MouseUserIndex();
+  const auto user = ActiveMouseUser();
   if (user < 0) return;
   if (fn == sub_8214CDC0 || fn == sub_8214D1B8 || fn == sub_821538D8) work.r5.u32 = uint32_t(user);
   if (fn == sub_824AE388 || fn == sub_824AE488) work.r5.u32 = uint32_t(user);
@@ -2119,6 +2128,32 @@ void DispatchWidgets(PPCContext& ctx, uint8_t* base) {
     track_root();
     DispatchWidgetEvent(ctx, base, nullptr, false);
   }
+  // T38 dual-mouse: drain remote P2 mouse stream when active in a network session.
+  if (dual_mouse_active.load(std::memory_order_relaxed)) {
+    struct ScopeUser {
+      int prev;
+      explicit ScopeUser(int u) : prev(active_dispatch_user) { active_dispatch_user = u; }
+      ~ScopeUser() { active_dispatch_user = prev; }
+    } scope(1);
+    for (size_t i = 0; i < pvz::MouseInputStream::kCapacity; ++i) {
+      std::optional<pvz::MouseInputEvent> event;
+      bool lost_focus = false;
+      {
+        std::lock_guard lock(pointer_mutex);
+        mouse_events_2.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
+        event = mouse_events_2.Take();
+        if (!event) break;
+        if (!mouse_events_2.Current(*event)) continue;
+        lost_focus = mouse_events_2.TakeFocusLost();
+        pointer_2 = event->point;
+      }
+      if (event->kind == pvz::MouseEventKind::Button &&
+          !mouse_buttons_2.Accept(event->click, event->down)) {
+        continue;
+      }
+      DispatchWidgetEvent(ctx, base, &*event, lost_focus);
+    }
+  }
   second_player_prompt.store(VisibleDescendant(ctx.r3.u32, kWaitForSecondPlayer, base) != 0, std::memory_order_relaxed);
   const auto ready_root = TopRootWidget(ctx.r3.u32, base);
   replay_screen.store(ready_root ? Read(base, ready_root) : 0, std::memory_order_relaxed);
@@ -2144,10 +2179,16 @@ void ApplyPointer(PPCContext& ctx, uint32_t controls, uint8_t* base, std::option
   if (!MouseActive()) return;
   // Verified against this XEX's RTTI and GamepadControls::Update disassembly.
   // No guessed or PC-version offsets: primary player, matching concrete class.
-  if (Read(base, controls) != kGamepadControls || int32_t(Read(base, controls + 0xA0)) != pvz::MouseUserIndex()) return;
+  if (Read(base, controls) != kGamepadControls) return;
+  const int32_t ctrl_user = int32_t(Read(base, controls + 0xA0));
+  const bool is_p2_dual = (ctrl_user == 1 && dual_mouse_active.load(std::memory_order_relaxed));
+  if (!is_p2_dual && ctrl_user != pvz::MouseUserIndex()) return;
   std::optional<pvz::Point> snapshot;
   if (position) snapshot = position;
-  else { std::lock_guard lock(pointer_mutex); snapshot = pointer; }
+  else {
+    std::lock_guard lock(pointer_mutex);
+    snapshot = is_p2_dual ? pointer_2 : pointer;
+  }
   if (!snapshot) return;
   snapshot = pvz::MapBoardPointer(*snapshot);
   if (!snapshot) return;
@@ -2275,35 +2316,48 @@ void pvz::NotifyMouseModeChanged() {
   std::lock_guard lock(pointer_mutex);
   mouse_events.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
 }
-void pvz::InjectNetMouseEvents(std::span<const MouseInputEvent> events) {
+void pvz::InjectNetMouseEvents(uint8_t player_slot, std::span<const MouseInputEvent> events) {
   if (!REXCVAR_GET(pvz_mouse_cursor)) return;
-  if (std::any_of(events.begin(), events.end(), [](const auto& event) {
-        return event.kind == MouseEventKind::Button && event.down;
-      })) pvz::ObserveLocalMouse();
-  if (pvz::LocalPlayersActive() && pvz::MouseUserIndex() < 0) return;
+  const bool is_p2 = (player_slot == 1);
+  auto& sink = is_p2 ? mouse_events_2 : mouse_events;
+  if (is_p2) {
+    dual_mouse_active.store(true, std::memory_order_relaxed);
+    if (std::any_of(events.begin(), events.end(), [](const auto& event) {
+          return event.kind == MouseEventKind::Button && event.down;
+        })) {
+      pvz::ObserveLocalMouse2();
+    }
+  } else {
+    if (std::any_of(events.begin(), events.end(), [](const auto& event) {
+          return event.kind == MouseEventKind::Button && event.down;
+        })) {
+      pvz::ObserveLocalMouse();
+    }
+    if (pvz::LocalPlayersActive() && pvz::MouseUserIndex() < 0) return;
+  }
   std::lock_guard lock(pointer_mutex);
-  mouse_events.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
+  sink.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
   for (const auto& event : events) {
     switch (event.kind) {
       case MouseEventKind::Move:
-        if (mouse_events.Move(event.point)) mouse_owner.store(true, std::memory_order_relaxed);
+        if (sink.Move(event.point)) mouse_owner.store(true, std::memory_order_relaxed);
         break;
       case MouseEventKind::Button:
         if (event.point) {
           if (event.down) mouse_owner.store(true, std::memory_order_relaxed);
-          mouse_events.Button(*event.point, event.click, event.down);
+          sink.Button(*event.point, event.click, event.down);
         }
         break;
       case MouseEventKind::Wheel:
         if (event.point) {
           if (event.delta) mouse_owner.store(true, std::memory_order_relaxed);
-          mouse_events.Wheel(*event.point, event.delta);
+          sink.Wheel(*event.point, event.delta);
         }
         break;
-      case MouseEventKind::Cancel: mouse_events.Cancel(event.reason); break;
+      case MouseEventKind::Cancel: sink.Cancel(event.reason); break;
       case MouseEventKind::Key:
         if (event.down) mouse_owner.store(true, std::memory_order_relaxed);
-        mouse_events.Key(event.delta, event.down);
+        sink.Key(event.delta, event.down);
         break;
     }
   }
@@ -2352,6 +2406,7 @@ bool pvz::ReplayInputIdle() {
 }
 bool pvz::MouseOwnsInput() { return MouseActive(); }
 bool pvz::MouseOwnsMenus() { return MouseActive() && (!pvz::LocalPlayersActive() || pvz::MouseUserIndex() == 0); }
+bool pvz::DualMouseActive() { return dual_mouse_active.load(std::memory_order_relaxed); }
 bool pvz::SecondPlayerPromptOpen() { return second_player_prompt.load(std::memory_order_relaxed); }
 bool pvz::HostCursorVisible() {
   return !REXCVAR_GET(pvz_mouse_cursor) || (MouseActive() && !mouse_item_cursor.load() && !ServiceItemCursor());

@@ -4,6 +4,7 @@
 #include "guest_memory.h"
 #include "io/asset_vfs.h"
 #include "io/save_storage.h"
+#include "net/net_input_bridge.h"
 #include "native/guest_call.h"
 
 #include <rex/cvar.h>
@@ -743,6 +744,15 @@ REX_HOOK_RAW(sub_8216FDA0) {
   std::string save_file_name = ReadGuestStdString(base, mgr + 3100);
   if (save_file_name.empty()) save_file_name = std::string(pvz::io::kSaveGameFileName);
 
+  // T38: while playing as a network client with the host's temporary unlock
+  // snapshot in guest RAM, never overwrite the client's local game_0.dat on disk.
+  if (pvz::net::IsClientProfileOverridden()) {
+    REXLOG_INFO("PvZ native I/O: skipping disk save '{}' during client network session",
+                save_file_name);
+    ctx.r3.u64 = 1;
+    return;
+  }
+
   const pvz::io::SaveStorage storage(pvz::io::AssetVfs::Global());
   const std::span<const uint8_t> payload_span(base + payload_ptr, payload_bytes);
   const bool ok = storage.WriteSaveGame(
@@ -776,6 +786,8 @@ REX_HOOK_RAW(sub_821706E0) {
   std::string save_file_name = ReadGuestStdString(base, mgr + 3100);
   if (save_file_name.empty()) save_file_name = std::string(pvz::io::kSaveGameFileName);
 
+  // T38: while playing as a network client with the host's temporary unlock
+  // snapshot in guest RAM, never overwrite the client's local game_0.dat on disk.
   const pvz::io::SaveStorage storage(pvz::io::AssetVfs::Global());
   std::vector<uint8_t> payload;
   pvz::io::SaveLoadStatus status = pvz::io::SaveLoadStatus::kOk;
@@ -861,7 +873,9 @@ REX_HOOK_RAW(sub_82657790) {
   uint32_t total_size = 8u + num_ids * 40u;
   for (uint32_t i = 0; i < num_ids; ++i) {
     items[i].id = pvz::guest::Read(base, ids_ptr + i * 4u);
-    items[i].present = storage.ReadProfileSetting(items[i].id, items[i].bytes);
+    if (!pvz::net::TryReadHostProfileSetting(items[i].id, &items[i].bytes, &items[i].present)) {
+      items[i].present = storage.ReadProfileSetting(items[i].id, items[i].bytes);
+    }
     if (items[i].present) {
       total_size += uint32_t(items[i].bytes.size());
     }
@@ -913,6 +927,12 @@ REX_HOOK_RAW(sub_826577F8) {
   const uint32_t num_settings = ctx.r4.u32;
   const uint32_t settings_ptr = ctx.r5.u32;
   const uint32_t overlapped_ptr = ctx.r6.u32;
+
+  if (pvz::net::IsClientProfileOverridden()) {
+    CompleteOverlappedSuccess(base, overlapped_ptr);
+    ctx.r3.u64 = overlapped_ptr ? kErrorIoPending : 0u;
+    return;
+  }
 
   const pvz::io::SaveStorage storage(pvz::io::AssetVfs::Global());
   for (uint32_t i = 0; i < num_settings; ++i) {

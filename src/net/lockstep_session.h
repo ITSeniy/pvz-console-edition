@@ -77,8 +77,14 @@ class InputRingBuffer {
 };
 
 struct SessionConfig {
+  // T38: snapshot of the host's unlocks, delivered to the client in a
+  // HostUnlockSnapshot packet right after the handshake completes.
+  PktHostUnlockSnapshot unlock_snapshot{};
   NetRole role = NetRole::None;
   uint16_t host_port = 0;
+  // T38: explicit local bind port for the client (needed so UDP hole
+  // punching done before the session reuses the same NAT mapping). 0 = ephemeral.
+  uint16_t local_bind_port = 0u;
   Endpoint remote_endpoint{};
   std::array<uint8_t, 32> xex_sha256{};
   uint32_t session_seed = 42u;
@@ -91,6 +97,11 @@ struct SessionConfig {
   uint32_t initial_tick_timeout_ms = 0u;  // 0 = use disconnect_timeout_ms
   uint32_t handshake_timeout_ms = 60000u;
   size_t redundancy_window = 6u;
+  // T38: when set, every datagram is wrapped in the pvz-udp-relay frame and
+  // sent to relay_endpoint instead of straight to the peer; incoming relayed
+  // datagrams are unwrapped. relay_token doubles as the room code.
+  Endpoint relay_endpoint{};
+  std::string relay_token{};
 };
 
 struct SessionStats {
@@ -115,6 +126,8 @@ class LockstepSession {
   using LogCallback = std::function<void(int level, std::string_view message)>;
   using DesyncCallback =
       std::function<void(uint32_t tick, uint64_t local_hash, uint64_t remote_hash)>;
+  // T38: client-side, fired when a HostUnlockSnapshot arrives from the host.
+  using UnlockSnapshotCallback = std::function<void(const PktHostUnlockSnapshot&)>;
 
   LockstepSession() = default;
   ~LockstepSession();
@@ -124,6 +137,9 @@ class LockstepSession {
 
   void SetLogCallback(LogCallback cb) { log_cb_ = std::move(cb); }
   void SetDesyncCallback(DesyncCallback cb) { desync_cb_ = std::move(cb); }
+  void SetUnlockSnapshotCallback(UnlockSnapshotCallback cb) {
+    unlock_snapshot_cb_ = std::move(cb);
+  }
 
   bool Start(const SessionConfig& config, std::string* error = nullptr);
   bool WaitForHandshake(uint32_t timeout_ms, const std::atomic<bool>* stop_flag = nullptr);
@@ -149,12 +165,21 @@ class LockstepSession {
   uint8_t RemoteSlot() const { return remote_slot_; }
   uint16_t LocalPort() const { return socket_.LocalPort(); }
   Endpoint PeerEndpoint() const { return peer_; }
+  bool RelayEnabled() const { return config_.relay_endpoint.IsValid(); }
 
   uint32_t SessionSeed() const { return session_seed_; }
   uint32_t ClockEpoch() const { return clock_epoch_; }
   uint8_t InputDelay() const { return input_delay_; }
   uint16_t HashInterval() const { return hash_interval_; }
   uint8_t CursorMode() const { return cursor_mode_; }
+  // T38: Host sends a full LawnPlayerInfo unlock snapshot to Client once loaded.
+  bool SendHostUnlockSnapshot(const PktHostUnlockSnapshot& snapshot);
+  // T38: Client waits briefly for Host's profile snapshot before first post-load tick.
+  bool WaitForHostUnlockSnapshot(uint32_t timeout_ms, const std::atomic<bool>* stop_flag = nullptr);
+  bool HasReceivedHostUnlockSnapshot() const { return has_host_unlock_snapshot_; }
+
+  // T38: last HostUnlockSnapshot received from the host (client side).
+  const PktHostUnlockSnapshot& HostUnlockSnapshot() const { return host_unlock_snapshot_; }
   bool UnlockFlagsMismatch() const { return unlock_mismatch_; }
 
   const NetTickInput& CurrentInput(uint8_t slot) const { return current_inputs_[slot & 1u]; }
@@ -213,6 +238,14 @@ class LockstepSession {
   SessionStats stats_{};
   LogCallback log_cb_;
   DesyncCallback desync_cb_;
+  UnlockSnapshotCallback unlock_snapshot_cb_;
+  PktHostUnlockSnapshot host_unlock_snapshot_{};
+  std::array<std::vector<uint8_t>, 4> host_profile_chunks_{};
+  uint8_t host_profile_chunks_mask_ = 0;
+  bool unlock_snapshot_sent_ = false;
+  bool has_host_unlock_snapshot_ = false;
+  bool has_profile_snapshot_to_resend_ = false;
+  Clock::time_point last_relay_reg_time_{};
 };
 
 }  // namespace pvz::net

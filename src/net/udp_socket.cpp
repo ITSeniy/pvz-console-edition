@@ -16,6 +16,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -106,6 +107,47 @@ std::optional<Endpoint> ParseEndpoint(std::string_view text) {
   return ep;
 }
 
+std::optional<Endpoint> ResolveEndpoint(std::string_view text) {
+  if (auto parsed = ParseEndpoint(text); parsed) return parsed;
+  const auto colon = text.rfind(':');
+  if (colon == std::string_view::npos || colon == 0 || colon + 1 >= text.size()) {
+    return std::nullopt;
+  }
+  const std::string host(text.substr(0, colon));
+  const auto port_str = text.substr(colon + 1);
+  uint16_t port = 0;
+  const auto [ptr, ec] =
+      std::from_chars(port_str.data(), port_str.data() + port_str.size(), port);
+  if (ec != std::errc{} || ptr != port_str.data() + port_str.size() || port == 0) {
+    return std::nullopt;
+  }
+  if (!EnsureWinsock()) return std::nullopt;
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_DGRAM;
+  addrinfo* res = nullptr;
+  if (::getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res) {
+    return std::nullopt;
+  }
+  Endpoint ep{};
+  bool found = false;
+  for (addrinfo* cur = res; cur != nullptr; cur = cur->ai_next) {
+    if (cur->ai_family == AF_INET && cur->ai_addrlen >= sizeof(sockaddr_in)) {
+      const auto* sin = reinterpret_cast<const sockaddr_in*>(cur->ai_addr);
+      const uint32_t addr = ntohl(sin->sin_addr.s_addr);
+      ep.ip[0] = static_cast<uint8_t>((addr >> 24) & 0xFFu);
+      ep.ip[1] = static_cast<uint8_t>((addr >> 16) & 0xFFu);
+      ep.ip[2] = static_cast<uint8_t>((addr >> 8) & 0xFFu);
+      ep.ip[3] = static_cast<uint8_t>(addr & 0xFFu);
+      ep.port = port;
+      found = true;
+      break;
+    }
+  }
+  ::freeaddrinfo(res);
+  return found ? std::optional<Endpoint>(ep) : std::nullopt;
+}
+
 std::string FormatEndpoint(const Endpoint& ep) {
   return std::to_string(ep.ip[0]) + "." + std::to_string(ep.ip[1]) + "." +
          std::to_string(ep.ip[2]) + "." + std::to_string(ep.ip[3]) + ":" +
@@ -186,6 +228,20 @@ bool UdpSocket::Bind(uint16_t port, std::string* error) {
   return true;
 }
 
+bool UdpSocket::SetBroadcast(bool enable, std::string* error) {
+  if (!IsOpen()) {
+    if (error) *error = "socket not open";
+    return false;
+  }
+  const int value = enable ? 1 : 0;
+  if (setsockopt(ToNative(handle_), SOL_SOCKET, SO_BROADCAST,
+                 reinterpret_cast<const char*>(&value), sizeof(value)) != 0) {
+    if (error) *error = "setsockopt(SO_BROADCAST) failed: " + std::to_string(LastSocketError());
+    return false;
+  }
+  return true;
+}
+
 void UdpSocket::Close() {
   if (!IsOpen()) return;
   const NativeSocket sock = ToNative(handle_);
@@ -261,6 +317,39 @@ int UdpSocket::RecvFrom(std::span<uint8_t> buffer, Endpoint* from, std::string* 
 #endif
   if (from) *from = FromSockAddr(addr);
   return static_cast<int>(received);
+}
+
+std::optional<Endpoint> LocalIpv4() {
+  const int sock = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#ifdef _WIN32
+  if (sock == INVALID_SOCKET) return std::nullopt;
+#else
+  if (sock < 0) return std::nullopt;
+#endif
+  // A UDP connect() only sets the default destination/route, so this reports
+  // the address LAN peers would see without sending a packet.
+  sockaddr_in probe{};
+  probe.sin_family = AF_INET;
+  probe.sin_port = htons(9);
+  probe.sin_addr.s_addr = htonl(0x0AFFFFFFu);  // 10.255.255.255
+  ::connect(sock, reinterpret_cast<const sockaddr*>(&probe), sizeof(probe));
+  sockaddr_in local{};
+#ifdef _WIN32
+  int len = sizeof(local);
+#else
+  socklen_t len = sizeof(local);
+#endif
+  std::optional<Endpoint> result;
+  if (::getsockname(sock, reinterpret_cast<sockaddr*>(&local), &len) == 0) {
+    const auto ep = FromSockAddr(local);
+    if (ep.ip != std::array<uint8_t, 4>{0, 0, 0, 0}) result = ep;
+  }
+#ifdef _WIN32
+  closesocket(sock);
+#else
+  ::close(sock);
+#endif
+  return result;
 }
 
 bool UdpSocket::PollReadable(int timeout_ms) const {
