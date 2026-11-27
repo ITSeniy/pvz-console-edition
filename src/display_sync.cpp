@@ -212,6 +212,9 @@ bool pvz::WaitForDisplayRefresh() {
   static thread_local DisplayClock clock;
   const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
   if (!monitor || IsIconic(window) || !clock.Update(monitor)) return false;
+  // Optional 60 FPS cap on >60 Hz displays: hand pacing to FrameClock's
+  // high-resolution 60 FPS timer while keeping DXGI Present(1) tear-free.
+  if (rex::cvar::Query<bool>("pvz_fps_cap_60") && clock.hz > 65) return false;
   // A call right at a vertical blank returns at once, and a frame drawn in
   // the same refresh as the previous one would queue up behind it. Wait until
   // at least half of the frame period has passed since the previous frame.

@@ -314,15 +314,17 @@ void pvz::UpdateServicePointer(PPCContext& ctx, uint8_t* b, uint32_t screen, std
 void pvz::ScrollService(PPCContext& ctx, uint8_t* b, uint32_t screen, int steps) {
   if (!screen || !steps) return;
   const auto vt = Read(b, screen);
+  const int repeat = std::min(10, std::abs(steps));
   if (vt == kHouseChooser) {
     capture = {};
-    GuestCall(ctx, b, sub_8219ACD0, screen, steps > 0 ? 2u : 3u, 0, 0);
+    for (int i = 0; i < repeat; ++i)
+      GuestCall(ctx, b, sub_8219ACD0, screen, steps > 0 ? 2u : 3u, 0, 0);
     return;
   }
   if (vt == kAlmanac) {
     const auto scrollbar = Read(b, screen + 0x1D0);
     const auto before = scrollbar ? ReadDouble(b, scrollbar + 0xE8) : 0.0;
-    GuestCall(ctx, b, sub_821252C0, screen, uint32_t(steps));
+    GuestCall(ctx, b, sub_821252C0, screen, uint32_t(steps * 3));
     PVZ_TRACE("PvZ Almanac description wheel {} position {} -> {}", steps,
         before, scrollbar ? ReadDouble(b, scrollbar + 0xE8) : 0.0);
   } else if (vt == kHelpTextScreen || vt == kHouseMenu || vt == kLeaderboardMenu || vt == kMailScreen || vt == kVSSetupMenu) {
@@ -333,8 +335,11 @@ void pvz::ScrollService(PPCContext& ctx, uint8_t* b, uint32_t screen, int steps)
         rows ? sub_821B9618 : vt == kMailScreen ? sub_821BECE0 : sub_8228B5C0;
     const auto user = vt == kVSSetupMenu ?
         (pvz::LocalPlayersActive() ? uint32_t(pvz::MouseUserIndex()) : Read(b, screen + 0x118)) : 0;
-    if (vt != kVSSetupMenu || Read(b, screen + 0x114) == 1)
-      GuestCall(ctx, b, fn, screen, steps > 0 ? (rows ? 0u : 2u) : (rows ? 1u : 3u), user, 0);
+    if (vt != kVSSetupMenu || Read(b, screen + 0x114) == 1) {
+      const int n = vt == kVSSetupMenu ? 1 : repeat;
+      for (int i = 0; i < n; ++i)
+        GuestCall(ctx, b, fn, screen, steps > 0 ? (rows ? 0u : 2u) : (rows ? 1u : 3u), user, 0);
+    }
     PVZ_TRACE("PvZ service wheel vtable {:08X} steps {}", vt, steps);
   } else if (vt == kStoreScreen && StoreReady(b, screen)) {
     capture = {};
@@ -344,7 +349,8 @@ void pvz::ScrollService(PPCContext& ctx, uint8_t* b, uint32_t screen, int steps)
     PVZ_TRACE("PvZ Shop scroll page {} -> {}", before, Read(b, screen + 0x1DC));
   } else if (Garden(b, screen) && !BoardPaused(b, screen)) {
     const auto controls = Read(b, screen + 0x1B0), slot = ToolSlot(b, screen), before = Read(b, controls + slot);
-    GuestCall(ctx, b, Tree(b, screen) ? sub_82191B10 : sub_82192490, controls, steps > 0 ? 10u : 11u, 0, 0);
+    for (int i = 0; i < repeat; ++i)
+      GuestCall(ctx, b, Tree(b, screen) ? sub_82191B10 : sub_82192490, controls, steps > 0 ? 10u : 11u, 0, 0);
     PVZ_TRACE("PvZ {} scroll tool {} -> {}", Tree(b, screen) ? "Tree" : "Zen", int32_t(before), int32_t(Read(b, controls + slot)));
   }
 }

@@ -47,7 +47,9 @@ struct FrameClock {
   ~FrameClock() { if (timer) CloseHandle(timer); }
 #endif
   void Wait() {
-    const auto interval = std::chrono::nanoseconds(1000000000 / rex::cvar::Query<int32_t>("pvz_frame_limit"));
+    int32_t limit = rex::cvar::Query<int32_t>("pvz_frame_limit");
+    if (rex::cvar::Query<bool>("pvz_fps_cap_60")) limit = std::min(limit, 60);
+    const auto interval = std::chrono::nanoseconds(1000000000 / std::max(limit, 1));
     auto now = Clock::now();
     // During the 30 FPS XMV intro video, sub_822DAC58 already paces frames to
     // the movie audio clock; adding multi-refresh WaitForDisplayRefresh stalls

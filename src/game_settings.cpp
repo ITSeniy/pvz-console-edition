@@ -27,6 +27,7 @@
 
 REXCVAR_DEFINE_BOOL(pvz_vsync, true, "PvZ", "Synchronize host presentation without guest GPU wait throttling");
 REXCVAR_DEFINE_INT32(pvz_frame_limit, 60, "PvZ", "Frames per second without VSync; with VSync the display refresh paces frames (simulation keeps its native clock)").range(30, 240);
+REXCVAR_DEFINE_BOOL(pvz_fps_cap_60, false, "PvZ", "Cap presentation rate at 60 FPS (even with VSync on high-refresh displays or higher pvz_frame_limit)");
 REXCVAR_DEFINE_BOOL(pvz_skip_intro, false, "PvZ", "Skip startup intro videos (restart to replay)");
 REXCVAR_DEFINE_BOOL(pvz_full_version, false, "PvZ", "Full edition status from validated own-copy import");
 REXCVAR_DEFINE_STRING(pvz_unlock_package, "", "Diagnostics", "Replay-only: XBLA package for the in-game unlock instead of the file dialog");
@@ -106,11 +107,15 @@ REX_EXTERN(sub_8249B508); // Graphics::SetScale(x,y,centreX,centreY)
 namespace {
 constexpr uint32_t kHelpOptions = 0x820BAA54;
 constexpr uint32_t kMouseMode = 1002;
-// The PC page's rows below Mouse, top to bottom; 1007 is Cheats, the last row.
+// PC Settings rows (split across Video, Controls and Game sub-pages) and category buttons.
 constexpr uint32_t kVsyncRow = 1003, kPauseRow = 1004, kDisplayRow = 1005, kIntroRow = 1006,
-    kLanguageRow = 1008, kResolutionRow = 1009, kKeyboardRow = 1010;
-constexpr std::array kExtraRows{kVsyncRow, kPauseRow, kDisplayRow, kResolutionRow, kIntroRow, kLanguageRow, kKeyboardRow};
+    kLanguageRow = 1008, kResolutionRow = 1009, kKeyboardRow = 1010, kFpsCapRow = 1011,
+    kCatVideo = 1012, kCatControls = 1013, kCatGame = 1014;
+constexpr std::array kExtraRows{
+    kVsyncRow, kPauseRow, kDisplayRow, kResolutionRow, kIntroRow, kLanguageRow, kKeyboardRow,
+    kFpsCapRow, kCatVideo, kCatControls, kCatGame};
 uint32_t ExtraRowId(size_t i) { return kExtraRows[i]; }
+enum class PcPage : uint8_t { Main = 0, Categories = 1, Video = 2, Controls = 3, Game = 4 };
 // pvz_render_scale values, cycled by the Resolution row.
 constexpr std::array<std::string_view, 5> kRenderScales{"auto", "1", "2", "3", "4"};
 // XConfig USER_LANGUAGE ids. The game reads the setting once at startup
@@ -146,13 +151,18 @@ constexpr int32_t kZombieRockLeft = 53;
 struct SettingButton {
   uint32_t widget;
   std::string mode;
-  bool page = false;
+  PcPage page = PcPage::Main;
   std::array<uint32_t, kExtraRows.size()> extra{};
   std::array<uint8_t, 4> visible{};
   std::array<std::array<uint32_t, 4>, 5> navigation{};
   uint32_t cheats = 0;
   uint32_t return_focus = 0;
 };
+uint32_t FindExtraWidget(const SettingButton& setting, uint32_t id) {
+  for (size_t i = 0; i < kExtraRows.size(); ++i)
+    if (kExtraRows[i] == id) return setting.extra[i];
+  return 0;
+}
 // Every widget we add to the dialog: the page button, its rows and Cheats.
 std::array<uint32_t, kExtraRows.size() + 2> AddedWidgets(const SettingButton& setting) {
   std::array<uint32_t, kExtraRows.size() + 2> widgets{setting.widget};
@@ -279,11 +289,13 @@ uint32_t WithLabel(PPCContext& ctx, uint8_t* base, std::u16string_view text, Fn 
 void UpdateLabel(PPCContext& ctx, uint8_t* base, SettingButton& button) {
   const auto mode = rex::cvar::Query<std::string>("pvz_cursor_mode");
   const bool vsync = rex::cvar::Query<bool>("pvz_vsync");
+  const bool fps_cap = REXCVAR_GET(pvz_fps_cap_60);
   const bool pause = REXCVAR_GET(pvz_pause_on_focus_loss);
   const auto display = REXCVAR_GET(pvz_display_mode);
   const auto language = REXCVAR_GET(pvz_language);
   const auto scale = rex::cvar::Query<std::string>("pvz_render_scale");
-  const auto signature = mode + display + language + scale + std::to_string(vsync) + std::to_string(pause) + std::to_string(button.page) + std::to_string(REXCVAR_GET(pvz_skip_intro));
+  const auto signature = mode + display + language + scale + std::to_string(vsync) + std::to_string(fps_cap) +
+      std::to_string(pause) + std::to_string(uint8_t(button.page)) + std::to_string(REXCVAR_GET(pvz_skip_intro));
   if (button.mode == signature) return;
   const auto ui = pvz::RunningLanguage();
   const auto text = [&](const pvz::Localized& value) { return std::u16string(value(ui)); };
@@ -296,6 +308,13 @@ void UpdateLabel(PPCContext& ctx, uint8_t* base, SettingButton& button) {
   constexpr pvz::Localized pc{u"Mouse: PC", u"Maus: PC", u"Ratón: PC", u"Souris : PC", u"Mouse: PC", u"マウス:PC"};
   constexpr pvz::Localized vsync_on{u"VSync: On", u"VSync: An", u"VSync: Sí", u"VSync : oui", u"VSync: Sì", u"VSync:オン"};
   constexpr pvz::Localized vsync_off{u"VSync: Off", u"VSync: Aus", u"VSync: No", u"VSync : non", u"VSync: No", u"VSync:オフ"};
+  constexpr pvz::Localized fps60_on{u"60 FPS Cap: On", u"60 FPS-Limit: An", u"Límite 60 FPS: Sí",
+      u"Limite 60 FPS : oui", u"Limite 60 FPS: Sì", u"60 FPS上限:オン"};
+  constexpr pvz::Localized fps60_off{u"60 FPS Cap: Off", u"60 FPS-Limit: Aus", u"Límite 60 FPS: No",
+      u"Limite 60 FPS : non", u"Limite 60 FPS: No", u"60 FPS上限:オフ"};
+  constexpr pvz::Localized cat_video{u"Video", u"Grafik", u"Vídeo", u"Vidéo", u"Video", u"ビデオ"};
+  constexpr pvz::Localized cat_controls{u"Controls", u"Steuerung", u"Controles", u"Commandes", u"Comandi", u"操作"};
+  constexpr pvz::Localized cat_game{u"Game", u"Spiel", u"Juego", u"Jeu", u"Gioco", u"ゲーム"};
   constexpr pvz::Localized pause_on{u"Pause if unfocused: On", u"Pause im Hintergrund: An", u"Pausa en segundo plano: Sí",
       u"Pause si inactif : oui", u"Pausa in background: Sì", u"非アクティブ時ポーズ:オン"};
   constexpr pvz::Localized pause_off{u"Pause if unfocused: Off", u"Pause im Hintergrund: Aus", u"Pausa en segundo plano: No",
@@ -324,14 +343,18 @@ void UpdateLabel(PPCContext& ctx, uint8_t* base, SettingButton& button) {
   if (scale == "auto" && !scale_pending) resolution_label += u" (" + std::u16string(running_scale.begin(), running_scale.end()) + u"x)";
   if (scale_pending) resolution_label += text(restart);
   const std::array<std::u16string, kExtraRows.size() + 1> labels{
-      button.page ? text(mode == "console" ? console : pc) : text(kPcSettingsText),
+      button.page == PcPage::Main ? text(kPcSettingsText) : text(mode == "console" ? console : pc),
       text(vsync ? vsync_on : vsync_off),
       text(pause ? pause_on : pause_off),
       text(display == "windowed" ? windowed : display == "fullscreen" ? fullscreen : borderless),
       resolution_label,
       text(REXCVAR_GET(pvz_skip_intro) ? intro_on : intro_off),
       text(language == running_language ? current : next) + text(kLanguages[LanguageIndex(language)].name),
-      text(keyboard)};
+      text(keyboard),
+      text(fps_cap ? fps60_on : fps60_off),
+      text(cat_video),
+      text(cat_controls),
+      text(cat_game)};
   for (size_t i = 0; i < labels.size(); ++i) {
     const auto widget = i ? button.extra[i - 1] : button.widget;
     if (widget) WithLabel(ctx, base, labels[i], [&](uint32_t label) {
@@ -343,7 +366,7 @@ void UpdateLabel(PPCContext& ctx, uint8_t* base, SettingButton& button) {
 void Layout(PPCContext& ctx, uint8_t* base, uint32_t dialog, uint32_t button) {
   auto& setting = buttons.at(dialog);
   // Each page starts from the native graph, including Back's wrap to Help.
-  // Otherwise the PC page's last Down link survives when it is closed.
+  // Otherwise a PC sub-page's last Down link survives when it is closed.
   for (size_t i = 0; i < setting.navigation.size(); ++i) {
     const auto original = Read(base, dialog + 0x1C4 + uint32_t(i * 4));
     for (size_t j = 0; j < 4; ++j)
@@ -351,46 +374,65 @@ void Layout(PPCContext& ctx, uint8_t* base, uint32_t dialog, uint32_t button) {
   }
   const auto credits = Read(base, dialog + 0x1D0);
   const auto back = Read(base, dialog + 0x1D4);
-  // The PC page has nine rows above Back. Keep Back at its native position
-  // inside the dialog frame; the rows are shorter to fit above it.
-  constexpr uint32_t kPageTop = 114, kPageStep = 28, kPageRow = 27;
   const auto x = Read(base, back + 0x190), width = Read(base, back + 0x1A4);
   Call(ctx, base, sub_82188E20, {back, x, 371, width, 46});
-  base[setting.cheats + 0x70] = setting.page;
-  base[setting.cheats + 0x72] = !setting.page;
-  Call(ctx, base, sub_82188E20, {setting.cheats, x, kPageTop + uint32_t(setting.extra.size() + 1) * kPageStep, width, kPageRow});
-  if (setting.page) Call(ctx, base, sub_82188E20, {button, x, kPageTop, width, kPageRow});
-  else Call(ctx, base, sub_82188E20, {button, x, 306, width, 46});
-  for (size_t i = 0; i < setting.extra.size(); ++i) {
-    const auto widget = setting.extra[i];
-    base[widget + 0x70] = setting.page;
-    base[widget + 0x72] = !setting.page;
-    Call(ctx, base, sub_82188E20, {widget, x, kPageTop + uint32_t(i + 1) * kPageStep, width, kPageRow});
+
+  // Hide all added widgets first; show only those belonging to the active page.
+  for (auto w : AddedWidgets(setting)) {
+    base[w + 0x70] = 0;
+    base[w + 0x72] = 1;
   }
+
+  const bool in_pc = setting.page != PcPage::Main;
   for (size_t i = 0; i < setting.visible.size(); ++i) {
     const auto original = Read(base, dialog + 0x1C4 + uint32_t(i * 4));
-    base[original + 0x70] = setting.page ? 0 : setting.visible[i];
+    base[original + 0x70] = in_pc ? 0 : setting.visible[i];
   }
-  if (setting.page) {
-    // Up/down cycles Mouse, the rows, Cheats and Back.
-    const auto added = AddedWidgets(setting);
-    std::vector<uint32_t> row(added.begin(), added.end());
-    row.front() = button;
-    row.push_back(back);
-    for (size_t i = 0; i < row.size(); ++i) {
-      Write(base, row[i] + 0xB0, row[(i + row.size() - 1) % row.size()]);
-      Write(base, row[i] + 0xB4, row[(i + 1) % row.size()]);
-    }
+
+  if (setting.page == PcPage::Main) {
+    base[button + 0x70] = 1;
+    base[button + 0x72] = 0;
+    Call(ctx, base, sub_82188E20, {button, x, 306, width, 46});
+    const auto app = Read(base, dialog + 0x1A4);
+    const auto previous = app && Read(base, app + 0x9D0) == 1 ? credits : Read(base, dialog + 0x1CC);
+    Write(base, previous + 0xB4, button);
+    Write(base, button + 0xB0, previous);
+    Write(base, button + 0xB4, back);
+    Write(base, back + 0xB0, button);
     return;
   }
-  // Up/down navigation inserts the extra row before Back. In-game Options
-  // omits Credits, so Settings is the preceding row there.
-  const auto app = Read(base, dialog + 0x1A4);
-  const auto previous = app && Read(base, app + 0x9D0) == 1 ? credits : Read(base, dialog + 0x1CC);
-  Write(base, previous + 0xB4, button);
-  Write(base, button + 0xB0, previous);
-  Write(base, button + 0xB4, back);
-  Write(base, back + 0xB0, button);
+
+  // Spacious native-height (46 px) buttons for each PC Settings sub-page.
+  std::vector<uint32_t> row;
+  uint32_t top = 122, step = 56;
+  if (setting.page == PcPage::Categories) {
+    top = 136; step = 62;
+    row = {FindExtraWidget(setting, kCatVideo), FindExtraWidget(setting, kCatControls),
+           FindExtraWidget(setting, kCatGame)};
+  } else if (setting.page == PcPage::Video) {
+    top = 122; step = 56;
+    row = {FindExtraWidget(setting, kDisplayRow), FindExtraWidget(setting, kResolutionRow),
+           FindExtraWidget(setting, kVsyncRow), FindExtraWidget(setting, kFpsCapRow)};
+  } else if (setting.page == PcPage::Controls) {
+    top = 156; step = 62;
+    row = {button, FindExtraWidget(setting, kKeyboardRow)};
+  } else if (setting.page == PcPage::Game) {
+    top = 122; step = 56;
+    row = {FindExtraWidget(setting, kPauseRow), FindExtraWidget(setting, kIntroRow),
+           FindExtraWidget(setting, kLanguageRow), setting.cheats};
+  }
+  for (size_t i = 0; i < row.size(); ++i) {
+    const uint32_t w = row[i];
+    if (!w) continue;
+    base[w + 0x70] = 1;
+    base[w + 0x72] = 0;
+    Call(ctx, base, sub_82188E20, {w, x, top + uint32_t(i) * step, width, 46});
+  }
+  row.push_back(back);
+  for (size_t i = 0; i < row.size(); ++i) {
+    Write(base, row[i] + 0xB0, row[(i + row.size() - 1) % row.size()]);
+    Write(base, row[i] + 0xB4, row[(i + 1) % row.size()]);
+  }
 }
 void RemoveNavigation(PPCContext& ctx, uint8_t* base, uint32_t parent) {
   for (auto* collection : {&navigation_buttons, &endless_buttons, &garden_shop_buttons, &onslaught_buttons, &shop_prev_buttons, &shop_next_buttons,
@@ -728,6 +770,7 @@ void pvz::ConfigureGameSettings(const std::filesystem::path& config_path,
   // The SDK's vsync also changes guest WAIT_REG_MEM sleeping; it isn't the
   // host display switch. Keep that throttle off and preserve old UI settings.
   std::ifstream existing(config_path); std::string config((std::istreambuf_iterator<char>(existing)), {});
+  existing.close(); // Windows cannot replace pvz.toml while this stream is open.
   if (config.find("pvz_vsync") == std::string::npos) {
     rex::cvar::SetFlagByName("pvz_vsync", rex::cvar::Query<bool>("vsync") ? "true" : "false");
     SavePreference("pvz_vsync", rex::cvar::Query<bool>("pvz_vsync") ? "true" : "false");
@@ -1061,12 +1104,22 @@ REX_HOOK_RAW(sub_82198B30) {
   if (auto found = buttons.find(dialog); found != buttons.end()) {
     auto& setting = found->second;
     const auto id = ctx.r4.u32;
-    const bool leave_pc_page = (id == 4 || id == 1000) && setting.page;
-    if (id == 1007 && setting.page) { pvz::RequestHostMenu(pvz::HostMenu::Cheats); return; }
-    if (id == kKeyboardRow && setting.page) { pvz::RequestHostMenu(pvz::HostMenu::Keyboard); return; }
-    if (id == kMouseMode && !setting.page) setting.page = true;
-    else if ((id == 4 || id == 1000) && setting.page) setting.page = false;
-    else if (((id >= kMouseMode && id <= kIntroRow) || id == kLanguageRow || id == kResolutionRow) && setting.page) {
+    const bool in_pc = setting.page != PcPage::Main;
+    const bool back_pressed = (id == 4 || id == 1000) && in_pc;
+    if (id == 1007 && setting.page == PcPage::Game) { pvz::RequestHostMenu(pvz::HostMenu::Cheats); return; }
+    if (id == kKeyboardRow && setting.page == PcPage::Controls) { pvz::RequestHostMenu(pvz::HostMenu::Keyboard); return; }
+    if (id == kMouseMode && setting.page == PcPage::Main) {
+      setting.page = PcPage::Categories;
+    } else if (id == kCatVideo && setting.page == PcPage::Categories) {
+      setting.page = PcPage::Video;
+    } else if (id == kCatControls && setting.page == PcPage::Categories) {
+      setting.page = PcPage::Controls;
+    } else if (id == kCatGame && setting.page == PcPage::Categories) {
+      setting.page = PcPage::Game;
+    } else if (back_pressed) {
+      setting.page = (setting.page == PcPage::Categories) ? PcPage::Main : PcPage::Categories;
+    } else if (((id >= kMouseMode && id <= kIntroRow) || id == kLanguageRow ||
+                id == kResolutionRow || id == kFpsCapRow) && in_pc) {
       std::string key, value;
       bool quoted = false;
       if (id == kResolutionRow) { key = "pvz_render_scale"; quoted = true;
@@ -1082,6 +1135,8 @@ REX_HOOK_RAW(sub_82198B30) {
         value = rex::cvar::Query<std::string>("pvz_cursor_mode") == "pc" ? "console" : "pc";
       } else if (id == kVsyncRow) { key = "pvz_vsync";
         value = rex::cvar::Query<bool>(key) ? "false" : "true";
+      } else if (id == kFpsCapRow) { key = "pvz_fps_cap_60";
+        value = REXCVAR_GET(pvz_fps_cap_60) ? "false" : "true";
       } else if (id == kPauseRow) { key = "pvz_pause_on_focus_loss";
         value = REXCVAR_GET(pvz_pause_on_focus_loss) ? "false" : "true";
       } else if (id == kIntroRow) { key = "pvz_skip_intro";
@@ -1098,8 +1153,14 @@ REX_HOOK_RAW(sub_82198B30) {
     } else { __imp__sub_82198B30(ctx, base); return; }
     UpdateLabel(ctx, base, setting);
     Layout(ctx, base, dialog, setting.widget);
-    if (leave_pc_page && !pvz::MouseOwnsInput())
-      Call(ctx, base, sub_824A5F48, {Read(base, dialog + 0x20), Read(base, dialog + 0x1D4)});
+    if (!pvz::MouseOwnsInput()) {
+      uint32_t focus = Read(base, dialog + 0x1D4);
+      if (setting.page == PcPage::Categories) focus = FindExtraWidget(setting, kCatVideo);
+      else if (setting.page == PcPage::Video) focus = FindExtraWidget(setting, kDisplayRow);
+      else if (setting.page == PcPage::Controls) focus = setting.widget;
+      else if (setting.page == PcPage::Game) focus = FindExtraWidget(setting, kPauseRow);
+      if (focus) Call(ctx, base, sub_824A5F48, {Read(base, dialog + 0x20), focus});
+    }
     return;
   }
   __imp__sub_82198B30(ctx, base);

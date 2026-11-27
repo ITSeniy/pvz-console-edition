@@ -98,6 +98,14 @@ void pvz::ScrollChallenge(PPCContext& ctx, uint8_t* b, uint32_t screen, int step
   const int before = state.wheel_target >= 0 ? state.wheel_target : int(Read(b, screen + 0x2BC));
   const int after = std::clamp(before - steps, 0, std::max(0, count - 4));
   state.wheel_target = after;
+  // Jump directly to the target row instead of waiting for the slow console
+  // 1-row animation to finish; rapid wheel spins snap immediately.
+  if (int(Read(b, screen + 0x2BC)) != after) {
+    GuestCall(ctx, b, sub_82169CD8, screen, after, 0, 0);
+    if (std::abs(steps) >= 2 || std::abs(after - int(Read(b, screen + 0x2B8))) >= 2) {
+      Write(b, screen + 0x2B8, uint32_t(after));
+    }
+  }
   // Wheel navigation can leave the native gamepad selection off screen.
   // Keep it on this page so switching to a controller has a visible focus.
   int selected = -1;
@@ -210,13 +218,18 @@ REX_HOOK_RAW(sub_82169058) {
   if (mouse) for (int i = 0; i < count; ++i) before[i] = Float(base, screen + 0x43C + i * 4);
   __imp__sub_82169058(ctx, base);
   if (!mouse) state.wheel_target = -1;
-  if (mouse && state.wheel_target >= 0 && Read(base, screen + 0x2B8) == Read(base, screen + 0x2BC)) {
+  if (mouse && state.wheel_target >= 0) {
     const int current = int(Read(base, screen + 0x2BC));
     if (current != state.wheel_target) {
       if (state.dragging && REXCVAR_GET(pvz_input_trace))
         REXLOG_INFO("PvZ challenge scrollbar page {} target {}", current, state.wheel_target);
-      GuestCall(ctx, base, sub_82169CD8, screen, current + (state.wheel_target > current ? 1 : -1), 0, 0);
-    } else state.wheel_target = -1;
+      GuestCall(ctx, base, sub_82169CD8, screen, state.wheel_target, 0, 0);
+      if (state.dragging || std::abs(state.wheel_target - int(Read(base, screen + 0x2B8))) >= 2) {
+        Write(base, screen + 0x2B8, uint32_t(state.wheel_target));
+      }
+    } else if (Read(base, screen + 0x2B8) == Read(base, screen + 0x2BC)) {
+      state.wheel_target = -1;
+    }
   }
   if (mouse && state.hover < 0) {
     const auto tooltip = Read(base, screen + 0x254);
