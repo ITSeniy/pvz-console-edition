@@ -363,6 +363,48 @@ int main() {
               MakeVulkanSamplerKey(mipped, 0, 4).mip_filter == 1u,
           "mip filtering only counts with a real mip chain");
   }
+
+  // 15. Upscaled >1x viewport outer-border inset (720p pixel-center domain [0.5, 1279.5] x [0.5, 719.5]).
+  {
+    DrawCmd full{};
+    full.vp_x = 0;
+    full.vp_y = 0;
+    full.vp_w = 1280;
+    full.vp_h = 720;
+    full.gp_regs[8] = 0u;  // PIX_CENTER = D3D (0.5 offset)
+
+    DrawUniforms u1x{};
+    FillDrawUniforms(full, false, u1x, 1.0f, 1.0f);
+    Check(u1x.vp_params[0] == 0.0f && u1x.vp_params[1] == 0.0f &&
+              u1x.vp_params[2] == 1280.0f && u1x.vp_params[3] == 720.0f &&
+              u1x.pa_params[1] == 0.5f && u1x.pa_params[2] == 0.5f,
+          "1x FillDrawUniforms keeps exact 1280x720 viewport and 0.5 D3D9 offset");
+
+    DrawUniforms u2x{};
+    FillDrawUniforms(full, false, u2x, 2.0f, 2.0f);
+    Check(u2x.vp_params[0] == 0.5f && u2x.vp_params[1] == 0.5f &&
+              u2x.vp_params[2] == 1279.0f && u2x.vp_params[3] == 719.0f &&
+              u2x.pa_params[1] == 0.5f && u2x.pa_params[2] == 0.5f,
+          "2x FillDrawUniforms insets outer screen borders to [0.5, 1279.5] x [0.5, 719.5]");
+
+    DrawCmd left_half = full;
+    left_half.vp_x = 0;
+    left_half.vp_w = 640;
+    DrawUniforms ul{};
+    FillDrawUniforms(left_half, false, ul, 2.0f, 2.0f);
+    Check(ul.vp_params[0] == 0.5f && ul.vp_params[2] == 639.5f &&
+              ul.vp_params[1] == 0.5f && ul.vp_params[3] == 719.0f,
+          "2x split-screen left half insets only outer borders, leaving center seam untouched");
+
+    DrawCmd right_half = full;
+    right_half.vp_x = 640;
+    right_half.vp_w = 640;
+    DrawUniforms ur{};
+    FillDrawUniforms(right_half, false, ur, 2.0f, 2.0f);
+    Check(ur.vp_params[0] == 640.0f && ur.vp_params[2] == 639.5f &&
+              ur.vp_params[1] == 0.5f && ur.vp_params[3] == 719.0f,
+          "2x split-screen right half insets only outer borders, leaving center seam untouched");
+  }
   if (g_failures > 0) {
     std::cerr << "native_render_test FAILED with " << g_failures << " errors\n";
     return 1;

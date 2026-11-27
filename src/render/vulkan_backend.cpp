@@ -355,7 +355,13 @@ class VulkanBackend final : public ISeamSink {
 
     // Vertices + DrawUniforms in the ring (one allocation so a flush cannot split them).
     DrawUniforms uniforms{};
-    FillDrawUniforms(cmd, inject_error_, uniforms);
+    const float sx = (rt.is_main && !active_tv_.IsNative720p())
+                         ? (static_cast<float>(rt.phys_w) / static_cast<float>(kLogicalScreenWidth))
+                         : 1.0f;
+    const float sy = (rt.is_main && !active_tv_.IsNative720p())
+                         ? (static_cast<float>(rt.phys_h) / static_cast<float>(kLogicalScreenHeight))
+                         : 1.0f;
+    FillDrawUniforms(cmd, inject_error_, uniforms, sx, sy);
     const size_t vb_bytes = verts_scratch_.size() * sizeof(HostVertex);
     const size_t ub_off = (vb_bytes + ubo_align_ - 1) & ~(size_t(ubo_align_) - 1);
     VkDeviceSize base = 0;

@@ -98,7 +98,8 @@ struct alignas(16) DrawUniforms {
 };
 static_assert(sizeof(DrawUniforms) == 1280, "DrawUniforms must be 1280 bytes (256-byte aligned)");
 
-void FillDrawUniforms(const DrawCmd& cmd, bool inject_error, DrawUniforms& out);
+void FillDrawUniforms(const DrawCmd& cmd, bool inject_error, DrawUniforms& out,
+                      float scale_x = 1.0f, float scale_y = 1.0f);
 
 // Big-endian readers.
 inline uint32_t ReadBE32(const uint8_t* p) {

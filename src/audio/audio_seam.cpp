@@ -328,15 +328,29 @@ bool TryGetPakFile(PPCContext& ctx, uint8_t* base, const std::string& path,
   return true;
 }
 
-uint32_t GetOrAllocMusicShim(int32_t song_id) {
+constexpr uint32_t kMusicShimStride = 32u;
+
+uint32_t GetOrAllocMusicShim(uint8_t* base, int32_t song_id) {
   std::lock_guard<std::mutex> lock(g_trace.mu);
   if (!g_trace.shim_guest_base) {
     auto* rt = rex::Runtime::instance();
     if (!rt || !rt->kernel_state() || !rt->kernel_state()->memory()) return 0;
-    g_trace.shim_guest_base = rt->kernel_state()->memory()->SystemHeapAlloc(64u * 8u, 0x10u);
+    g_trace.shim_guest_base =
+        rt->kernel_state()->memory()->SystemHeapAlloc(64u * kMusicShimStride, 0x10u);
+    if (g_trace.shim_guest_base && base) {
+      std::memset(base + g_trace.shim_guest_base, 0, 64u * kMusicShimStride);
+      const float one = 1.0f;
+      uint32_t one_bits = 0;
+      std::memcpy(&one_bits, &one, sizeof(one_bits));
+      for (uint32_t i = 0; i < 64u; ++i) {
+        const uint32_t slot = g_trace.shim_guest_base + i * kMusicShimStride;
+        GuestStoreU32(base, slot + 8u, one_bits);   // mVolume = 1.0f
+        GuestStoreU32(base, slot + 16u, one_bits);  // mVolumeCap = 1.0f
+      }
+    }
   }
   if (!g_trace.shim_guest_base) return 0;
-  return g_trace.shim_guest_base + static_cast<uint32_t>(song_id & 63) * 8u;
+  return g_trace.shim_guest_base + static_cast<uint32_t>(song_id & 63) * kMusicShimStride;
 }
 
 uint32_t EncodeMusicSongId(int32_t song_id) {
@@ -1025,6 +1039,18 @@ REX_HOOK_RAW(sub_82558288) {
     EmitTraceLine(oss.str());
   }
   if (pvz::audio::IsNativeAudioEnabled()) {
+    if (keep_volume) {
+      const uint32_t shim = GetOrAllocMusicShim(base, song_id);
+      if (shim && base) {
+        const uint32_t bits = GuestLoadU32(base, shim + 8u);
+        float shim_vol = 1.0f;
+        std::memcpy(&shim_vol, &bits, sizeof(shim_vol));
+        if (std::isfinite(shim_vol)) {
+          pvz::audio::NativeAudioEngine::Instance().SetSongVolume(
+              song_id, std::clamp(static_cast<double>(shim_vol), 0.0, 1.0));
+        }
+      }
+    }
     pvz::audio::NativeAudioEngine::Instance().PlayMusic(song_id, offset, no_loop, keep_volume);
     return;
   }
@@ -1158,6 +1184,13 @@ REX_HOOK_RAW(sub_82558898) {
     EmitTraceLine(oss.str());
   }
   if (pvz::audio::IsNativeAudioEnabled()) {
+    const uint32_t shim = GetOrAllocMusicShim(base, song_id);
+    if (shim && base) {
+      const float fvol = std::clamp(static_cast<float>(volume), 0.0f, 1.0f);
+      uint32_t raw = 0;
+      std::memcpy(&raw, &fvol, sizeof(raw));
+      GuestStoreU32(base, shim + 8u, raw);
+    }
     pvz::audio::NativeAudioEngine::Instance().SetSongVolume(song_id, volume);
     return;
   }
@@ -1219,7 +1252,7 @@ REX_HOOK_RAW(sub_82558A50) {
   SeamScope scope;
   if (pvz::audio::IsNativeAudioEnabled()) {
     const int32_t song_id = ctx.r4.s32;
-    const uint32_t shim = GetOrAllocMusicShim(song_id);
+    const uint32_t shim = GetOrAllocMusicShim(base, song_id);
     if (shim) {
       GuestStoreU32(base, shim + 0u, kMusicSoundTag | EncodeMusicSongId(song_id));
       GuestStoreU32(base, shim + 4u, kMusicChannelTag | EncodeMusicSongId(song_id));

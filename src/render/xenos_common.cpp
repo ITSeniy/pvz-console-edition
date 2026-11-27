@@ -396,7 +396,8 @@ DecodedDepthState DecodeDepthState(uint32_t depth_ctrl_reg) {
   return d;
 }
 
-void FillDrawUniforms(const DrawCmd& cmd, bool inject_error, DrawUniforms& out) {
+void FillDrawUniforms(const DrawCmd& cmd, bool inject_error, DrawUniforms& out,
+                      float scale_x, float scale_y) {
   std::memset(&out, 0, sizeof(out));
   if (cmd.constants_be) {
     // VS c0 at offset 0
@@ -407,10 +408,29 @@ void FillDrawUniforms(const DrawCmd& cmd, bool inject_error, DrawUniforms& out) 
       for (int j = 0; j < 4; ++j) out.ps_c[i][j] = ReadBEF32(p + j * 4);
     }
   }
-  out.vp_params[0] = static_cast<float>(cmd.vp_x);
-  out.vp_params[1] = static_cast<float>(cmd.vp_y);
-  out.vp_params[2] = static_cast<float>(cmd.vp_w ? cmd.vp_w : 1);
-  out.vp_params[3] = static_cast<float>(cmd.vp_h ? cmd.vp_h : 1);
+  float vp_x0 = static_cast<float>(cmd.vp_x);
+  float vp_y0 = static_cast<float>(cmd.vp_y);
+  const uint32_t vp_w_u = cmd.vp_w ? cmd.vp_w : 1u;
+  const uint32_t vp_h_u = cmd.vp_h ? cmd.vp_h : 1u;
+  float vp_x1 = vp_x0 + static_cast<float>(vp_w_u);
+  float vp_y1 = vp_y0 + static_cast<float>(vp_h_u);
+  // At 1x (1280x720), Xbox 360 pixel centers span [0.5, 1279.5] x [0.5, 719.5];
+  // PvZ sprites (e.g. y=[0.0, 719.1]) only guarantee coverage over that domain.
+  // When upscaling >1x, inset the outer screen borders by 0.5 logical px so
+  // physical edge pixels sample inside the 720p pixel-center domain without
+  // breaking [-0.5, 1279.5] D3D9 quads or 1:1 present sampling.
+  if (scale_x > 1.0f && vp_w_u > 1u) {
+    if (cmd.vp_x == 0u) vp_x0 += 0.5f;
+    if (cmd.vp_x + vp_w_u == kLogicalScreenWidth) vp_x1 -= 0.5f;
+  }
+  if (scale_y > 1.0f && vp_h_u > 1u) {
+    if (cmd.vp_y == 0u) vp_y0 += 0.5f;
+    if (cmd.vp_y + vp_h_u == kLogicalScreenHeight) vp_y1 -= 0.5f;
+  }
+  out.vp_params[0] = vp_x0;
+  out.vp_params[1] = vp_y0;
+  out.vp_params[2] = std::max(1.0f, vp_x1 - vp_x0);
+  out.vp_params[3] = std::max(1.0f, vp_y1 - vp_y0);
 
   const bool vport_scale = (cmd.gp_regs[6] & 1u) != 0;
   const bool pix_center_d3d = (cmd.gp_regs[8] & 1u) == 0;

@@ -424,7 +424,13 @@ class D3D12Backend final : public ISeamSink {
 
     // Upload CB and VB into ring buffer.
     DrawUniforms cb{};
-    FillDrawUniforms(cmd, inject_error_, cb);
+    const float sx = (rt.is_main && !active_tv_.IsNative720p())
+                         ? (static_cast<float>(rt.phys_w) / static_cast<float>(kLogicalScreenWidth))
+                         : 1.0f;
+    const float sy = (rt.is_main && !active_tv_.IsNative720p())
+                         ? (static_cast<float>(rt.phys_h) / static_cast<float>(kLogicalScreenHeight))
+                         : 1.0f;
+    FillDrawUniforms(cmd, inject_error_, cb, sx, sy);
     const D3D12_GPU_VIRTUAL_ADDRESS cb_gpu = UploadBytes(&cb, sizeof(cb), 256);
     const D3D12_GPU_VIRTUAL_ADDRESS vb_gpu = UploadBytes(verts_scratch_.data(), vb_bytes, 16);
 
