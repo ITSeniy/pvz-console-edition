@@ -1110,11 +1110,12 @@ bool DrawPvzStoneButton(ImDrawList* dl,
     right = assets.GetPtx("images/button_right.ptx");
   }
   const float h = p1.y - p0.y;
+  const float w = p1.x - p0.x;
   if (left && mid && right && left->height > 0 && right->height > 0) {
     const float lw = static_cast<float>(left->width) * (h / static_cast<float>(left->height));
     const float rw = static_cast<float>(right->width) * (h / static_cast<float>(right->height));
-    const float clw = std::min(lw, (p1.x - p0.x) * 0.45f);
-    const float crw = std::min(rw, (p1.x - p0.x) * 0.45f);
+    const float clw = std::min(lw, w * 0.45f);
+    const float crw = std::min(rw, w * 0.45f);
     dl->AddImage(reinterpret_cast<ImTextureID>(left), p0, ImVec2(p0.x + clw, p1.y),
                  ImVec2(0, 0), ImVec2(1, 1), tint);
     if (p1.x - crw > p0.x + clw) {
@@ -1123,17 +1124,166 @@ bool DrawPvzStoneButton(ImDrawList* dl,
     }
     dl->AddImage(reinterpret_cast<ImTextureID>(right), ImVec2(p1.x - crw, p0.y), p1,
                  ImVec2(0, 0), ImVec2(1, 1), tint);
+  } else {
+    // Matching PvZ stone button fallback before main.pak is mounted.
+    const float r = std::max(4.0f, h * 0.16f);
+    const ImU32 bg_top = pressed ? IM_COL32(62, 66, 88, 255)
+                       : hovered ? IM_COL32(108, 114, 148, 255)
+                                 : IM_COL32(88, 93, 124, 255);
+    const ImU32 bg_bot = pressed ? IM_COL32(44, 48, 66, 255)
+                       : hovered ? IM_COL32(72, 77, 106, 255)
+                                 : IM_COL32(58, 62, 86, 255);
+    dl->AddRectFilled(ImVec2(p0.x + 2.0f, p0.y + 3.0f), ImVec2(p1.x + 2.0f, p1.y + 3.0f),
+                      IM_COL32(8, 10, 16, 160), r);
+    dl->AddRectFilledMultiColor(p0, p1, bg_top, bg_top, bg_bot, bg_bot);
+    dl->AddRect(p0, p1, IM_COL32(18, 20, 30, 255), r, 0, 2.0f);
+    dl->AddRect(ImVec2(p0.x + 2.0f, p0.y + 2.0f), ImVec2(p1.x - 2.0f, p1.y - 2.0f),
+                hovered ? IM_COL32(146, 154, 192, 220) : IM_COL32(124, 130, 164, 180), r - 1.5f, 0, 1.5f);
   }
+  const ImU32 text_col = hovered ? IM_COL32(130, 255, 90, 255) : IM_COL32(36, 224, 48, 255);
   if (const auto* font = assets.GetFont("DwarvenTodcraft18")) {
     const float tw = font->MeasureWidth(label, text_scale);
     const float th = font->LineHeight(text_scale);
-    const float tx = p0.x + ((p1.x - p0.x) - tw) * 0.5f + (pressed ? 1.0f : 0.0f);
+    const float tx = p0.x + (w - tw) * 0.5f + (pressed ? 1.0f : 0.0f);
     const float ty = p0.y + (h - th) * 0.5f + (pressed ? 1.5f : 0.0f);
-    const ImU32 text_col = hovered ? IM_COL32(130, 255, 90, 255) : IM_COL32(36, 224, 48, 255);
     font->DrawText(dl, ImVec2(tx + 1.5f, ty + 1.5f), label, IM_COL32(10, 20, 8, 220), text_scale);
     font->DrawText(dl, ImVec2(tx, ty), label, text_col, text_scale);
+  } else if (ImFont* fallback = ImGui::GetFont()) {
+    const float fsz = 16.0f * text_scale;
+    const std::string s(label);
+    const ImVec2 sz = fallback->CalcTextSizeA(fsz, FLT_MAX, 0.0f, s.c_str());
+    const float tx = p0.x + (w - sz.x) * 0.5f + (pressed ? 1.0f : 0.0f);
+    const float ty = p0.y + (h - sz.y) * 0.5f + (pressed ? 1.5f : 0.0f);
+    dl->AddText(fallback, fsz, ImVec2(tx + 1.5f, ty + 1.5f), IM_COL32(10, 20, 8, 220), s.c_str());
+    dl->AddText(fallback, fsz, ImVec2(tx, ty), text_col, s.c_str());
   }
   return false;
+}
+
+void DrawPvzLawnDialogFrame(ImDrawList* dl,
+                            GameUiTextureCache& assets,
+                            ImVec2 p0,
+                            ImVec2 p1,
+                            float scale,
+                            std::string_view title,
+                            bool big_bottom) {
+  if (!dl) return;
+  auto* tl = assets.GetPtx("images/dialog_topleft.ptx");
+  auto* tm = assets.GetPtx("images/dialog_topmiddle.ptx");
+  auto* tr = assets.GetPtx("images/dialog_topright.ptx");
+  auto* cl = assets.GetPtx("images/dialog_centerleft.ptx");
+  auto* cm = assets.GetPtx("images/dialog_centermiddle.ptx");
+  auto* cr = assets.GetPtx("images/dialog_centerright.ptx");
+  auto* bl = assets.GetPtx(big_bottom ? "images/dialog_bigbottomleft.ptx" : "images/dialog_bottomleft.ptx");
+  auto* bm = assets.GetPtx(big_bottom ? "images/dialog_bigbottommiddle.ptx" : "images/dialog_bottommiddle.ptx");
+  auto* br = assets.GetPtx(big_bottom ? "images/dialog_bigbottomright.ptx" : "images/dialog_bottomright.ptx");
+  auto* hdr = assets.GetPtx("images/dialog_header.ptx");
+
+  const float w = p1.x - p0.x;
+  const float h = p1.y - p0.y;
+  const ImU32 white = IM_COL32(255, 255, 255, 255);
+
+  if (tl && tm && tr && cl && cm && cr && bl && bm && br) {
+    const float s = 0.85f * scale;
+    const float lw = std::min(static_cast<float>(tl->width) * s, w * 0.4f);
+    const float rw = std::min(static_cast<float>(tr->width) * s, w * 0.4f);
+    const float th = std::min(static_cast<float>(tl->height) * s, h * 0.35f);
+    const float bh = std::min(static_cast<float>(bl->height) * s, h * 0.35f);
+
+    const float x0 = p0.x, x1 = p0.x + lw, x2 = p1.x - rw, x3 = p1.x;
+    const float y0 = p0.y, y1 = p0.y + th, y2 = p1.y - bh, y3 = p1.y;
+
+    dl->AddImage(reinterpret_cast<ImTextureID>(tl), ImVec2(x0, y0), ImVec2(x1, y1), ImVec2(0, 0), ImVec2(1, 1), white);
+    dl->AddImage(reinterpret_cast<ImTextureID>(tm), ImVec2(x1, y0), ImVec2(x2, y1), ImVec2(0, 0), ImVec2(1, 1), white);
+    dl->AddImage(reinterpret_cast<ImTextureID>(tr), ImVec2(x2, y0), ImVec2(x3, y1), ImVec2(0, 0), ImVec2(1, 1), white);
+
+    dl->AddImage(reinterpret_cast<ImTextureID>(cl), ImVec2(x0, y1), ImVec2(x1, y2), ImVec2(0, 0), ImVec2(1, 1), white);
+    dl->AddImage(reinterpret_cast<ImTextureID>(cm), ImVec2(x1, y1), ImVec2(x2, y2), ImVec2(0, 0), ImVec2(1, 1), white);
+    dl->AddImage(reinterpret_cast<ImTextureID>(cr), ImVec2(x2, y1), ImVec2(x3, y2), ImVec2(0, 0), ImVec2(1, 1), white);
+
+    dl->AddImage(reinterpret_cast<ImTextureID>(bl), ImVec2(x0, y2), ImVec2(x1, y3), ImVec2(0, 0), ImVec2(1, 1), white);
+    dl->AddImage(reinterpret_cast<ImTextureID>(bm), ImVec2(x1, y2), ImVec2(x2, y3), ImVec2(0, 0), ImVec2(1, 1), white);
+    dl->AddImage(reinterpret_cast<ImTextureID>(br), ImVec2(x2, y2), ImVec2(x3, y3), ImVec2(0, 0), ImVec2(1, 1), white);
+
+    if (hdr && hdr->width > 0 && hdr->height > 0) {
+      const float hw = static_cast<float>(hdr->width) * s;
+      const float hh = static_cast<float>(hdr->height) * s;
+      const float hx0 = p0.x + (w - hw) * 0.5f;
+      const float hy0 = p0.y - hh * 0.62f;
+      dl->AddImage(reinterpret_cast<ImTextureID>(hdr), ImVec2(hx0, hy0), ImVec2(hx0 + hw, hy0 + hh),
+                   ImVec2(0, 0), ImVec2(1, 1), white);
+    }
+  } else {
+    // Matching PvZ dark slate tombstone frame before main.pak is mounted.
+    const float r = 14.0f * scale;
+    const float rim = 22.0f * scale;
+    dl->AddRectFilled(ImVec2(p0.x + 6.0f * scale, p0.y + 8.0f * scale),
+                      ImVec2(p1.x + 6.0f * scale, p1.y + 8.0f * scale),
+                      IM_COL32(6, 8, 14, 175), r + 2.0f * scale);
+    // Stone arch crest at top center.
+    const float arch_w = std::min(190.0f * scale, w * 0.42f);
+    const float arch_h = 34.0f * scale;
+    const ImVec2 ap0(p0.x + (w - arch_w) * 0.5f, p0.y - arch_h * 0.55f);
+    const ImVec2 ap1(ap0.x + arch_w, p0.y + arch_h * 0.55f);
+    dl->AddRectFilled(ap0, ap1, IM_COL32(102, 108, 142, 255), arch_h * 0.5f);
+    dl->AddRect(ap0, ap1, IM_COL32(18, 20, 32, 255), arch_h * 0.5f, 0, 2.5f * scale);
+
+    // Outer beveled slate stone slab.
+    dl->AddRectFilled(p0, p1, IM_COL32(94, 100, 134, 255), r);
+    dl->AddRect(p0, p1, IM_COL32(18, 20, 32, 255), r, 0, 2.5f * scale);
+    dl->AddRect(ImVec2(p0.x + 3.0f * scale, p0.y + 3.0f * scale),
+                ImVec2(p1.x - 3.0f * scale, p1.y - 3.0f * scale),
+                IM_COL32(138, 145, 184, 210), r - 2.0f * scale, 0, 2.0f * scale);
+
+    // Recessed dark charcoal interior cavity.
+    const ImVec2 in0(p0.x + rim, p0.y + rim);
+    const ImVec2 in1(p1.x - rim, p1.y - (big_bottom ? rim * 2.9f : rim));
+    dl->AddRectFilled(in0, in1, IM_COL32(31, 34, 52, 255), 8.0f * scale);
+    dl->AddRect(in0, in1, IM_COL32(16, 18, 28, 255), 8.0f * scale, 0, 2.0f * scale);
+  }
+
+  if (!title.empty()) {
+    const float ty = p0.y + 34.0f * scale;
+    const ImU32 gold = IM_COL32(236, 198, 96, 255);
+    const ImU32 shadow = IM_COL32(12, 10, 18, 230);
+    if (const auto* font = assets.GetFont("DwarvenTodcraft24")) {
+      const float fs = 0.88f * scale;
+      const float tw = font->MeasureWidth(title, fs);
+      const float tx = p0.x + (w - tw) * 0.5f;
+      font->DrawText(dl, ImVec2(tx + 2.0f * scale, ty + 2.0f * scale), title, shadow, fs);
+      font->DrawText(dl, ImVec2(tx, ty), title, gold, fs);
+    } else if (const auto* font18 = assets.GetFont("DwarvenTodcraft18")) {
+      const float fs = 1.08f * scale;
+      const float tw = font18->MeasureWidth(title, fs);
+      const float tx = p0.x + (w - tw) * 0.5f;
+      font18->DrawText(dl, ImVec2(tx + 2.0f * scale, ty + 2.0f * scale), title, shadow, fs);
+      font18->DrawText(dl, ImVec2(tx, ty), title, gold, fs);
+    } else if (ImFont* fallback = ImGui::GetFont()) {
+      const float fsz = 22.0f * scale;
+      const std::string s(title);
+      const ImVec2 sz = fallback->CalcTextSizeA(fsz, FLT_MAX, 0.0f, s.c_str());
+      const float tx = p0.x + (w - sz.x) * 0.5f;
+      dl->AddText(fallback, fsz, ImVec2(tx + 2.0f * scale, ty + 2.0f * scale), shadow, s.c_str());
+      dl->AddText(fallback, fsz, ImVec2(tx, ty), gold, s.c_str());
+    }
+  }
+}
+
+void DrawPvzBodyText(ImDrawList* dl,
+                     GameUiTextureCache& assets,
+                     ImVec2 pos,
+                     float max_width,
+                     std::string_view utf8_text,
+                     ImU32 color,
+                     float scale,
+                     int max_lines) {
+  if (!dl || utf8_text.empty()) return;
+  if (const auto* font = assets.GetFont("BrianneTod16")) {
+    font->DrawTextWrapped(dl, pos, max_width, utf8_text, color, scale, max_lines);
+  } else if (ImFont* fallback = ImGui::GetFont()) {
+    const std::string s(utf8_text);
+    dl->AddText(fallback, 16.5f * scale, pos, color, s.c_str(), s.c_str() + s.size(), max_width);
+  }
 }
 
 }  // namespace pvz::ui

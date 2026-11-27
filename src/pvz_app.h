@@ -132,9 +132,16 @@ class PvzApp : public rex::ReXApp {
     // The GPU plugin (and its resolution_scale) is loaded now; the GPU reads
     // the scale when the runtime is constructed after this.
     pvz::ApplyRenderScale();
-    if (std::filesystem::exists(defaults.game_data_root / "default.xex") || !imgui_drawer()) return defaults;
-    REXLOG_INFO("PvZ first-run import: no game files in {}", defaults.game_data_root.string());
-    import_dialog_ = std::make_unique<ImportDialog>(imgui_drawer(), app_context(), defaults.game_data_root,
+    const bool force_import_preview = std::getenv("PVZ_TEST_IMPORT_DIALOG") != nullptr;
+    if ((!force_import_preview && std::filesystem::exists(defaults.game_data_root / "default.xex")) ||
+        !imgui_drawer()) {
+      return defaults;
+    }
+    REXLOG_INFO("PvZ first-run import: {}", force_import_preview
+        ? "preview requested via PVZ_TEST_IMPORT_DIALOG"
+        : ("no game files in " + defaults.game_data_root.string()));
+    import_dialog_ = std::make_unique<ImportDialog>(imgui_drawer(), immediate_drawer(), app_context(),
+        defaults.game_data_root,
         [this] { return ChooseGamePackageFile(); },
         [this, defaults, resume = std::move(resume)] {
           import_dialog_->Hide();

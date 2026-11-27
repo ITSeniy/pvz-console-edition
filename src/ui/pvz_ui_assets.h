@@ -154,7 +154,8 @@ void DrawSubNineSlice(ImDrawList* dl,
                       ImU32 tint);
 
 // Draws a native PvZ 3-slice stone button (`button_left/middle/right.ptx` or
-// `button_down_*`) with centered bitmap-font text. Returns true if clicked.
+// `button_down_*`) with centered bitmap-font text (or matching stone fallback
+// before `main.pak` is mounted on first run).
 bool DrawPvzStoneButton(ImDrawList* dl,
                         GameUiTextureCache& assets,
                         ImVec2 p0,
@@ -164,5 +165,27 @@ bool DrawPvzStoneButton(ImDrawList* dl,
                         bool hovered,
                         bool pressed,
                         ImU32 tint = IM_COL32(255, 255, 255, 255));
+
+// Draws a native PvZ `LawnDialog` tombstone frame (`dialog_topleft..bottomright.ptx`
+// + `dialog_header.ptx` skull crest) with a centered gold header title.
+// Automatically falls back to a matching dark slate stone frame when `main.pak`
+// is not yet mounted (e.g. first-run ImportDialog before extraction).
+void DrawPvzLawnDialogFrame(ImDrawList* dl,
+                            GameUiTextureCache& assets,
+                            ImVec2 p0,
+                            ImVec2 p1,
+                            float scale,
+                            std::string_view title,
+                            bool big_bottom = true);
+
+// Draws wrapped body text using `BrianneTod16` when available, else ImGui font.
+void DrawPvzBodyText(ImDrawList* dl,
+                     GameUiTextureCache& assets,
+                     ImVec2 pos,
+                     float max_width,
+                     std::string_view utf8_text,
+                     ImU32 color,
+                     float scale,
+                     int max_lines = 8);
 
 }  // namespace pvz::ui
