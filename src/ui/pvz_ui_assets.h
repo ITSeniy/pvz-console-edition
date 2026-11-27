@@ -153,4 +153,16 @@ void DrawSubNineSlice(ImDrawList* dl,
                       float border_scale,
                       ImU32 tint);
 
+// Draws a native PvZ 3-slice stone button (`button_left/middle/right.ptx` or
+// `button_down_*`) with centered bitmap-font text. Returns true if clicked.
+bool DrawPvzStoneButton(ImDrawList* dl,
+                        GameUiTextureCache& assets,
+                        ImVec2 p0,
+                        ImVec2 p1,
+                        std::string_view label,
+                        float text_scale,
+                        bool hovered,
+                        bool pressed,
+                        ImU32 tint = IM_COL32(255, 255, 255, 255));
+
 }  // namespace pvz::ui

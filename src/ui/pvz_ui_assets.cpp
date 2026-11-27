@@ -1091,4 +1091,49 @@ void DrawNineSlice(ImDrawList* dl,
                    src_left, src_top, src_right, src_bottom, border_scale, tint);
 }
 
+bool DrawPvzStoneButton(ImDrawList* dl,
+                        GameUiTextureCache& assets,
+                        ImVec2 p0,
+                        ImVec2 p1,
+                        std::string_view label,
+                        float text_scale,
+                        bool hovered,
+                        bool pressed,
+                        ImU32 tint) {
+  if (!dl) return false;
+  auto* left = assets.GetPtx(pressed ? "images/button_down_left.ptx" : "images/button_left.ptx");
+  auto* mid = assets.GetPtx(pressed ? "images/button_down_middle.ptx" : "images/button_middle.ptx");
+  auto* right = assets.GetPtx(pressed ? "images/button_down_right.ptx" : "images/button_right.ptx");
+  if (!left || !mid || !right) {
+    left = assets.GetPtx("images/button_left.ptx");
+    mid = assets.GetPtx("images/button_middle.ptx");
+    right = assets.GetPtx("images/button_right.ptx");
+  }
+  const float h = p1.y - p0.y;
+  if (left && mid && right && left->height > 0 && right->height > 0) {
+    const float lw = static_cast<float>(left->width) * (h / static_cast<float>(left->height));
+    const float rw = static_cast<float>(right->width) * (h / static_cast<float>(right->height));
+    const float clw = std::min(lw, (p1.x - p0.x) * 0.45f);
+    const float crw = std::min(rw, (p1.x - p0.x) * 0.45f);
+    dl->AddImage(reinterpret_cast<ImTextureID>(left), p0, ImVec2(p0.x + clw, p1.y),
+                 ImVec2(0, 0), ImVec2(1, 1), tint);
+    if (p1.x - crw > p0.x + clw) {
+      dl->AddImage(reinterpret_cast<ImTextureID>(mid), ImVec2(p0.x + clw, p0.y),
+                   ImVec2(p1.x - crw, p1.y), ImVec2(0, 0), ImVec2(1, 1), tint);
+    }
+    dl->AddImage(reinterpret_cast<ImTextureID>(right), ImVec2(p1.x - crw, p0.y), p1,
+                 ImVec2(0, 0), ImVec2(1, 1), tint);
+  }
+  if (const auto* font = assets.GetFont("DwarvenTodcraft18")) {
+    const float tw = font->MeasureWidth(label, text_scale);
+    const float th = font->LineHeight(text_scale);
+    const float tx = p0.x + ((p1.x - p0.x) - tw) * 0.5f + (pressed ? 1.0f : 0.0f);
+    const float ty = p0.y + (h - th) * 0.5f + (pressed ? 1.5f : 0.0f);
+    const ImU32 text_col = hovered ? IM_COL32(130, 255, 90, 255) : IM_COL32(36, 224, 48, 255);
+    font->DrawText(dl, ImVec2(tx + 1.5f, ty + 1.5f), label, IM_COL32(10, 20, 8, 220), text_scale);
+    font->DrawText(dl, ImVec2(tx, ty), label, text_col, text_scale);
+  }
+  return false;
+}
+
 }  // namespace pvz::ui
