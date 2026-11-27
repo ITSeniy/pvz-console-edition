@@ -1,9 +1,11 @@
 #include "audio/mixer_core.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -38,6 +40,8 @@ void ComputePanGains(float pan, float& out_left, float& out_right) {
 struct SdlBackendState {
   MixerCore mixer;
   std::mutex sdl_mu;
+  std::mutex name_mu;
+  std::unordered_map<std::string, uint32_t> sound_ids_by_name;
   bool initialized = false;
   bool sdl_audio_opened = false;
   SDL_AudioStream* stream = nullptr;
@@ -613,6 +617,10 @@ void NativeAudioEngine::Shutdown() {
     b.sdl_audio_opened = false;
   }
   b.mixer.Reset();
+  {
+    std::lock_guard<std::mutex> nlock(b.name_mu);
+    b.sound_ids_by_name.clear();
+  }
   b.initialized = false;
 }
 
@@ -638,15 +646,51 @@ bool NativeAudioEngine::LoadSound(uint32_t sound_id, const std::string& resolved
     return false;
   }
   GetBackend().mixer.SetSoundAsset(sound_id, std::move(pcm));
+  {
+    std::string lower = resolved_name;
+    for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    std::lock_guard<std::mutex> nlock(GetBackend().name_mu);
+    GetBackend().sound_ids_by_name[std::move(lower)] = sound_id;
+  }
   return true;
 }
 
 void NativeAudioEngine::ReleaseSound(uint32_t sound_id) {
   GetBackend().mixer.ReleaseSoundAsset(sound_id);
+  std::lock_guard<std::mutex> nlock(GetBackend().name_mu);
+  for (auto it = GetBackend().sound_ids_by_name.begin(); it != GetBackend().sound_ids_by_name.end();) {
+    if (it->second == sound_id) it = GetBackend().sound_ids_by_name.erase(it);
+    else ++it;
+  }
 }
 
 void NativeAudioEngine::SetSfxMasterVolume(double volume) {
   GetBackend().mixer.SetSfxMasterVolume(volume);
+}
+
+bool NativeAudioEngine::PlaySoundByName(std::string_view name_substr, double volume) {
+  if (name_substr.empty()) return false;
+  std::string needle(name_substr);
+  for (char& ch : needle) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  uint32_t sound_id = 0;
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> nlock(GetBackend().name_mu);
+    for (const auto& [name, id] : GetBackend().sound_ids_by_name) {
+      if (name.find(needle) != std::string::npos) {
+        sound_id = id;
+        found = true;
+        break;
+      }
+    }
+  }
+  if (!found) return false;
+  auto& mixer = GetBackend().mixer;
+  const uint32_t handle = mixer.CreateSoundInstance(sound_id);
+  if (handle == 0) return false;
+  mixer.InstanceSetVolume(handle, volume);
+  mixer.InstancePlay(handle, /*looping=*/false, /*auto_release=*/true);
+  return true;
 }
 
 uint32_t NativeAudioEngine::CreateSoundInstance(uint32_t sound_id) {

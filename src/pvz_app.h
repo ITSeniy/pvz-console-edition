@@ -229,6 +229,16 @@ class PvzApp : public rex::ReXApp {
   void OnPostLaunchModule(rex::system::XThread*) override {
     frame_capture_ = StartFrameCapture(runtime());
     input_replay_ = StartInputReplay();
+    if (std::getenv("PVZ_TEST_ACHIEVEMENT_TOAST")) {
+      std::thread([this, alive = host_settings_alive_] {
+        std::this_thread::sleep_for(std::chrono::seconds(6));
+        if (!alive->load()) return;
+        const auto list = achievements().ListAchievements();
+        if (!list.empty()) {
+          achievements().ShowAchievementNotification(list.front().id);
+        }
+      }).detach();
+    }
   }
   void OnPreLaunchModule() override {
     pvz::io::ConfigureIoSeamRoots(
