@@ -1,6 +1,11 @@
 #pragma once
 #include "guest_call.h"
 #include "guest_memory.h"
+#include "widget_tree.h"
+#include <rex/cvar.h>
+#include <rex/logging.h>
+#include <array>
+#include <utility>
 #include <algorithm>
 #include <string_view>
 
@@ -43,12 +48,13 @@ inline uint32_t Button(PPCContext& ctx, uint8_t* b, uint32_t d, uint32_t id,
   Init(ctx, b, temp, text);
   const auto button = GuestCall(ctx, b, sub_82188F80, id, d + 0xD4, d, temp);
   GuestCall(ctx, b, sub_821256C0, temp);
+  if (!button) return 0;
   GuestCall(ctx, b, sub_82188E20, button, x, y, width, height);
   GuestCall(ctx, b, sub_82493E10, d, button);
   return button;
 }
 
-inline void Remove(PPCContext& ctx, uint8_t* b, uint32_t d, uint32_t& button) {
+inline void Detach(PPCContext& ctx, uint8_t* b, uint32_t d, uint32_t button) {
   if (!button) return;
   // The mouse bridge may have focused a child directly. Clear it while
   // the button can still receive the guest LostFocus callback.
@@ -56,7 +62,60 @@ inline void Remove(PPCContext& ctx, uint8_t* b, uint32_t d, uint32_t& button) {
   if (manager && Read(b, manager + 0xA8) == button)
     GuestCall(ctx, b, __imp__sub_824A5F48, manager, 0);
   if (Read(b, button + 0x24) == d) GuestCall(ctx, b, sub_824930D0, d, button);
+}
+
+inline void Remove(PPCContext& ctx, uint8_t* b, uint32_t d, uint32_t& slot) {
+  // LostFocus and RemovedFromManager can call back into the owner.
+  const auto button = std::exchange(slot, 0u);
+  if (!button) return;
+  Detach(ctx, b, d, button);
   GuestCall(ctx, b, sub_82187918, button, 1);
-  button = 0;
+}
+
+// Sample the actual guest tree around a blocking modal call. No guest
+// pointers are dereferenced after removal, even when the allocator reuses IDs.
+class TraceModal {
+  uint8_t* base_;
+  uint32_t manager_;
+  const char* name_;
+  unsigned before_ = 0;
+  unsigned Count(uint32_t focus, bool& found) const {
+    unsigned count = 0;
+    guest::VisitWidgets(base_, manager_, [&](uint32_t w) {
+      ++count;
+      if (w == focus) found = true;
+      return true;
+    });
+    return count;
+  }
+ public:
+  TraceModal(uint8_t* b, uint32_t manager, const char* name)
+      : base_(b), manager_(manager), name_(name) {
+    if (!rex::cvar::Query<bool>("pvz_input_trace")) manager_ = 0;
+    bool ignored = false;
+    if (manager_) before_ = Count(0, ignored);
+  }
+  ~TraceModal() {
+    if (!manager_) return;
+    const auto focus = Read(base_, manager_ + 0xA8);
+    bool live = !focus;
+    const auto after = Count(focus, live);
+    REXLOG_INFO("PvZ UI return {} widgets {} -> {} focus {:08X} valid {}", name_, before_, after, focus, live);
+  }
+};
+
+template <size_t N>
+void TraceRows(uint8_t* b, uint32_t d, const char* name, const std::array<uint32_t, N>& rows) {
+  if (!rex::cvar::Query<bool>("pvz_input_trace")) return;
+  std::array<unsigned, N> matches{};
+  int budget = 128;
+  guest::VisitChildren(b, d, budget, [&](uint32_t w) {
+    for (size_t i = 0; i < N; ++i)
+      if (w == rows[i] && Read(b, w + 0x24) == d && Read(b, w + 0x20) == Read(b, d + 0x20)) ++matches[i];
+    return true;
+  });
+  const bool unique = std::all_of(matches.begin(), matches.end(), [](unsigned n) { return n == 1; }) &&
+      std::all_of(rows.begin(), rows.end(), [&](uint32_t w) { return std::count(rows.begin(), rows.end(), w) == 1; });
+  REXLOG_INFO("PvZ UI rows {} count {} unique {}", name, N, unique);
 }
 }  // namespace pvz::dialog

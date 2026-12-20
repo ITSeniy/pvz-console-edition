@@ -118,6 +118,7 @@ void Show(PPCContext& ctx, uint8_t* b, uint32_t app, uint32_t manager) {
   close_requested = false;
   viewer = &v;
   visible = true;
+  dialog::TraceModal trace(b, manager, "F7");
   NativeDialog(ctx, b, app, kDialogId, {PortText({u"Achievements"}, u"ACHIEVEMENTS"),
                Page(v), PortText({u"Back"}, u"BACK"), u""}, 3);
   last_profile = profile;
@@ -139,6 +140,8 @@ void Update(PPCContext& ctx, uint8_t* b, uint32_t manager) {
     });
     if (!v.dialog) return;
     Setup(ctx, b, v);
+    dialog::TraceRows(b, v.dialog, "F7", v.arrows);
+    if (!v.arrows[0] || !v.arrows[1]) close_requested = true;
   }
   if (close_requested.exchange(false)) {
     Write(b, v.dialog + 0x190, 1001);

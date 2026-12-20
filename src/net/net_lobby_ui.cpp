@@ -415,6 +415,7 @@ bool ShowLobby(PPCContext& ctx, uint8_t* b, uint32_t app, uint32_t manager) {
   m.pressed = -1;
   m.Go(Page::Home);
   lobby_modal = true;
+  dialog::TraceModal trace(b, manager, "F9");
   NativeDialog(ctx, b, app, kId, {PortText(tr::kNetwork), u"UDP", PortText({u"Close", u"Schließen", u"Cerrar", u"Fermer", u"Chiudi", u"とじる"}), u""}, 3);
   SetLobbyVisible(false);
   lobby_modal = false;
@@ -438,6 +439,12 @@ void UpdateLobby(PPCContext& ctx, uint8_t* b, uint32_t manager) {
     Write(b, m.dialog + 0x178, Read(b, m.dialog + 0x178) + 175);
     for (size_t i = 0; i < m.buttons.size(); ++i)
       m.buttons[i] = dialog::Button(ctx, b, m.dialog, 1200+i, u" ", 44+212*(i%2), 211+55*(i/2), 204, 46);
+    dialog::TraceRows(b, m.dialog, "F9", m.buttons);
+    if (std::find(m.buttons.begin(), m.buttons.end(), 0u) != m.buttons.end()) {
+      SetLobbyVisible(false);
+      Write(b, m.dialog + 0x190, 1001);
+      return;
+    }
   } else if (!guest::LiveWidget(b, manager, m.dialog)) return;
   const auto& status = ReadLobby();
   if (status.pending || status.resolving) {

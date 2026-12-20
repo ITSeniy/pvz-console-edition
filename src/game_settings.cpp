@@ -4,6 +4,7 @@
 #include "mouse_bridge.h"
 #include "input_backend.h"
 #include "pc_menus.h"
+#include "native_dialog.h"
 #include "cheats.h"
 #include "achievement_ui.h"
 #include "net/net_lobby_ui.h"
@@ -1224,6 +1225,7 @@ REX_HOOK_RAW(sub_82198850) {
   Layout(ctx, base, dialog, button.widget);
   for (auto widget : AddedWidgets(button))
     if (Read(base, widget + 0x24) != dialog) Call(ctx, base, sub_82493E10, {dialog, widget});
+  pvz::dialog::TraceRows(base, dialog, "F4", AddedWidgets(button));
 }
 REX_HOOK_RAW(sub_821988D0) {
   const auto dialog = ctx.r3.u32;
@@ -1233,7 +1235,7 @@ REX_HOOK_RAW(sub_821988D0) {
   const auto return_focus = entry != buttons.end() ? entry->second.return_focus : 0;
   if (const auto found = buttons.find(dialog); found != buttons.end())
     for (auto widget : AddedWidgets(found->second))
-      if (Read(base, widget + 0x24) == dialog) Call(ctx, base, sub_824930D0, {dialog, widget});
+      pvz::dialog::Detach(ctx, base, dialog, widget);
   __imp__sub_821988D0(ctx, base);
   if (!pvz::MouseOwnsInput() && manager && pvz::guest::LiveWidget(base, manager, return_focus))
     Call(ctx, base, sub_824A5F48, {manager, return_focus});
@@ -1256,11 +1258,11 @@ REX_HOOK_RAW(sub_82198720) {
   const auto dialog = ctx.r3.u32;
   if (const auto found = buttons.find(dialog); found != buttons.end()) {
     CancelCapture(found->second);
-    for (auto widget : AddedWidgets(found->second)) {
-      if (Read(base, widget + 0x24) == dialog) Call(ctx, base, sub_824930D0, {dialog, widget});
-      Call(ctx, base, sub_82187918, {widget, 1});
-    }
+    auto widgets = AddedWidgets(found->second);
     buttons.erase(found);
+    for (auto& widget : widgets) pvz::dialog::Remove(ctx, base, dialog, widget);
+    if (rex::cvar::Query<bool>("pvz_input_trace"))
+      REXLOG_INFO("PvZ settings destroyed remaining {}", buttons.size());
     if (rex::cvar::Query<bool>("pvz_input_trace")) REXLOG_INFO("PvZ in-game mouse setting destroyed");
   }
   __imp__sub_82198720(ctx, base);
@@ -1269,6 +1271,7 @@ REX_HOOK_RAW(sub_82198720) {
 // Settings button on the first update, after the dialog has built its focus graph.
 static thread_local bool open_pc_page = false;
 void pvz::OpenPcSettings(PPCContext& ctx, uint8_t* base, uint32_t menu) {
+  dialog::TraceModal trace(base, Read(base, menu + 0x20), "F4");
   open_pc_page = true;
   Call(ctx, base, sub_821C0630, {menu + 0xD4, 5u});
   open_pc_page = false;
