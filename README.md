@@ -74,12 +74,12 @@ package or a disc image. The program reads them on first launch.
 
 1. Download the latest archive from [Releases](../../releases) and unpack it anywhere.
 2. Run `Start.bat`.
-3. The **Game Files** window appears. Choose either:
+3. In the system file picker, choose either of the following files.
    - the XBLA package from your Xbox storage (folder `584109FF\000D0000`), or
    - an Xbox 360 disc image (`.iso`) that contains the game.
-4. The files are checked and copied once. With a package, you are then asked whether it is
-   your purchased full version; trial and full version use the same package. A disc always
-   means the full game.
+4. After checking the package, the game asks whether you purchased the full version.
+   Choose Yes for Full, No for Trial or Cancel to exit without installing.
+   A disc image installs the full game automatically.
 
 Supported game build: TitleID `584109FF`, version `0.0.1.4`. Other builds are rejected,
 because the recompiled code is tied to this exact executable.

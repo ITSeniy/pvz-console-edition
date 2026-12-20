@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace pvz {
 struct GameEdition {
@@ -22,9 +23,18 @@ struct PackageCheck {
 };
 PackageCheck InspectGamePackage(const std::filesystem::path& package);
 bool GameFilesReady(const std::filesystem::path& game_data_root);
-// First-run import: checks the package, then extracts all of its files into
-// game_data_root. Nothing is written for an unsupported or damaged package.
-PackageCheck ImportGamePackage(const std::filesystem::path& package, const std::filesystem::path& game_data_root);
+// Keep the verified bytes until the player confirms the edition. Cancelling
+// at the prompt discards them without changing the existing installation.
+class GameImport {
+ public:
+  PackageCheck Prepare(const std::filesystem::path& package);
+  GameEdition Install(const std::filesystem::path& root, bool full) const;
+
+ private:
+  struct File { std::filesystem::path path; std::vector<unsigned char> content; };
+  std::vector<File> files_;
+  PackageCheck check_;
+};
 // Writes the import receipt (same format as scripts/import_game.py) and
 // re-evaluates the edition. Full needs the owner's full-copy declaration.
 GameEdition RecordImport(const std::filesystem::path& game_data_root, const std::string& package_sha256,

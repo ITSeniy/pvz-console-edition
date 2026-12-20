@@ -46,13 +46,18 @@ class FileBatch {
     return !e.existed || fs::copy_file(target, e.backup, ec);
   }
 
-  bool Commit() {
+  bool Commit() { return CommitIf([] { return true; }); }
+
+  // Keep the backups until the caller has verified the published files.
+  template <typename Verify>
+  bool CommitIf(Verify verify) {
     std::error_code ec;
     for (auto& e : entries_) {
       std::filesystem::rename(e.pending, e.target, ec);
       if (ec) return false;
       e.published = true;
     }
+    if (!verify()) return false;
     committed_ = true;
     return true;
   }

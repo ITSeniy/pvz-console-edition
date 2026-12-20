@@ -18,7 +18,6 @@
 #include "achievement_notifications.h"
 #include <rex/ui/overlay/achievement_notification.h>
 #include "achievement_catalog.h"
-#include "import_dialog.h"
 #include "game_edition.h"
 #include "pc_menus.h"
 #include "audio/audio_seam.h"
@@ -47,6 +46,7 @@
 #include <cstdio>
 #include <string>
 #include <sys/wait.h>
+#include <SDL3/SDL_messagebox.h>
 #endif
 
 std::jthread StartFrameCapture(rex::Runtime* runtime);
@@ -137,25 +137,22 @@ class PvzApp : public rex::ReXApp {
     // The GPU plugin (and its resolution_scale) is loaded now; the GPU reads
     // the scale when the runtime is constructed after this.
     pvz::ApplyRenderScale();
-    const bool force_import_preview = std::getenv("PVZ_TEST_IMPORT_DIALOG") != nullptr;
-    if ((!force_import_preview && pvz::GameFilesReady(defaults.game_data_root)) ||
-        !imgui_drawer()) {
+    if (!std::getenv("PVZ_TEST_IMPORT_DIALOG") && pvz::GameFilesReady(defaults.game_data_root))
       return defaults;
-    }
-    REXLOG_INFO("PvZ first-run import: {}", force_import_preview
-        ? "preview requested via PVZ_TEST_IMPORT_DIALOG"
-        : ("no game files in " + defaults.game_data_root.string()));
-    import_dialog_ = std::make_unique<ImportDialog>(imgui_drawer(), immediate_drawer(), app_context(),
-        defaults.game_data_root,
-        [this] { return ChooseGamePackageFile(); },
-        [this, defaults, resume = std::move(resume)] {
-          import_dialog_->Hide();
-          import_dialog_.reset();
-          resume(defaults);
-        },
-        [this] { if (window()) window()->RequestClose(); },
-        rex::cvar::Query<std::string>("pvz_import_answer"));
+
+    // The guest cannot draw until the XEX and its resources are installed.
+    // Enter the platform picker after the SDK starts pumping window events.
+    import_root_ = defaults.game_data_root;
+    resume_import_ = [defaults, resume = std::move(resume)] { resume(defaults); };
+    app_context().CallInUIThreadDeferred([this, alive = host_settings_alive_] {
+      if (*alive) BeginImport();
+    });
     return std::nullopt;
+  }
+  bool OnWindowCloseRequested() override {
+    // The SDK may exit directly from OnClosing without calling OnShutdown.
+    StopPackageWork();
+    return true;
   }
   void OnMouseMove(rex::ui::MouseEvent& event) override { CapturePointer(event); }
   void OnWindowPixelSizeChanged(uint32_t pixel_width, uint32_t pixel_height) override {
@@ -289,6 +286,7 @@ class PvzApp : public rex::ReXApp {
     }
   }
   void OnShutdown() override {
+    StopPackageWork();
     achievement_preview_.request_stop();
     if (achievement_preview_.joinable()) achievement_preview_.join();
     if (runtime() && runtime()->kernel_state())
@@ -300,12 +298,10 @@ class PvzApp : public rex::ReXApp {
     pvz::net::Shutdown();
     pvz::io::ShutdownIoSeam();
     pvz::StopHitchProfiler();
-    host_settings_alive_->store(false);
     pvz::SetHostSettingsCallback({});
     pvz::SetHostMenuCallback({});
     pvz::SetStartupFadeCallback({});
     startup_fade_.reset();
-    if (import_dialog_) { import_dialog_->Hide(); import_dialog_.reset(); }
 #ifdef _WIN32
     if (!display_device_.empty()) ChangeDisplaySettingsExW(display_device_.c_str(), nullptr, nullptr, 0, nullptr);
 #endif
@@ -333,9 +329,113 @@ class PvzApp : public rex::ReXApp {
   std::optional<bool> applied_vsync_;
   bool icon_applied_ = false;
   std::unique_ptr<StartupFadeOverlay> startup_fade_;
-  std::unique_ptr<ImportDialog> import_dialog_;
+  std::jthread package_worker_;
+  std::filesystem::path import_root_;
+  std::function<void()> resume_import_;
+
+  void StopPackageWork() {
+    host_settings_alive_->store(false);
+    if (package_worker_.joinable()) package_worker_.join();
+  }
+
+  // The worker never waits on the UI. A close can join it even during a
+  // publication, and queued completions cannot resume a closing app.
+  template <typename Work, typename Done>
+  void RunPackageWork(Work work, Done done) {
+    package_worker_ = std::jthread([this, alive = host_settings_alive_, work, done] {
+      auto result = work();
+      if (!*alive) return;
+      app_context().CallInUIThreadDeferred([alive, done, result = std::move(result)] {
+        if (*alive) done(result);
+      });
+    });
+  }
+
+  enum class Choice { Cancel, Yes, No };
+  Choice ImportPrompt(const std::string& message, bool retry) {
+    constexpr auto title = "Plants vs. Zombies - Game files";
+#ifdef _WIN32
+    const auto owner = static_cast<HWND>(window()->GetNativeWindowHandle());
+    const int answer = MessageBoxA(owner, message.c_str(), title, retry ?
+        MB_RETRYCANCEL | MB_ICONERROR : MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
+    if (answer == IDYES || answer == IDRETRY) return Choice::Yes;
+    if (answer == IDNO) return Choice::No;
+#else
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
+        {0, 1, retry ? "Retry" : "Yes, Full"},
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 2, "No, Trial"}};
+    SDL_MessageBoxData dialog{retry ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION,
+        nullptr, title, message.c_str(), retry ? 2 : 3, buttons, nullptr};
+    int answer = 0;
+    if (SDL_ShowMessageBox(&dialog, &answer)) {
+      if (answer == 1) return Choice::Yes;
+      if (answer == 2) return Choice::No;
+    } else REXLOG_ERROR("PvZ first-run prompt unavailable. Use --pvz_import_answer=full or trial.");
+#endif
+    return Choice::Cancel;
+  }
+
+  void ImportFailed(const std::string& error) {
+    REXLOG_ERROR("PvZ first-run import failed: {}", error);
+    if (rex::cvar::Query<std::string>("pvz_import_answer").empty() &&
+        ImportPrompt(error, true) == Choice::Yes) {
+      app_context().CallInUIThreadDeferred([this, alive = host_settings_alive_] {
+        if (*alive) BeginImport();
+      });
+      return;
+    }
+    window()->RequestClose();
+  }
+
+  void BeginImport() {
+    const auto answer = rex::cvar::Query<std::string>("pvz_import_answer");
+    if (!answer.empty() && answer != "full" && answer != "trial" && answer != "cancel") {
+      ImportFailed("Use full, trial or cancel for --pvz_import_answer.");
+      return;
+    }
+    if (!answer.empty() && rex::cvar::Query<std::string>("pvz_unlock_package").empty()) {
+      ImportFailed("Specify the file with --pvz_unlock_package.");
+      return;
+    }
+    std::string error;
+    const auto package = ChooseGamePackageFile(error);
+    if (!error.empty()) { ImportFailed(error); return; }
+    if (package.empty()) { window()->RequestClose(); return; }
+    window()->SetTitle("Plants vs. Zombies - Checking game files...");
+    REXLOG_INFO("PvZ first-run import: checking game package");
+    auto setup = std::make_shared<pvz::GameImport>();
+    RunPackageWork([setup, package] { return setup->Prepare(package); },
+        [this, setup, answer](const pvz::PackageCheck& check) {
+      if (!check.ok) { ImportFailed(check.error); return; }
+      Choice choice = Choice::Yes;
+      if (answer == "cancel") choice = Choice::Cancel;
+      else if (!check.disc) {
+        if (answer.empty()) choice = ImportPrompt(
+            "Did you purchase the full Xbox LIVE Arcade version of Plants vs. Zombies?\n\n"
+            "Choose Yes for the full game or No to play the trial. You can unlock the full game later "
+            "from the main menu. Cancel exits without installing.", false);
+        else if (answer == "trial") choice = Choice::No;
+      }
+      if (choice == Choice::Cancel) {
+        REXLOG_INFO("PvZ first-run import cancelled");
+        window()->RequestClose();
+        return;
+      }
+      window()->SetTitle("Plants vs. Zombies - Installing game files...");
+      REXLOG_INFO("PvZ first-run import: installing {}", check.disc ? "disc" : "XBLA");
+      RunPackageWork([setup, root = import_root_, choice] { return setup->Install(root, choice == Choice::Yes); },
+          [this](const pvz::GameEdition& edition) {
+        if (!edition.receipt_written) { ImportFailed(edition.reason); return; }
+        REXLOG_INFO("PvZ first-run import: {} ({})", edition.full ? "full" : "trial", edition.reason);
+        auto resume = std::move(resume_import_);
+        resume();
+      });
+    });
+  }
+
   // XBLA package file chosen by the player (or pvz_unlock_package in replays).
-  std::filesystem::path ChooseGamePackageFile() {
+  std::filesystem::path ChooseGamePackageFile(std::string& error) {
     std::filesystem::path package = rex::cvar::Query<std::string>("pvz_unlock_package");
 #ifdef _WIN32
     if (package.empty() && window()) {
@@ -351,11 +451,13 @@ class PvzApp : public rex::ReXApp {
       // The game may hide the Windows cursor; the dialog needs it.
       window()->SetCursorVisibility(rex::ui::Window::CursorVisibility::kVisible);
       if (GetOpenFileNameW(&dialog)) package = file.data();
+      else if (CommDlgExtendedError()) error = "Cannot open the file picker. Use --pvz_unlock_package=<file>.";
       if (runtime()) ApplyHostSettings();
     }
 #else
     if (package.empty() && window()) {
       window()->SetCursorVisibility(rex::ui::Window::CursorVisibility::kVisible);
+      error = "Install zenity or kdialog, or specify the file with --pvz_unlock_package=<file>.";
       for (const char* command : {
           "zenity --file-selection --title='Choose your Plants vs. Zombies package or Xbox 360 disc image' 2>/dev/null",
           "kdialog --getopenfilename . 2>/dev/null"}) {
@@ -365,7 +467,9 @@ class PvzApp : public rex::ReXApp {
         for (int c; (c = std::fgetc(pipe)) != EOF;) chosen += static_cast<char>(c);
         const int status = pclose(pipe);
         // 127: this picker is not installed. Any other status is the player's answer.
-        if (status == -1 || (WIFEXITED(status) && WEXITSTATUS(status) == 127)) continue;
+        if (status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) > 1) continue;
+        error.clear();
+        if (WEXITSTATUS(status) == 1) break;
         if (!chosen.empty() && chosen.back() == '\n') chosen.pop_back();
         package = chosen;
         break;
@@ -381,26 +485,26 @@ class PvzApp : public rex::ReXApp {
   // assets), the package is picked and checked here, off the UI thread.
   void ChooseGamePackage() {
     const auto root = runtime()->game_data_root();
-    if (const auto imported = pvz::ImportedPackageSha256(root); !imported.empty()) {
-      std::thread([root, imported] {
-        const auto edition = pvz::RecordImport(root, imported, true);
-        REXLOG_INFO("PvZ in-game unlock receipt: {} ({})", edition.full ? "full" : "trial", edition.reason);
-        pvz::PostUnlockResult({edition.full, edition.full ? std::string{} :
-            "The game files changed since they were imported. Import the game again."});
-      }).detach();
-      return;
+    const auto imported = pvz::ImportedPackageSha256(root);
+    std::string error;
+    std::filesystem::path package;
+    if (imported.empty()) {
+      package = ChooseGamePackageFile(error);
+      if (package.empty()) { pvz::PostUnlockResult({false, error}); return; }
     }
-    const auto package = ChooseGamePackageFile();
-    if (package.empty()) { pvz::PostUnlockResult({}); return; }
-    REXLOG_INFO("PvZ checking game package for the in-game unlock");
-    std::thread([package, root] {
-      const auto check = pvz::InspectGamePackage(package);
-      if (!check.ok) { pvz::PostUnlockResult({false, check.error}); return; }
-      const auto edition = pvz::RecordFullEdition(root, check.package_sha256);
-      REXLOG_INFO("PvZ in-game unlock receipt: {} ({})", edition.full ? "full" : "trial", edition.reason);
-      pvz::PostUnlockResult({edition.full, edition.full ? std::string{} :
-          "The game files of this installation do not match the package. Import the game again."});
-    }).detach();
+    RunPackageWork([root, imported, package]() -> pvz::UnlockResult {
+      auto hash = imported;
+      if (hash.empty()) {
+        const auto check = pvz::InspectGamePackage(package);
+        if (!check.ok) return {false, check.error};
+        hash = check.package_sha256;
+      }
+      const auto edition = pvz::RecordFullEdition(root, hash);
+      REXLOG_INFO("PvZ in-game unlock receipt: {}", edition.reason);
+      if (edition.full) return {true, {}};
+      return {false, pvz::GameFilesReady(root) ? "The import receipt cannot be written to the game folder." :
+          "The game files changed. Import the game again."};
+    }, pvz::PostUnlockResult);
   }
   void ApplyHostSettings() {
     if (!window()) return;

@@ -113,6 +113,7 @@ pvz::GameEdition pvz::EvaluateGameEdition(const std::filesystem::path& root, boo
 
 namespace {
 struct PackageFailure { std::string message; };
+constexpr size_t kMaxPackageBytes = 128u * 1024 * 1024;
 constexpr const char* kDamaged = "This game package is damaged.";
 constexpr const char* kUnsupportedType = "This package type is not supported.";
 [[noreturn]] void Fail(const char* message) { throw PackageFailure{message}; }
@@ -183,6 +184,7 @@ std::optional<std::vector<unsigned char>> ReadDiscPackage(std::ifstream& input) 
   };
   walk(le32(descriptor.data()), le32(descriptor.data() + 4), {}, 0);
   if (!found.size) Fail("This disc does not contain Plants vs. Zombies.");
+  if (found.size > kMaxPackageBytes) Fail(kUnsupportedType);
   auto package = read(base + uint64_t(found.sector) * kSector, found.size);
   if (package.size() != found.size) Fail(kDamaged);
   return package;
@@ -196,8 +198,14 @@ StfsPackage ReadPackage(const std::filesystem::path& package) {
     result.disc = true;
   } else {
     input.clear();
+    // Supported STFS layout is limited to 170 * 170 blocks. Avoid reading
+    // an entire multi-GB image when the disc descriptor is missing.
+    input.seekg(0, std::ios::end);
+    const std::streamoff size = input.tellg();
+    if (size < 0 || uint64_t(size) > kMaxPackageBytes) Fail(kUnsupportedType);
     input.seekg(0);
-    result.data.assign(std::istreambuf_iterator<char>(input), {});
+    result.data.resize(static_cast<size_t>(size));
+    if (!input.read(reinterpret_cast<char*>(result.data.data()), size)) Fail(kDamaged);
   }
   const auto& data = result.data;
   if (data.size() < 4 || (std::memcmp(data.data(), "LIVE", 4) && std::memcmp(data.data(), "PIRS", 4)))
@@ -242,6 +250,7 @@ void VisitPackage(const std::vector<unsigned char>& data, Visit&& visit) {
     return data.data() + start;
   };
   std::vector<std::filesystem::path> paths;
+  uint64_t remaining_bytes = uint64_t(total_blocks) * 0x1000;
   std::vector<bool> seen_table(total_blocks);
   uint32_t table_block = le(0x37E, 3);
   for (uint32_t t = 0, tables = le(0x37C, 2); t < tables; ++t) {
@@ -252,6 +261,7 @@ void VisitPackage(const std::vector<unsigned char>& data, Visit&& visit) {
     for (size_t at = 0; at < 0x1000; at += 0x40) {
       const auto* entry = table + at;
       if (!entry[0]) break;
+      if ((entry[40] & 0x3F) > 40) Fail(kDamaged);
       const std::string name(reinterpret_cast<const char*>(entry), entry[40] & 0x3F);
       if (name.empty() || name == "." || name == ".." || name.find_first_of(std::string("\\/:\0", 4)) != std::string::npos)
         Fail(kDamaged);
@@ -265,6 +275,8 @@ void VisitPackage(const std::vector<unsigned char>& data, Visit&& visit) {
         uint32_t remaining = (uint32_t(entry[52]) << 24) | (entry[53] << 16) | (entry[54] << 8) | entry[55];
         uint32_t block = entry[47] | (entry[48] << 8) | (entry[49] << 16);
         std::vector<bool> seen(total_blocks);
+        if (remaining > remaining_bytes) Fail(kDamaged);
+        remaining_bytes -= remaining;
         item.content.reserve(remaining);
         while (remaining) {
           if (block >= total_blocks || seen[block]) Fail(kDamaged);
@@ -277,7 +289,7 @@ void VisitPackage(const std::vector<unsigned char>& data, Visit&& visit) {
           block = next;
         }
       }
-      visit(item);
+      visit(std::move(item));
     }
     table_block = next_table;
   }
@@ -327,46 +339,30 @@ bool pvz::GameFilesReady(const std::filesystem::path& root) {
   }
 }
 
-pvz::PackageCheck pvz::ImportGamePackage(const std::filesystem::path& package, const std::filesystem::path& root) {
+pvz::PackageCheck pvz::GameImport::Prepare(const std::filesystem::path& package) {
+  files_.clear();
+  check_ = {};
   try {
     const auto read = ReadPackage(package);
-    // Verify everything in memory first; the destination is touched only
-    // for a supported, undamaged package.
-    std::vector<StfsEntry> entries;
     std::array<std::string, kGameContentHashes.size()> found;
-    VisitPackage(read.data, [&](const StfsEntry& item) {
+    VisitPackage(read.data, [&](StfsEntry&& item) {
       RecordContent(found, item);
-      entries.push_back(item);
+      if (!item.directory) files_.push_back({std::move(item.path), std::move(item.content)});
     });
     CheckContent(found);
-    std::error_code error;
-    std::filesystem::create_directories(root, error);
-    if (error) Fail("The game folder cannot be created.");
-    const auto destination = std::filesystem::weakly_canonical(root, error);
-    if (error) Fail("The game folder cannot be created.");
-    // A fresh install only becomes launchable after every other file is in place.
-    std::stable_partition(entries.begin(), entries.end(),
-        [](const auto& item) { return item.path != "default.xex"; });
-    io::FileBatch batch;
-    for (const auto& item : entries) {
-      const auto target = (destination / item.path).lexically_normal();
-      const auto relative = target.lexically_relative(destination);
-      if (relative.empty() || *relative.begin() == "..") Fail(kDamaged);
-      if (item.directory) continue;
-      if (!batch.Stage(target, item.content.data(), item.content.size()))
-        Fail("The game files cannot be written to the game folder.");
-    }
-    if (!batch.Commit()) Fail("The game files cannot be installed.");
-    return {true, {}, read.sha256, read.disc};
+    check_ = {true, {}, read.sha256, read.disc};
   } catch (const PackageFailure& failure) {
-    return {false, failure.message};
+    check_.error = failure.message;
   } catch (const std::exception&) {
-    return {false, "This file cannot be read."};
+    check_.error = "This file cannot be read.";
   }
+  return check_;
 }
 
-pvz::GameEdition pvz::RecordImport(const std::filesystem::path& root, const std::string& package_sha256,
-    bool owner_confirmed_full, bool disc) {
+namespace {
+bool StageReceipt(pvz::io::FileBatch& batch, const std::filesystem::path& root,
+                  const std::string& package_sha256, bool owner_confirmed_full, bool disc) {
+  using namespace pvz;
   // Same receipt as scripts/import_game.py: hashes only, no private path.
   std::string receipt = "schema_version = 1\n";
   receipt += "title_id = \"" + std::string(kTitleId) + "\"\n";
@@ -375,18 +371,53 @@ pvz::GameEdition pvz::RecordImport(const std::filesystem::path& root, const std:
   receipt += std::string("owner_confirmed_full_copy = ") + (owner_confirmed_full ? "true" : "false") + "\n\n[files]\n";
   for (const auto& [name, hash] : kGameContentHashes)
     receipt += "\"" + std::string(name) + "\" = \"" + std::string(hash) + "\"\n";
-  std::error_code error;
-  const auto marker = root / ".pvz-import.toml", pending = root / ".pvz-import.toml.pending";
-  if (std::filesystem::is_symlink(marker, error)) return {false, "import receipt must not be a symbolic link"};
-  std::filesystem::remove(pending, error);
-  {
-    std::ofstream output(pending, std::ios::binary | std::ios::trunc);
-    if (!(output << receipt) || !output.flush()) return {false, "cannot write the import receipt"};
+  return batch.Stage(root / ".pvz-import.toml", receipt.data(), receipt.size());
+}
+
+constexpr auto kReceiptError = "The import receipt cannot be written to the game folder.";
+}
+
+pvz::GameEdition pvz::GameImport::Install(const std::filesystem::path& root, bool full) const {
+  if (!check_.ok) return {false, "Choose a valid game package."};
+  full = full || check_.disc;
+  try {
+    namespace fs = std::filesystem;
+    const auto destination = fs::weakly_canonical(fs::absolute(root));
+    io::FileBatch batch;
+    // Publish the launchable XEX last. Failure anywhere, including the
+    // receipt or final content check, rolls back the whole batch.
+    const File* xex = nullptr;
+    for (const auto& file : files_) {
+      if (file.path == "default.xex") { xex = &file; continue; }
+      const auto target = destination / file.path;
+      if (fs::weakly_canonical(target.parent_path()) != target.parent_path() ||
+          !batch.Stage(target, file.content.data(), file.content.size()))
+        return {false, "The game files cannot be written to the game folder."};
+    }
+    if (!StageReceipt(batch, destination, check_.package_sha256, full, check_.disc))
+      return {false, kReceiptError};
+    if (!xex || !batch.Stage(destination / xex->path, xex->content.data(), xex->content.size()) ||
+        !batch.CommitIf([&] {
+          return GameFilesReady(destination) && ImportedPackageSha256(destination) == check_.package_sha256 &&
+                 EvaluateGameEdition(destination).full == full;
+        })) return {false, "The game files could not be installed or verified."};
+    return {full, "verified game import", true};
+  } catch (const std::exception&) {
+    return {false, "The game folder cannot be accessed."};
   }
-  std::filesystem::rename(pending, marker, error);
-  if (error) return {false, "cannot write the import receipt"};
-  auto result = EvaluateGameEdition(root);
-  result.receipt_written = true;
+}
+
+pvz::GameEdition pvz::RecordImport(const std::filesystem::path& root, const std::string& package_sha256,
+    bool owner_confirmed_full, bool disc) {
+  io::FileBatch batch;
+  if (!StageReceipt(batch, root, package_sha256, owner_confirmed_full, disc)) return {false, kReceiptError};
+  GameEdition result{false, kReceiptError};
+  batch.CommitIf([&] {
+    result = EvaluateGameEdition(root);
+    result.receipt_written = result.full == owner_confirmed_full &&
+        ImportedPackageSha256(root) == package_sha256 && (result.full || GameFilesReady(root));
+    return result.receipt_written;
+  });
   return result;
 }
 

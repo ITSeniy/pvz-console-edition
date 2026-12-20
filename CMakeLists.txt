@@ -88,7 +88,6 @@ set(PVZ_SOURCES
     src/net/nat_traversal.cpp
     src/net/lobby.cpp
     src/net/net_lobby_ui.cpp
-    src/ui/pvz_ui_assets.cpp
     src/windows_identity.cpp
     src/display_sync.cpp
     src/game_settings.cpp

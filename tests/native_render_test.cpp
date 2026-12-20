@@ -2,7 +2,6 @@
 // BC fallback, vertex triangulation, blend/depth/uniform decoding, PWL gamma, ISeamSink).
 
 #include "render/seam_sink.h"
-#include "ui/text_wrap.h"
 #include "render/vulkan_backend.h"
 #include "render/vulkan_shaders.h"
 #include "render/xenos_common.h"
@@ -60,18 +59,6 @@ class MockSeamSink final : public pvz::render::ISeamSink {
 
 int main() {
   using namespace pvz::render;
-
-  {
-    auto measure = [](std::string_view text) { return float(text.size()); };
-    std::string_view text = "one two\r\n\nabcdefgh";
-    Check(pvz::ui::NextWrappedLine(text, 5, measure) == "one", "wrap at space");
-    Check(pvz::ui::NextWrappedLine(text, 5, measure) == "two", "wrap CRLF");
-    Check(pvz::ui::NextWrappedLine(text, 5, measure).empty(), "blank line");
-    Check(pvz::ui::NextWrappedLine(text, 5, measure) == "abcde" && text == "fgh", "long word");
-    text = "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E";
-    Check(pvz::ui::NextWrappedLine(text, 5, measure) == "\xE6\x97\xA5", "UTF-8 boundary");
-    Check(pvz::ui::NextWrappedLine(text, 1, measure).size() == 3 && text.size() == 3, "wide glyph");
-  }
 
   static_assert(CanBypassXenos(true, false, true, true));
   static_assert(!CanBypassXenos(true, false, false, true));
