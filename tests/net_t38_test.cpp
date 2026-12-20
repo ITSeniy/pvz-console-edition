@@ -10,6 +10,7 @@
 
 #include "net/lan_discovery.h"
 #include "net/lobby_lookup.h"
+#include "net/lobby_form.h"
 #include "net/nat_traversal.h"
 #include "net/net_protocol.h"
 #include "net/udp_socket.h"
@@ -76,6 +77,23 @@ void TestLanLoopback() {
     Check(games[0].game_port == 5555, "discovered game port");
     Check(games[0].name == "loopback host", "discovered game name");
   }
+  advertiser.Stop();
+  Check(discovery.Start(0, &error) && discovery.Poll(0).empty(), "refresh forgets stale games");
+}
+
+void TestLobbyForm() {
+  using namespace pvz::net;
+  LobbySettings settings;
+  Check(SetField(settings, Field::Port, "65535"), "maximum host port");
+  for (auto value : {"65536", "0", "12a", "-1", ""})
+    Check(!SetField(settings, Field::Port, value) && settings.port == 65535, "reject invalid port");
+  Check(SetField(settings, Field::Bind, "0"), "automatic bind");
+  Check(SetField(settings, Field::Steam, "76561198000000000"), "Steam ID");
+  Check(!SetField(settings, Field::Steam, "18446744073709551616"), "overflowing ID");
+  Check(!SetField(settings, Field::Room, std::string(32, 'a')), "room limit");
+  Check(SetField(settings, Field::Relay, "server.example:27115"), "relay endpoint");
+  for (auto value : {"localhost", ":80", "abc:0", "server:70000", "a b:80", "a:5:4"})
+    Check(!SetField(settings, Field::Address, value), "malformed address");
 }
 
 void TestLobbyLookup() {
@@ -313,6 +331,7 @@ void TestHostUnlockProfileBlocksRoundTrip() {
 int main() {
   TestLanSerialization();
   TestLanLoopback();
+  TestLobbyForm();
   TestLobbyLookup();
   TestStunRoundTrip();
   TestUdpPunchLoopback();

@@ -1,10 +1,13 @@
 #include "net/lobby.h"
+#include "net/lobby_input.h"
 #include <rex/hook.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include "guest_memory.h"
+#include "guest_call.h"
 #include "native/render_trace.h"
 #include "net/net_input_bridge.h"
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <cmath>
@@ -57,6 +60,7 @@ const ClockOverride& DeterministicClock() {
 }
 
 REX_EXTERN(__imp__sub_824943A0);
+REX_EXTERN(__imp__sub_825F9810);
 REX_EXTERN(__imp__sub_8247FFC0);
 REX_EXTERN(__imp__sub_824AC4C0);
 REX_EXTERN(__imp__sub_82478108);
@@ -111,17 +115,36 @@ REX_HOOK_RAW(sub_824752F0) {
   if (!locked && !pvz::net::IsSessionActive()) __imp__sub_824752F0(ctx, base);
 }
 
+namespace {
+// MainMenu::Update and UpdateCrow use timers started before F9. Continue
+// those cosmetic draws on the pre-connect MT stream. Keep the game's
+// generator and range wrappers, and leave the synchronized stream untouched.
+thread_local std::array<uint8_t, 0x9C4> menu_rng;
+thread_local bool separate_menu_rng = false;
+constexpr uint32_t kGlobalMt = 0x828924E8;
+}  // namespace
+
 // MT global wrappers 82494370/80/90 use 828924E8. Trace the actual generator,
 // including calls made by a background guest thread; never change its return.
 REX_HOOK_RAW(sub_824AC4C0) {
   static const auto path = REXCVAR_GET(pvz_replay_rng_trace);
   const auto rng = ctx.r3.u32;
-  if (path.empty() || rng != 0x828924E8) { __imp__sub_824AC4C0(ctx, base); return; }
+  const bool local_menu = separate_menu_rng && pvz::net::IsSessionActive();
+  if ((path.empty() && !local_menu) || rng != kGlobalMt) { __imp__sub_824AC4C0(ctx, base); return; }
   const auto step = pvz::replay_step.load();
   const auto caller = uint32_t(ctx.lr);
   // Both MT range wrappers save their caller LR at sp+0x58 (0x60 frame).
   const auto outer = caller == 0x824AC610 || caller == 0x824AC688 ?
       pvz::guest::Read(base, ctx.r1.u32 + 0x58) : caller;
+  if (local_menu && (outer == 0x821C3568 || outer == 0x821C3638 ||
+                     outer == 0x821C3774 || outer == 0x821C3808 || outer == 0x821C3B38)) {
+    const auto temp = ctx.r1.u32 - 0xA00;
+    std::memcpy(base + temp, menu_rng.data(), menu_rng.size());
+    ctx.r3.u64 = pvz::GuestCall<0xB00>(ctx, base, __imp__sub_824AC4C0, temp);
+    std::memcpy(menu_rng.data(), base + temp, menu_rng.size());
+    return;
+  }
+  if (path.empty()) { __imp__sub_824AC4C0(ctx, base); return; }
   const auto before = pvz::guest::Read(base, rng + 0x9C0);
   __imp__sub_824AC4C0(ctx, base);
   static std::mutex mutex;
@@ -170,7 +193,8 @@ REX_HOOK_RAW(sub_8247FFC0) {
   static const bool locked = REXCVAR_GET(pvz_replay_frame_locked);
   static const bool record = REXCVAR_GET(pvz_replay_record_steps);
   pvz::net::PumpLobby();
-  const bool net = pvz::net::IsSessionActive();
+  // Finish unwinding the local setup dialog before synchronizing tick zero.
+  const bool net = pvz::net::IsSessionActive() && !pvz::net::lobby_modal;
   const auto app = ctx.r3.u32;
   const bool updates = base[app + 0x5A7] == 0;
   if (net && !updates) pvz::net::ServicePausedDisconnect();
@@ -179,6 +203,16 @@ REX_HOOK_RAW(sub_8247FFC0) {
   if ((locked || record || net || DeterministicClock().enabled) && updates) {
     step = pvz::replay_step.fetch_add(1);
     if (locked) pvz::ReplayLogicalStep(step);
+    if (net && pvz::net::TakeLobbySeed()) {
+      // F9 connects after both games have already seeded their local RNGs.
+      // Reset both at the same tick boundary, after the setup dialog unwinds.
+      separate_menu_rng = true;
+      std::memcpy(menu_rng.data(), base + kGlobalMt, menu_rng.size());
+      const auto seed = pvz::net::SessionSeed();
+      pvz::GuestCall(ctx, base, __imp__sub_824943A0, seed);
+      pvz::GuestCall(ctx, base, __imp__sub_825F9810, seed);
+      REXLOG_INFO("PvZ lobby synchronized seed {}", seed);
+    }
     if (net) tick = pvz::net::OnBeforeLogicalTick(base);
   }
   __imp__sub_8247FFC0(ctx, base);

@@ -101,6 +101,15 @@ int main() {
   check(pvz::net::lobby_visible.load());
   driver.OnKeyDown(lobby); driver.OnKeyUp(lobby);
   check(!pvz::net::lobby_visible.load());
+  pvz::net::session_active = true;
+  driver.OnKeyDown(lobby); driver.OnKeyUp(lobby);
+  driver.OnKeyDown(one); driver.OnKeyUp(one);
+  check(published_keys.size() == 1 && !pvz::net::stop_requested);
+  auto disconnect = key_event(rex::ui::VirtualKey::kD);
+  driver.OnKeyDown(disconnect); driver.OnKeyUp(disconnect);
+  check(pvz::net::stop_requested && !pvz::net::lobby_visible);
+  pvz::net::stop_requested = false;
+  pvz::net::session_active = false;
   pvz::ResetKeyBindings();
   // The configurable achievement shortcut toggles once, even on auto-repeat.
   rex::ui::RegisterBind("bind_achievements", "F7", "Achievements", [] {});

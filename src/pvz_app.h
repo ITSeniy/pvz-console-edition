@@ -25,8 +25,8 @@
 #include "audio/native_audio.h"
 #include "io/io_seam.h"
 #include "net/net_input_bridge.h"
-#include "net/net_lobby_ui.h"
 #include "net/lobby.h"
+#include "net/net_lobby_ui.h"
 #include "render/native_renderer.h"
 #include <rex/ui/graphics_provider.h>
 #include <rex/ui/imgui_dialog.h>
@@ -190,6 +190,9 @@ class PvzApp : public rex::ReXApp {
     if (pvz::audio::IsNativeAudioEnabled()) {
       pvz::audio::NativeAudioEngine::Instance().Initialize();
     }
+#ifdef _WIN32
+    pvz::net::SetLobbyWindow(window()->GetNativeWindowHandle());
+#endif
     pvz::SetHostSettingsCallback([this, alive = host_settings_alive_] {
       if (!alive->load()) return;
       app_context().CallInUIThreadDeferred([this, alive] {
@@ -210,7 +213,6 @@ class PvzApp : public rex::ReXApp {
       else app_context().CallInUIThreadDeferred(show);
     });
     if (imgui_drawer()) {
-      net_lobby_ = std::make_unique<NetLobbyDialog>(imgui_drawer());
       startup_fade_ = std::make_unique<StartupFadeOverlay>(imgui_drawer());
       pvz::SetStartupFadeCallback([this, alive = host_settings_alive_](uint32_t duration_ms) {
         if (alive->load() && startup_fade_) startup_fade_->Trigger(duration_ms);
@@ -291,6 +293,9 @@ class PvzApp : public rex::ReXApp {
     if (achievement_preview_.joinable()) achievement_preview_.join();
     if (runtime() && runtime()->kernel_state())
       pvz::achievements::notices.Unsubscribe(achievements());
+#ifdef _WIN32
+    pvz::net::SetLobbyWindow(nullptr);
+#endif
     pvz::net::StopLobby();
     pvz::net::Shutdown();
     pvz::io::ShutdownIoSeam();
@@ -300,7 +305,6 @@ class PvzApp : public rex::ReXApp {
     pvz::SetHostMenuCallback({});
     pvz::SetStartupFadeCallback({});
     startup_fade_.reset();
-    if (net_lobby_) { net_lobby_->Hide(); net_lobby_.reset(); }
     if (import_dialog_) { import_dialog_->Hide(); import_dialog_.reset(); }
 #ifdef _WIN32
     if (!display_device_.empty()) ChangeDisplaySettingsExW(display_device_.c_str(), nullptr, nullptr, 0, nullptr);
@@ -328,7 +332,6 @@ class PvzApp : public rex::ReXApp {
   std::wstring display_device_;
   std::optional<bool> applied_vsync_;
   bool icon_applied_ = false;
-  std::unique_ptr<NetLobbyDialog> net_lobby_;
   std::unique_ptr<StartupFadeOverlay> startup_fade_;
   std::unique_ptr<ImportDialog> import_dialog_;
   // XBLA package file chosen by the player (or pvz_unlock_package in replays).

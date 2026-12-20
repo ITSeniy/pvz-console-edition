@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'coop', 'versus', 'dualmouse', 'diffprofile', 'relay', 'desync', 'profileguard')]
+    [ValidateSet('all', 'coop', 'versus', 'dualmouse', 'diffprofile', 'relay', 'desync', 'profileguard', 'lobby')]
     [string]$Scenario = 'all',
     [uint32]$Delay = 3,
     [uint32]$HashInterval = 1,
@@ -31,6 +31,74 @@ function Get-ClientSaveSnapshot([string]$Directory) {
             $hash = (Get-FileHash -LiteralPath $_.FullName).Hash
             "$($_.FullName) $($_.LastWriteTimeUtc.Ticks) $hash"
         }
+}
+
+# Exercise the UI after the guest has already loaded a profile. No CLI host,
+# join, seed or clock flags: both games must negotiate twice through F9.
+function Invoke-LobbyReplay {
+    param([string[]]$Names)
+    $processes = @{}
+    $logs = @{}
+    try {
+        foreach ($name in $Names) {
+            $dir = Join-Path $runRoot $name
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            Copy-Item -LiteralPath $baselineUser -Destination "$dir/user" -Recurse
+            if ($name -eq 'join') { $before = @(Get-ClientSaveSnapshot "$dir/user") }
+            $logs[$name] = "$dir/play.log"
+            $arguments = @('--game_data_root=assets', "--user_data_root=$dir/user", "--cache_root=$dir/cache",
+                "--log_file=$dir/play.log", '--log_flush_interval=1', '--pvz_skip_intro=true',
+                '--pvz_input_trace=true', '--pvz_pause_on_focus_loss=false', '--pvz_mouse_cursor=true',
+                '--pvz_replay_controller=true', '--pvz_net_hash_interval=1', "--pvz_net_desync_dump=$dir/desync.json",
+                "--pvz_input_replay=tests/replays/lobby_$name.csv")
+            $processes[$name] = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -WindowStyle Hidden
+        }
+        $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+        foreach ($name in $Names) {
+            do {
+                Start-Sleep -Milliseconds 250
+                if ($processes[$name].HasExited -or (Get-Date) -gt $deadline) {
+                    throw "Lobby $name exited early or timed out. See $runRoot"
+                }
+            } until ((Test-Path $logs[$name]) -and (Select-String -Quiet -LiteralPath $logs[$name] -Pattern 'PvZ replay completed'))
+        }
+    } finally {
+        foreach ($p in $processes.Values) {
+            if (!$p.HasExited) { [void]$p.CloseMainWindow() }
+        }
+        foreach ($p in $processes.Values) {
+            if (!$p.WaitForExit(6000)) { $p.Kill(); $p.WaitForExit() }
+        }
+    }
+    foreach ($name in $Names) {
+        $text = Get-Content -Raw -LiteralPath $logs[$name]
+        if ($processes[$name].ExitCode -ne 0 -or $text -match '\[critical\]|timed out|desync at|Unhandled guest') {
+            throw "Lobby $name failed. See $runRoot"
+        }
+        if ($name -eq 'setup') {
+            foreach ($pattern in @('rejected field', 'host waiting', 'cancelled', 'page 4', 'page 3')) {
+                if ($text -notmatch "PvZ lobby $pattern") { throw "Missing $pattern in $runRoot" }
+            }
+            if ([regex]::Matches($text, 'PvZ lobby closed').Count -ne 3) { throw "Dialog leak in $runRoot" }
+        } else {
+            if ([regex]::Matches($text, 'PvZ net summary:.*hashes=[1-9]\d+ desyncs=0').Count -ne 2) {
+                throw "Expected two clean connections in $runRoot"
+            }
+            $seeds = @([regex]::Matches($text, 'PvZ lobby synchronized seed \d+') | ForEach-Object { $_.Value })
+            if ($name -eq 'host') {
+                $hostSeeds = $seeds
+                if ([regex]::Matches($text, 'PvZ lobby status closed').Count -ne 2) { throw "F9 status failed" }
+            } elseif ($seeds.Count -ne 2 -or ($seeds -join ',') -ne ($hostSeeds -join ',')) {
+                throw "Session seeds differ in $runRoot"
+            }
+        }
+    }
+    if ($Names -contains 'join') {
+        $after = @(Get-ClientSaveSnapshot "$runRoot/join/user")
+        if ($before.Count -lt 3 -or (Compare-Object $before $after)) { throw "Client saves changed in $runRoot" }
+    }
+    Write-Host "PASS F9: $Names"
+    return @{ scenario = "lobby-$($Names[0])"; dir = $runRoot }
 }
 
 function Invoke-LoopbackScenario {
@@ -163,6 +231,10 @@ function Invoke-LoopbackScenario {
     $hostText = if (Test-Path $hostLog) { Get-Content $hostLog -Raw } else { '' }
     $clientText = if (Test-Path $clientLog) { Get-Content $clientLog -Raw } else { '' }
 
+    if ($Name -eq 'coop' -and ($hostText -notmatch 'PvZ lobby status opened' -or
+        $hostText -notmatch 'PvZ lobby status closed' -or $clientText -match 'PvZ lobby status opened')) {
+        throw "Local F9 status did not open and close exclusively on P1. See $dir"
+    }
     $hostSummary = ([regex]::Match($hostText, 'PvZ net summary:[^\r\n]+')).Value
     $clientSummary = ([regex]::Match($clientText, 'PvZ net summary:[^\r\n]+')).Value
     Write-Host "  Host exit=$hostExit | $hostSummary"
@@ -326,6 +398,11 @@ if ($Scenario -eq 'all' -or $Scenario -eq 'desync') {
 
 if ($Scenario -eq 'all' -or $Scenario -eq 'profileguard') {
     $results += Invoke-LoopbackScenario -Name 'profileguard' -Port 27371 -StateFrames 180 -ReplayP1 'tests/replays/net_loopback_profileguard_host.csv' -ReplayP2 'tests/replays/net_loopback_profileguard_client.csv'
+}
+
+if ($Scenario -eq 'lobby' -or $Scenario -eq 'all') {
+    $results += Invoke-LobbyReplay -Names @('setup')
+    $results += Invoke-LobbyReplay -Names @('host', 'join')
 }
 
 $reportPath = Join-Path $runRoot 'summary.json'

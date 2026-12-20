@@ -42,6 +42,11 @@
 # P1 presses Start (LET'S ROCK)
 3100,16,0,controller
 3106,0,0,controller
+# Only P1 opens local status. P2 keeps simulating the board.
+3310,120,0,key_down
+3315,120,0,key_up
+3410,120,0,key_down
+3415,120,0,key_up
 # On Board (kScenePlaying): P1 moves cursor and plants
 3450,8,0,controller
 3458,0,0,controller

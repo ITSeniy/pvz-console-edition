@@ -9,6 +9,7 @@
 #include "game_settings.h"
 #include "pc_menus.h"
 #include "achievement_ui.h"
+#include "net/net_lobby_ui.h"
 #include "key_bindings.h"
 #include "controller_assets.h"
 #include "challenge_mouse.h"
@@ -340,7 +341,8 @@ uint32_t VisibleMouseChooser(uint32_t container, uint8_t* base) {
 uint32_t TopRootWidget(uint32_t manager, uint8_t* base) {
   uint32_t top = 0;
   ForEachChild(base, manager, [&](uint32_t child) {
-    if (base[child + 0x70] && Read(base, child) != kHelpBar && !InactiveSeedChooser(child, base)) top = child;
+    if (base[child + 0x70] && Read(base, child) != kHelpBar && !InactiveSeedChooser(child, base) &&
+        !pvz::net::IsLobbyStatus(child)) top = child;
     return true;
   }, 64);
   return top;
@@ -2675,6 +2677,7 @@ REX_HOOK_RAW(sub_824A6140) {
   const auto manager = ctx.r3.u32;
   pvz::UpdateControllerAssets(ctx, base);
   if (Read(base, manager) == kWidgetManager) {
+    pvz::net::UpdateLobby(ctx, base, manager);
     pvz::achievements::Update(ctx, base, manager);
     pvz::RestoreMenuPanel(ctx, base, manager);
     static thread_local bool updating = false;
@@ -3865,6 +3868,7 @@ REX_EXTERN(sub_821ABDE8); // LawnApp::PlaySample
 REX_EXTERN(sub_82491DE8); // XML WidgetContainer::GetWidget(id)
 REX_HOOK_RAW(sub_824A6890) {
   const bool keyboard = ctx.r4.u32 == 5 && pvz::KeyboardStart().exchange(false);
+  if (pvz::net::LobbyPad(ctx.r4.u32, ctx.r5.u32)) return;
   if (pvz::achievements::Pad(ctx.r4.u32, ctx.r5.u32)) return;
   // Device observation runs during the preceding pad poll. Restore native
   // focus before forwarding this first press, rather than one Update later.

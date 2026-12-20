@@ -25,6 +25,7 @@ inline bool Key(rex::ui::VirtualKey key, bool shortcut) {
 
 void Show(PPCContext& ctx, uint8_t* base, uint32_t app, uint32_t manager);
 void Update(PPCContext& ctx, uint8_t* base, uint32_t manager);
+void Removed(PPCContext& ctx, uint8_t* base, uint32_t dialog);
 void Notify(PPCContext& ctx, uint8_t* base, uint32_t manager,
             uint32_t (*top_root)(uint32_t, uint8_t*));
 bool Pad(uint32_t button, uint32_t player);

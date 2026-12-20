@@ -25,8 +25,10 @@ struct LobbyView {
   SessionStats stats;
 };
 
+// Called by the guest thread. A view is valid until the next PumpLobby.
 void PostLobbyAction(LobbyAction action, const LobbySettings& settings = {});
-LobbyView ReadLobby();
+const LobbyView& ReadLobby();
 void PumpLobby();
+bool TakeLobbySeed();
 void StopLobby();
 }

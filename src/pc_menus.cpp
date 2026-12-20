@@ -2,6 +2,7 @@
 #include "cheats.h"
 #include "achievement_ui.h"
 #include "net/net_input_bridge.h"
+#include "net/net_lobby_ui.h"
 #include "guest_memory.h"
 #include "widget_tree.h"
 #include "mouse_bridge.h"
@@ -17,6 +18,13 @@
 #include <utility>
 #include <optional>
 #include <string>
+
+REX_EXTERN(__imp__sub_821B1F78); // LawnDialog::RemovedFromManager
+REX_HOOK_RAW(sub_821B1F78) {
+  pvz::net::LobbyRemoved(ctx, base, ctx.r3.u32);
+  pvz::achievements::Removed(ctx, base, ctx.r3.u32);
+  __imp__sub_821B1F78(ctx, base);
+}
 
 REX_EXTERN(__imp__sub_821C0630);
 REX_EXTERN(__imp__sub_82289228); // TypingCheck::Check
@@ -123,6 +131,7 @@ void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager) {
     else if (vt == 0x820BAA54) app = Read(b, widget + 0x1A4);
     return !app;
   });
+  if (app && net::ShowLobby(ctx, b, app, manager)) return;
   if (app && achievements::requested.exchange(false)) {
     achievements::Show(ctx, b, app, manager);
     return;

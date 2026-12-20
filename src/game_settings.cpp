@@ -6,6 +6,7 @@
 #include "pc_menus.h"
 #include "cheats.h"
 #include "achievement_ui.h"
+#include "net/net_lobby_ui.h"
 #include "key_bindings.h"
 #include "bonus_games.h"
 #include "widget_tree.h"
@@ -795,6 +796,7 @@ bool pvz::CloseMouseHelp(PPCContext& ctx, uint32_t widget, uint8_t* base) {
 }
 
 REX_HOOK_RAW(sub_824AE488) {
+  if (pvz::net::LobbyRelease(base, ctx.r3.u32, ctx.r4.u32)) return;
   if (pvz::achievements::Release(base, ctx.r3.u32, ctx.r4.u32)) return;
   const auto button = ctx.r3.u32, parent = Read(base, button + 0x24);
   if (const auto found = onslaught_buttons.find(parent); found != onslaught_buttons.end() && found->second.widget == button) {

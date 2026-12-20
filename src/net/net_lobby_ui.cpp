@@ -1,279 +1,481 @@
-#include "net/lobby.h"
+#include "net/net_lobby_ui.h"
+#include "net/lobby_form.h"
 #include "net/lobby_input.h"
-#include "net_lobby_ui.h"
-
-#include <algorithm>
-#include <charconv>
-#include <cstdio>
-#include <cstring>
-
-#include <imgui.h>
+#include "net/net_input_bridge.h"
+#include "native_dialog.h"
+#include "pc_menus.h"
+#include "pc_text_runtime.h"
+#include "widget_tree.h"
 #include <rex/logging.h>
+#include <rex/runtime.h>
+#include <array>
+#include <utility>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <SDL3/SDL.h>
+#endif
 
-#include "net/nat_traversal.h"
-#include "net/steam_loader.h"
-#include "net/udp_socket.h"
+REX_EXTERN(sub_825DDB78); // guest operator new
+REX_EXTERN(sub_821B1508); // LawnDialog constructor
 
-NetLobbyDialog::NetLobbyDialog(rex::ui::ImGuiDrawer* drawer)
-    : rex::ui::ImGuiDialog(drawer), drawer_(drawer) {
-  const std::string stun = pvz::net::GetStunServer();
-  if (!stun.empty()) {
-    std::snprintf(stun_server_buf_, sizeof(stun_server_buf_), "%s", stun.c_str());
+namespace pvz::net {
+#ifdef _WIN32
+static std::atomic<void*> clipboard_owner{};
+void SetLobbyWindow(void* window) { clipboard_owner = window; }
+#endif
+namespace {
+using guest::Read;
+using guest::Write;
+using K = rex::ui::VirtualKey;
+using A = LobbyAction;
+using Text = std::u16string;
+using Labels = std::array<Text, 6>;
+enum class Page { Home, Host, Join, Relay, Lan, Steam, Probe, Wait, Edit };
+constexpr uint32_t kId = 43;
+constexpr uint32_t kLawnDialog = 0x820C0604;
+
+// User input and peer-provided LAN names must not introduce guest markup.
+Text Plain(std::string_view value, size_t limit = 36) {
+  Text result;
+  for (unsigned char c : value.substr(0, limit))
+    result += (c >= 32 && c <= 126 && c != '[' && c != ']' && c != '{' && c != '}') ? c : '?';
+  if (value.size() > limit) result += u"...";
+  return result;
+}
+Text Num(uint64_t number) { return Plain(std::to_string(number)); }
+
+std::string Clipboard(const std::string* copy = nullptr) {
+  std::string out;
+#ifdef _WIN32
+  if (!OpenClipboard(static_cast<HWND>(clipboard_owner.load()))) return {};
+  if (copy) {
+    if (auto h = GlobalAlloc(GMEM_MOVEABLE, copy->size() + 1)) {
+      if (auto p = GlobalLock(h)) {
+        std::memcpy(p, copy->c_str(), copy->size() + 1);
+        GlobalUnlock(h);
+        if (EmptyClipboard() && SetClipboardData(CF_TEXT, h)) h = nullptr;
+      }
+      if (h) GlobalFree(h);
+    }
+  } else if (auto h = GetClipboardData(CF_TEXT)) {
+    if (auto p = static_cast<const char*>(GlobalLock(h))) {
+      out.assign(p, strnlen(p, std::min<size_t>(GlobalSize(h), 96)));
+      GlobalUnlock(h);
+    }
   }
+  CloseClipboard();
+#else
+  if (copy) SDL_SetClipboardText(copy->c_str());
+  else if (char* p = SDL_GetClipboardText()) { out = p; SDL_free(p); }
+#endif
+  return out;
 }
 
-NetLobbyDialog::~NetLobbyDialog() = default;
-void NetLobbyDialog::Hide() { pvz::net::lobby_visible = false; }
+struct Menu {
+  uint32_t manager = 0, dialog = 0;
+  std::array<uint32_t, 6> buttons{};
+  Page page = Page::Home, parent = Page::Home;
+  Field field = Field::None;
+  size_t selected = 0, game = 0;
+  int pressed = -1;
+  bool replace = false;
+  std::string edit, warning;
+  Text body;
+  Labels labels{};
+  LobbySettings settings;
 
-void NetLobbyDialog::OnDraw(ImGuiIO&) {
-  using namespace pvz::net;
-  using Operation = LobbyAction;
-  if (!lobby_visible) return;
-  bool open = true;
-  const auto status = ReadLobby();
-  auto BeginLookup = [&](Operation op) {
-    PostLobbyAction(op, {host_name_buf_, manual_endpoint_buf_, relay_endpoint_buf_, relay_room_buf_,
-                         stun_server_buf_, steam_join_id_buf_, host_port_, uint16_t(local_bind_port_),
-                         host_delay_, steam_delay_, use_relay_});
-  };
-  games_ = status.games;
-  error_ = status.error;
-  local_address_ = status.local + ":" + std::to_string(host_port_);
-  public_endpoint_ = status.mapped;
-  stun_result_text_ = status.mapped;
-  ImGui::SetNextWindowSize(ImVec2(480, 390), ImGuiCond_FirstUseEver);
-  if (!ImGui::Begin("PvZ Network Play (F9)", &open, ImGuiWindowFlags_NoCollapse)) {
-    ImGui::End();
-    return;
+
+  void Go(Page next) {
+    page = next;
+    selected = 0;
+    warning.clear();
+    REXLOG_INFO("PvZ lobby page {}", int(next));
   }
-
-  if (!open) Hide();
-  // 1. Active session HUD.
-  if (status.active) {
-    const auto stats = status.stats;
-    const auto role = (status.host ? NetRole::Host : NetRole::Client);
-    const double now = ImGui::GetTime();
-    if (!was_active_) session_started_ = now;
-    was_active_ = true;
-
-    const std::string label = (status.steam ? "steam-sdr" : status.relayed ? "relay" : "udp");
-    const char* tag = (label == "steam-sdr") ? " [Steam SDR]"
-                      : (label == "relay")   ? " [Relay]"
-                                             : " [Direct]";
-    ImGui::Text("Role: %s%s", role == pvz::net::NetRole::Host ? "Host (P1)" : "Client (P2)", tag);
-    ImGui::Text("Input delay: %u ticks (%u ms)", unsigned(status.delay),
-                unsigned(status.delay) * 10u);
-    if (stats.rtt_samples > 0) {
-      ImGui::Text("RTT: avg %.1f ms (min %.1f / max %.1f ms)", stats.rtt_us_avg / 1000.0,
-                  stats.rtt_us_min / 1000.0, stats.rtt_us_max / 1000.0);
-    } else {
-      ImGui::TextUnformatted("RTT: measuring...");
-    }
-    ImGui::Text("Ticks: %llu   Desyncs: %llu   Resends: %llu",
-                static_cast<unsigned long long>(stats.ticks_completed),
-                static_cast<unsigned long long>(stats.desync_count),
-                static_cast<unsigned long long>(stats.resends));
-    if (status.guest) {
-      ImGui::TextColored(ImVec4(0.5f, 0.9f, 1.0f, 1.0f),
-                         "Host unlocks synced in RAM (local save protected)");
-    }
-    ImGui::Text("Session time: %.1f s", now - session_started_);
-    ImGui::Separator();
-    if (ImGui::Button("Disconnect")) {
-      pvz::net::RequestDisconnect();
-      was_active_ = false;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Hide window")) Hide();
-    ImGui::End();
-    return;
+  void Edit(Field target, std::string value) {
+    parent = page;
+    field = target;
+    replace = true;
+    edit = std::move(value);
+    Go(Page::Edit);
   }
-  was_active_ = false;
-
-  // 2. Non-blocking handshake in progress (waiting for peer or connecting).
-  if (status.pending) {
-    const bool is_host = ((status.host ? NetRole::Host : NetRole::Client) == pvz::net::NetRole::Host);
-    const bool is_steam = status.steam;
-    if (is_steam) {
-      const auto& steam_text = status.steam_status;
-      ImGui::Text("%s", steam_text.empty() ? "Connecting via Steam SDR..." : steam_text.c_str());
-      if (is_host) {
-        const uint64_t lobby_id = status.lobby_id;
-        if (lobby_id != 0) {
-          std::snprintf(steam_lobby_id_buf_, sizeof(steam_lobby_id_buf_), "%llu",
-                        static_cast<unsigned long long>(lobby_id));
-          ImGui::InputText("Lobby ID", steam_lobby_id_buf_, sizeof(steam_lobby_id_buf_),
-                           ImGuiInputTextFlags_ReadOnly);
-          if (ImGui::Button("Copy Lobby ID")) {
-            ImGui::SetClipboardText(steam_lobby_id_buf_);
-          }
-          ImGui::SameLine();
-          if (ImGui::Button("Invite Friend (Overlay)")) {
-            BeginLookup(Operation::Invite);
-          }
-        }
-      }
-    } else {
-      ImGui::Text("%s", is_host ? "Hosting — waiting for peer to connect..."
-                                : "Connecting to host...");
-      if (is_host) {
-        ImGui::Text("Local address: %s", local_address_.c_str());
-        if (!public_endpoint_.empty()) {
-          ImGui::Text("Public STUN address: %s", public_endpoint_.c_str());
-        }
-        if (status.advertising) {
-          ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Broadcasting on LAN (UDP %u)...",
-                             unsigned(status.advertising));
-        }
-      }
-      if (status.relayed) {
-        ImGui::Text("Relay: %s  Room: %s", relay_endpoint_buf_, relay_room_buf_);
-      }
-    }
-    if (ImGui::Button("Cancel")) {
-      BeginLookup(Operation::Cancel);
-    }
-    ImGui::End();
-    return;
-  }
-
-  if (status.resolving) {
-    if (status.cancelling) ImGui::TextUnformatted("Cancelling lookup...");
+  void Back() {
+    if (page == Page::Edit) Go(parent);
+    else if (page == Page::Home || page == Page::Wait) SetLobbyVisible(false);
     else {
-      ImGui::TextUnformatted(status.probing ? "Querying STUN..." : "Resolving address...");
-      if (ImGui::Button("Cancel")) BeginLookup(Operation::Cancel);
+      if (page == Page::Lan) PostLobbyAction(A::StopDiscovery);
+      Go(page == Page::Probe ? Page::Host : Page::Home);
     }
-    ImGui::End();
+  }
+  void Accept() {
+    if (SetField(settings, field, edit)) Go(parent);
+    else {
+      warning = "Invalid value";
+      replace = true;
+      REXLOG_INFO("PvZ lobby rejected field {}", int(field));
+    }
+  }
+  void Select(size_t i) {
+    auto& s = settings;
+    const auto& status = ReadLobby();
+    auto send = [&](A action) { PostLobbyAction(action, s); };
+    if (i >= labels.size() || labels[i].empty()) return;
+    REXLOG_INFO("PvZ lobby action {} row {}", int(page), i);
+    switch (page) {
+      case Page::Home:
+        if (i == 0) Go(Page::Host);
+        if (i == 1) Go(Page::Join);
+        if (i == 2) { game = 0; Go(Page::Lan); send(A::Discover); }
+        if (i == 3) Go(Page::Relay);
+        if (i == 4) { Go(Page::Steam); send(A::SteamInit); }
+        if (i == 5) SetLobbyVisible(false);
+        break;
+      case Page::Host:
+        if (i == 0) send(A::Host);
+        if (i == 1) Edit(Field::Name, s.name);
+        if (i == 2) Edit(Field::Port, std::to_string(s.port));
+        if (i == 3) s.delay = s.delay % 12 + 1;
+        if (i == 4) Go(Page::Probe);
+        if (i == 5) Back();
+        break;
+      case Page::Join:
+        if (i == 0) send(A::Join);
+        if (i == 1) Edit(Field::Address, s.address);
+        if (i == 2) Edit(Field::Bind, std::to_string(s.bind));
+        if (i == 3) Back();
+        break;
+      case Page::Relay:
+        if (i == 0) s.use_relay = !s.use_relay;
+        if (i == 1) Edit(Field::Relay, s.relay);
+        if (i == 2) Edit(Field::Room, s.room);
+        if (i == 3) Back();
+        break;
+      case Page::Lan:
+        if (i == 0) { game = 0; send(A::Discover); }
+        if (i == 1) Back();
+        if (i == 2 && !status.games.empty()) game = (game + 1) % status.games.size();
+        if (i == 3 && game < status.games.size()) {
+          auto ep = status.games[game].sender;
+          ep.port = status.games[game].game_port;
+          s.address = FormatEndpoint(ep);
+          s.use_relay = false;
+          send(A::StopDiscovery);
+          Go(Page::Join);
+        }
+        break;
+      case Page::Probe:
+        if (i == 0) send(A::Stun);
+        if (i == 1) Edit(Field::Stun, s.stun);
+        if (i == 2) Back();
+        break;
+      case Page::Steam:
+        if (!status.steam_ready) { if (!i) send(A::SteamInit); else Back(); break; }
+        if (i == 0) send(A::SteamHost);
+        if (i == 1) Edit(Field::Steam, s.steam_id);
+        if (i == 2) send(A::SteamJoin);
+        if (i == 3) s.steam_delay = s.steam_delay % 12 + 1;
+        if (i == 4) Back();
+        break;
+      case Page::Wait:
+        if (i == 0) send(A::Cancel);
+        if (i == 1) SetLobbyVisible(false);
+        if (i == 2 && status.lobby_id) { auto id = std::to_string(status.lobby_id); Clipboard(&id); }
+        if (i == 3 && status.lobby_id) send(A::Invite);
+        break;
+      case Page::Edit:
+        if (i == 0) Accept();
+        if (i == 1) Back();
+        if (i == 2) { edit.clear(); replace = false; }
+        if (i == 3) Paste();
+        break;
+    }
+  }
+  void Paste() {
+    auto value = Clipboard();
+    if (value.empty() || value.size() > 95) { warning = "Cannot paste"; return; }
+    edit = value;
+    replace = false;
+    warning.clear();
+  }
+  void Key(LobbyKey k) {
+    if (k.key == K::kEscape) { Back(); return; }
+    if (page == Page::Edit) {
+      if (k.key == K::kReturn) { Accept(); return; }
+      if (k.ctrl && k.key == K::kV) { Paste(); return; }
+      if (k.ctrl && k.key == K::kA) { replace = true; return; }
+      if (k.key == K::kBack || k.key == K::kDelete) {
+        if (replace || k.key == K::kDelete) edit.clear();
+        else if (!edit.empty()) edit.pop_back();
+        replace = false;
+        return;
+      }
+      int code = int(k.key);
+      char c = 0;
+      if (code >= '0' && code <= '9') c = char(code);
+      if (code >= 'A' && code <= 'Z') c = char(code + (k.shift ? 0 : 32));
+      if (code >= 96 && code <= 105) c = char(code - 96 + '0');
+      if (k.key == K::kOemPeriod || k.key == K::kDecimal) c = '.';
+      if (k.key == K::kOem1) c = ':';
+      if (k.key == K::kOemMinus) c = k.shift ? '_' : '-';
+      if (k.key == K::kSpace) c = ' ';
+      if (!c) return;
+      warning.clear();
+      if (replace) edit.clear();
+      replace = false;
+      if (edit.size() < 95) edit += c;
+      return;
+    }
+    if (k.key == K::kReturn || k.key == K::kSpace) { Select(selected); return; }
+    const bool prev = k.key == K::kLeft || k.key == K::kUp;
+    if (!prev && k.key != K::kRight && k.key != K::kDown && k.key != K::kTab) return;
+    do { selected = (selected + (prev ? 5 : 1)) % 6; } while (labels[selected].empty());
+  }
+
+  void Refresh(PPCContext& ctx, uint8_t* b) {
+    auto& s = settings;
+    const auto& v = ReadLobby();
+    const auto back = PortText({u"Back"}, u"BACK");
+    const auto cancel = PortText({u"Cancel"}, u"BUTTON_CANCEL");
+    const auto host = PortText({u"Host",u"Erstellen",u"Crear",u"Créer",u"Crea",u"ホスト"});
+    const auto join = PortText({u"Join",u"Beitreten",u"Unirse",u"Rejoindre",u"Entra",u"さんか"});
+    const auto hide = PortText({u"Hide",u"Ausblenden",u"Ocultar",u"Masquer",u"Nascondi",u"とじる"});
+    const auto delay = PortText({u"Delay",u"Latenz",u"Retardo",u"Délai",u"Ritardo",u"ラグ"});
+    const auto route = s.use_relay ? u"Relay  " + Plain(s.relay, 25) : Text(u"Direct UDP");
+    Text text;
+    Labels rows;
+    switch (page) {
+      case Page::Home:
+        text = route + u"\n" + Plain(v.local) + u":" + Num(s.port);
+        rows = {host, join, u"LAN", u"Relay", u"Steam", hide};
+        break;
+      case Page::Host:
+        text = Plain(s.name, 24) + u"\n" + Plain(v.local) + u":" + Num(s.port) + u"\n" + route;
+        rows = {host, u"Room name", u"Port  " + Num(s.port), delay + u"  " + Num(s.delay), u"STUN", back};
+        break;
+      case Page::Join:
+        text = s.use_relay ? route + u"\n" + Plain(s.room) : Plain(s.address);
+        rows = {join, u"Host:port", u"Port  " + Num(s.bind), back};
+        break;
+      case Page::Relay:
+        text = route + u"\n" + Plain(s.room);
+        rows = {s.use_relay ? u"Relay ON" : u"Relay OFF", u"Host:port", u"Room code", back};
+        break;
+      case Page::Lan:
+        text = u"LAN";
+        rows = {u"Refresh", back};
+        if (game < v.games.size()) {
+          const auto& g = v.games[game];
+          auto ep = g.sender;
+          ep.port = g.game_port;
+          text += u"  " + Num(game+1) + u"/" + Num(v.games.size()) + u"\n" +
+                  Plain(g.name, 24) + u"\n" + Plain(FormatEndpoint(ep));
+          rows[2] = u"Next";
+          rows[3] = join;
+        } else text += u"...";
+        break;
+      case Page::Steam:
+        if (!v.steam_ready) {
+          text = u"Steam\n" + Plain(v.steam_error, 65);
+          rows = {u"Retry", back};
+        } else {
+          text = Plain(v.persona) + u"\nID  " + Plain(s.steam_id);
+          rows = {host, u"Lobby ID", join, delay + u"  " + Num(s.steam_delay), back};
+        }
+        break;
+      case Page::Probe:
+        text = u"STUN\n" + Plain(s.stun) + u"\n" + Plain(v.mapped);
+        rows = {u"Public IP", u"Server", back};
+        break;
+      case Page::Wait:
+        rows = {cancel, hide};
+        if (v.resolving) text = v.cancelling ? u"Cancelling..." : v.probing ? u"STUN..." : u"DNS...";
+        else if (v.steam) {
+          text = Plain(v.steam_status, 52);
+          if (v.lobby_id) {
+            text += u"\nID  " + Num(v.lobby_id);
+            rows[2] = u"Copy ID";
+            rows[3] = u"Invite";
+          }
+        } else {
+          text = v.host ? u"Waiting for player..." : u"Connecting...";
+          if (v.relayed) text += u"\n" + route + u"\n" + Plain(s.room);
+          else if (v.host) {
+            text += u"\n" + Plain(v.local) + u":" + Num(s.port);
+            if (v.advertising) text += u"   LAN " + Num(v.advertising);
+            if (!v.mapped.empty()) text += u"\nSTUN " + Plain(v.mapped);
+          } else text += u"\n" + Plain(s.address);
+        }
+        break;
+      case Page::Edit: {
+        constexpr std::u16string_view titles[] = {u"", u"Room name", u"UDP port", u"Host:port",
+          u"Local port (0 = auto)", u"Relay host:port", u"Room code", u"STUN host:port", u"Steam ID"};
+        text = Text(titles[int(field)]) + u"\n" +
+               (edit.size() > 32 ? u"..." + Plain(edit.substr(edit.size()-32)) : Plain(edit)) +
+               (replace ? u"\nType to replace" : u"");
+        rows = {u"OK", cancel, u"Clear", u"Paste"};
+        break;
+      }
+    }
+    const auto& error = warning.empty() && page != Page::Edit ? v.error : warning;
+    if (!error.empty()) text += u"\n" + Plain(error, 46);
+    if (text != body) {
+      dialog::Assign(ctx, b, dialog + 0x128, text);
+      body = std::move(text);
+    }
+    if (rows[selected].empty()) selected = 0;
+    rows[selected] = u"> " + rows[selected];
+    for (size_t i = 0; i < buttons.size(); ++i) {
+      const auto w = buttons[i];
+      if (!rows[i].empty() && labels[i] != rows[i]) dialog::Assign(ctx, b, w + 0xD4, rows[i]);
+      b[w + 0x70] = !rows[i].empty();
+      b[w + 0x72] = rows[i].empty();
+    }
+    labels = std::move(rows);
+  }
+};
+thread_local Menu menu;
+
+// A local status widget must never enter LawnApp's modal loop or take
+// controller focus from the board. The guest draws it as a disabled child.
+thread_local uint32_t panel = 0;
+void UpdateStatus(PPCContext& ctx, uint8_t* b, uint32_t manager) {
+  const bool show = lobby_visible && IsSessionActive() && !lobby_modal;
+  if (!panel && !show) return;
+  if (panel && !guest::LiveWidget(b, manager, panel)) panel = 0;
+  if (!show) {
+    if (!panel) return;
+    auto d = std::exchange(panel, 0u);
+    GuestCall(ctx, b, sub_824930D0, manager, d);
+    GuestCall(ctx, b, rex::runtime::ResolveIndirectFunction(Read(b, Read(b, d))), d, 1);
+    REXLOG_INFO("PvZ lobby status closed");
     return;
   }
-
-  // 3. Setup tabs (Host / Join).
-  if (ImGui::BeginTabBar("net_lobby_tabs")) {
-    if (ImGui::BeginTabItem("Host")) {
-      ImGui::InputText("Room name", host_name_buf_, sizeof(host_name_buf_));
-      int port = host_port_;
-      if (ImGui::InputInt("UDP port", &port) && port > 0 && port <= 65535) {
-        host_port_ = static_cast<uint16_t>(port);
-
-        public_endpoint_.clear();
-        stun_result_text_.clear();
-      }
-      ImGui::SliderInt("Input delay (ticks)", &host_delay_, 1, 12);
-      ImGui::Text("Local address: %s", local_address_.c_str());
-
-      ImGui::Separator();
-      if (ImGui::Checkbox("Use STUN (show public IP)", &use_stun_)) {
-        public_endpoint_.clear();
-        stun_result_text_.clear();
-      }
-      if (use_stun_) {
-        if (ImGui::InputText("STUN server", stun_server_buf_, sizeof(stun_server_buf_))) {
-          public_endpoint_.clear();
-          stun_result_text_.clear();
-        }
-        if (ImGui::Button("Query STUN")) {
-          BeginLookup(Operation::Stun);
-        }
-        if (!stun_result_text_.empty()) {
-          ImGui::TextWrapped("%s", stun_result_text_.c_str());
-        }
-      }
-
-      ImGui::Checkbox("Play via UDP relay", &use_relay_);
-      if (use_relay_) {
-        ImGui::InputText("Relay (host:port)", relay_endpoint_buf_, sizeof(relay_endpoint_buf_));
-        ImGui::InputText("Room code", relay_room_buf_, sizeof(relay_room_buf_));
-      }
-
-      if (ImGui::Button("Start hosting")) {
-        BeginLookup(Operation::Host);
-      }
-      ImGui::EndTabItem();
-    }
-
-    if (ImGui::BeginTabItem("Join")) {
-      if (ImGui::Button("Refresh LAN games")) {
-        BeginLookup(Operation::Discover);
-      }
-      if (ImGui::BeginListBox("##lan_games", ImVec2(-FLT_MIN, 80.0f))) {
-        for (int i = 0; i < static_cast<int>(games_.size()); ++i) {
-          const auto& g = games_[i];
-          char label[128];
-          std::snprintf(label, sizeof(label), "%s  (%u.%u.%u.%u:%u)", g.name.c_str(),
-                        g.sender.ip[0], g.sender.ip[1], g.sender.ip[2], g.sender.ip[3],
-                        g.game_port);
-          if (ImGui::Selectable(label, selected_game_ == i)) {
-            selected_game_ = i;
-            pvz::net::Endpoint ep = g.sender;
-            ep.port = g.game_port;
-            std::snprintf(manual_endpoint_buf_, sizeof(manual_endpoint_buf_), "%s",
-                          pvz::net::FormatEndpoint(ep).c_str());
-          }
-        }
-        ImGui::EndListBox();
-      }
-
-      ImGui::InputText("Host (host:port)", manual_endpoint_buf_, sizeof(manual_endpoint_buf_));
-      ImGui::InputInt("Local bind port (0=auto)", &local_bind_port_);
-      local_bind_port_ = std::clamp(local_bind_port_, 0, 65535);
-
-      ImGui::Checkbox("Play via UDP relay##join", &use_relay_);
-      if (use_relay_) {
-        ImGui::InputText("Relay (host:port)##join", relay_endpoint_buf_,
-                         sizeof(relay_endpoint_buf_));
-        ImGui::InputText("Room code##join", relay_room_buf_, sizeof(relay_room_buf_));
-      }
-
-      if (ImGui::Button("Connect")) {
-        BeginLookup(Operation::Join);
-      }
-      ImGui::EndTabItem();
-    }
-
-    if (ImGui::BeginTabItem("Steam")) {
-      if (!steam_init_attempted_) {
-        steam_init_attempted_ = true;
-        BeginLookup(Operation::SteamInit);
-      }
-      if (!status.steam_ready) {
-        const auto& err = status.steam_error;
-        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Steam unavailable: %s",
-                           err.empty() ? "not initialized" : err.c_str());
-        ImGui::TextWrapped(
-            "Place steam_api64.dll (or libsteam_api.so on Linux) and steam_appid.txt next to the "
-            "executable, start Steam, and click Retry Steam Init.");
-        if (ImGui::Button("Retry Steam Init")) {
-          error_.clear();
-          BeginLookup(Operation::SteamInit);
-        }
-      } else {
-        ImGui::TextUnformatted(status.persona.c_str());
-        ImGui::Separator();
-
-        ImGui::TextUnformatted("Host via Steam:");
-        ImGui::SliderInt("Input delay (ticks)##steam", &steam_delay_, 1, 12);
-        if (ImGui::Button("Create Steam Lobby")) {
-          BeginLookup(Operation::SteamHost);
-        }
-
-        ImGui::Separator();
-        ImGui::TextUnformatted("Join via Steam:");
-        ImGui::InputText("Lobby ID / Host SteamID", steam_join_id_buf_,
-                         sizeof(steam_join_id_buf_));
-        if (ImGui::Button("Join Steam Lobby")) {
-          BeginLookup(Operation::SteamJoin);
-        }
-      }
-      ImGui::EndTabItem();
-    }
-
-    ImGui::EndTabBar();
+  const auto& v = ReadLobby();
+  if (!v.active) return;
+  if (!panel) {
+    const auto app = Read(b, 0x82D0BC88);
+    if (!app || Read(b, app + 0x36C) != manager || !Read(b, app + 0x9FC)) return;
+    // LawnApp's own factory allocates 448 bytes and calls 821B1508.
+    const auto d = GuestCall(ctx, b, sub_825DDB78, 448);
+    if (!d) return;
+    const auto title = ctx.r1.u32 - 0x60, blank = ctx.r1.u32 - 0x80;
+    dialog::Init(ctx, b, title, u"Network Play");
+    dialog::Init(ctx, b, blank, u"");
+    GuestCall(ctx, b, sub_821B1508, d, app, kId, 0, title, blank, blank, 0);
+    GuestCall(ctx, b, sub_821256C0, title);
+    GuestCall(ctx, b, sub_821256C0, blank);
+    GuestCall(ctx, b, sub_821B21D0, d, 140, 90, 520, 420);
+    b[d + 0x72] = 1;
+    Write(b, d + 0x60, 99);
+    GuestCall(ctx, b, sub_82493E10, manager, d);
+    panel = d;
+    REXLOG_INFO("PvZ lobby status opened");
   }
-
-  if (!error_.empty()) {
-    ImGui::Separator();
-    ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", error_.c_str());
-  }
-
-  ImGui::End();
+  const auto& stats = v.stats;
+  Text summary = v.host ? u"Host P1" : u"Client P2";
+  summary += v.steam ? u"   Steam" : v.relayed ? u"   Relay" : u"   Direct UDP";
+  summary += u"   " + Num(v.seconds) + u"s\nDelay " + Num(v.delay) + u"   RTT " +
+             Num(stats.rtt_us_avg / 1000) + u" ms (" + Num(stats.rtt_us_min / 1000) +
+             u"-" + Num(stats.rtt_us_max / 1000) + u")\nTicks " + Num(stats.ticks_completed) +
+             u"   Resends " + Num(stats.resends) + u"\nDesyncs " + Num(stats.desync_count);
+  if (v.guest) summary += u"\nLocal save protected";
+  summary += u"\n\nF9 - Hide     D - Disconnect";
+  dialog::Assign(ctx, b, panel + 0x128, summary);
 }
+}  // namespace
+
+bool ShowLobby(PPCContext& ctx, uint8_t* b, uint32_t app, uint32_t manager) {
+  if (!lobby_visible || IsSessionActive() || lobby_modal) return false;
+  auto& m = menu;
+  if (m.settings.stun.empty()) m.settings.stun = GetStunServer();
+  m.manager = manager;
+  m.body.clear();
+  m.labels = {};
+  m.pressed = -1;
+  m.Go(Page::Home);
+  lobby_modal = true;
+  NativeDialog(ctx, b, app, kId, {PortText({u"Network Play", u"Netzwerk", u"Juego en red",
+      u"Jeu en réseau", u"Gioco in rete", u"ネットワーク"}), u"UDP", PortText({u"Close"}, u"BACK"), u""}, 3);
+  SetLobbyVisible(false);
+  lobby_modal = false;
+  m.dialog = 0;
+  REXLOG_INFO("PvZ lobby closed");
+  return true;
+}
+
+void UpdateLobby(PPCContext& ctx, uint8_t* b, uint32_t manager) {
+  auto& m = menu;
+  UpdateStatus(ctx, b, manager);
+  if (!lobby_modal || manager != m.manager) return;
+  if (!m.dialog) {
+    guest::VisitWidgets(b, manager, [&](uint32_t w) {
+      if (Read(b, w) == kLawnDialog && Read(b, w + 0x6C) == kId && b[w + 0x1A0])
+        m.dialog = w;
+      return !m.dialog;
+    });
+    if (!m.dialog) return;
+    GuestCall(ctx, b, sub_821B21D0, m.dialog, 140, 60, 520, 480);
+    Write(b, m.dialog + 0x178, Read(b, m.dialog + 0x178) + 175);
+    for (size_t i = 0; i < m.buttons.size(); ++i)
+      m.buttons[i] = dialog::Button(ctx, b, m.dialog, 1200+i, u" ", 54+210*(i%2), 211+55*(i/2), 188, 46);
+  } else if (!guest::LiveWidget(b, manager, m.dialog)) return;
+  const auto& status = ReadLobby();
+  if (status.pending || status.resolving) {
+    if (m.page != Page::Wait) {
+      m.parent = m.page;
+      m.Go(Page::Wait);
+      m.pressed = -1;
+    }
+  } else if (m.page == Page::Wait) {
+    m.Go(m.parent);
+    m.pressed = -1;
+  }
+  std::vector<LobbyKey> keys;
+  { std::lock_guard lock(lobby_input_mutex); keys.swap(lobby_keys); }
+  if (!m.buttons[0]) return;
+  if (lobby_visible && !IsSessionActive()) {
+    m.Refresh(ctx, b);
+    const auto pressed = std::exchange(m.pressed, -1);
+    if (pressed >= 0) m.Select(pressed);
+    for (auto k : keys) {
+      if (!lobby_visible) break;
+      m.Key(k);
+    }
+    if (pressed >= 0 || !keys.empty()) m.Refresh(ctx, b);
+  }
+  if (!lobby_visible || IsSessionActive()) {
+    for (auto& w : m.buttons) dialog::Remove(ctx, b, m.dialog, w);
+    Write(b, m.dialog + 0x190, 1001);
+  }
+}
+
+void LobbyRemoved(PPCContext& ctx, uint8_t* b, uint32_t d) {
+  if (d == panel) panel = 0;
+  if (!lobby_modal || menu.dialog != d) return;
+  for (auto& w : menu.buttons) dialog::Remove(ctx, b, d, w);
+  REXLOG_INFO("PvZ lobby buttons released");
+  menu.dialog = 0;
+}
+
+bool IsLobbyStatus(uint32_t widget) { return panel && panel == widget; }
+
+bool LobbyPad(uint32_t button, uint32_t player) {
+  if (!lobby_modal) return false;
+  if (player != 0 || !menu.dialog || !menu.buttons[0] || menu.labels[0].empty()) return true;
+  if (button == 5 || button == 7) menu.Back();
+  else if (button == 6) menu.Select(menu.selected);
+  else if (button <= 3) menu.Key({button == 0 || button == 2 ? K::kLeft : K::kRight});
+  return true;
+}
+
+bool LobbyRelease(uint8_t* b, uint32_t w, uint32_t action) {
+  if (!lobby_modal || !w || action != 6) return false;
+  for (size_t i = 0; i < menu.buttons.size(); ++i) {
+    if (w != menu.buttons[i]) continue;
+    if (b[w + 0x74] && !b[w + 0x72]) menu.pressed = int(i);
+    b[w + 0x74] = 0;
+    return true;
+  }
+  return false;
+}
+}  // namespace pvz::net

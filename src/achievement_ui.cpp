@@ -1,4 +1,5 @@
 #include "achievement_ui.h"
+#include "native_dialog.h"
 #include "achievement_notifications.h"
 #include "guest_layout.h"
 #include "net/net_input_bridge.h"
@@ -19,15 +20,6 @@
 #include <vector>
 
 REX_EXTERN(sub_821C59E0); // MessageWidget::SetLabel
-REX_EXTERN(sub_821258D8); // DataString::assign
-REX_EXTERN(sub_821256C0); // DataString destructor
-REX_EXTERN(sub_82188F80); // MakeDialogButton
-REX_EXTERN(sub_82188E20); // DialogButton::Resize
-REX_EXTERN(sub_82187918); // DialogButton destructor
-REX_EXTERN(sub_82493E10); // AddWidget
-REX_EXTERN(sub_824930D0); // RemoveWidget
-REX_EXTERN(sub_821B21D0); // LawnDialog::Resize
-REX_EXTERN(__imp__sub_821B1F78); // LawnDialog::RemovedFromManager
 
 namespace pvz::achievements {
 namespace {
@@ -97,18 +89,7 @@ std::u16string Page(const Viewer& v) {
       Number(item.gamerscore) + u"G\n" + std::u16string(state) + u"\n" + Text(description);
 }
 
-// The guest owns the destination string. Reserve scratch above nested PPC frames.
-void Assign(PPCContext& ctx, uint8_t* b, uint32_t dest, std::u16string_view text) {
-  const auto chars = ctx.r1.u32 - 0x480;
-  size_t n = std::min<size_t>(text.size(), 511);
-  if (n && text[n - 1] >= 0xD800 && text[n - 1] <= 0xDBFF) --n;
-  for (size_t i = 0; i <= n; ++i) {
-    const auto c = i == n ? char16_t{} : text[i];
-    b[chars + 2*i] = uint8_t(c >> 8);
-    b[chars + 2*i + 1] = uint8_t(c);
-  }
-  GuestCall<0x500>(ctx, b, sub_821258D8, dest, chars, n);
-}
+using dialog::Assign;
 
 void Setup(PPCContext& ctx, uint8_t* b, Viewer& v) {
   const auto d = v.dialog;
@@ -119,16 +100,8 @@ void Setup(PPCContext& ctx, uint8_t* b, Viewer& v) {
     Localized{u"Previous", u"Zurück", u"Anterior", u"Précédent", u"Indietro", u"前へ"},
     Localized{u"Next", u"Weiter", u"Siguiente", u"Suite", u"Avanti", u"次へ"}};
   for (size_t i = 0; i < labels.size(); ++i) {
-    const auto temp = ctx.r1.u32 - 0x60;
-    Write(b, temp + 0x14, 0);
-    Write(b, temp + 0x18, 7);
-    Write(b, temp + 4, 0);
-    Assign(ctx, b, temp, labels[i](RunningLanguage()));
-    auto& button = v.arrows[i];
-    button = GuestCall(ctx, b, sub_82188F80, 1100 + i, d + 0xD4, d, temp);
-    GuestCall(ctx, b, sub_821256C0, temp);
-    GuestCall(ctx, b, sub_82188E20, button, 65 + 216*i, 265, 184, 46);
-    GuestCall(ctx, b, sub_82493E10, d, button);
+    v.arrows[i] = dialog::Button(ctx, b, d, 1100 + i, labels[i](RunningLanguage()),
+                                 65 + 216*i, 265, 184, 46);
   }
 }
 }  // namespace
@@ -253,18 +226,11 @@ bool Release(uint8_t* b, uint32_t button, uint32_t action) {
   return false;
 }
 
-REX_HOOK_RAW(sub_821B1F78) {
-  const auto d = ctx.r3.u32;
+void Removed(PPCContext& ctx, uint8_t* base, uint32_t d) {
   if (viewer && viewer->dialog == d) {
-    for (auto& button : viewer->arrows) {
-      if (!button) continue;
-      if (Read(base, button + 0x24) == d) GuestCall(ctx, base, sub_824930D0, d, button);
-      GuestCall(ctx, base, sub_82187918, button, 1);
-      button = 0;
-    }
+    for (auto& button : viewer->arrows) dialog::Remove(ctx, base, d, button);
     viewer->dialog = 0;
     REXLOG_DEBUG("PvZ achievement buttons removed");
   }
-  __imp__sub_821B1F78(ctx, base);
 }
 }  // namespace pvz::achievements

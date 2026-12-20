@@ -1,11 +1,13 @@
 #include "net/lobby.h"
 #include "net/lobby_input.h"
+#include "net/lobby_form.h"
 #include "net/lobby_lookup.h"
 #include "net/net_input_bridge.h"
 #include "net/steam_loader.h"
 #include <rex/logging.h>
 #include <charconv>
 #include <chrono>
+#include <utility>
 #include <vector>
 #include <mutex>
 
@@ -14,9 +16,10 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using A = LobbyAction;
 struct Request { A action; LobbySettings settings; };
-std::mutex inbox;
+// Only shutdown can cross the game thread while an update owns the sockets.
+std::mutex lifecycle;
+bool stopped = false;
 std::vector<Request> requests;
-LobbyView snapshot;
 
 // Only the logical update thread touches sockets, lookup results and Steam.
 // A lookup retains its own settings even if the user hides the menu.
@@ -27,7 +30,7 @@ struct Lobby {
   LanAdvertiser advertiser;
   LanDiscovery discovery;
   Clock::time_point started;
-  bool waiting = false, visible = false;
+  bool waiting = false, visible = false, seed_pending = false;
 
   void StartUdp(Endpoint endpoint) {
     const auto& s = operation.settings;
@@ -100,6 +103,12 @@ struct Lobby {
       return;
     }
     view.probing = action == A::Stun;
+    if ((view.probing && !ValidEndpoint(s.stun)) ||
+        (!view.probing && (s.use_relay ? !ValidEndpoint(s.relay) :
+                           action == A::Join && !ValidEndpoint(s.address)))) {
+      view.error = "Enter a host and port";
+      return;
+    }
     try {
       if (view.probing) {
         view.mapped.clear();
@@ -127,14 +136,17 @@ struct Lobby {
       } else {
         waiting = false;
         advertiser.Stop();
-        if (!IsSessionActive()) view.error = LastSessionError();
+        seed_pending = IsSessionActive();
+        if (!seed_pending) view.error = LastSessionError();
       }
     }
     if (discovery.IsRunning()) view.games = discovery.Poll(0);
     const bool active = IsSessionActive();
     if (active && !view.active) started = Clock::now();
+    if (!active && view.active && visible) SetLobbyVisible(false);
     view.active = active;
     if (!visible) return;
+    if (active && lobby_modal) SetLobbyVisible(false);
     view.resolving = lookup.Pending();
     view.cancelling = view.resolving && lookup.Cancelled();
     view.pending = IsHandshakePending();
@@ -156,38 +168,41 @@ Lobby lobby;
 }  // namespace
 
 void PostLobbyAction(LobbyAction action, const LobbySettings& settings) {
-  std::lock_guard lock(inbox);
   requests.push_back({action, settings});
 }
 
-LobbyView ReadLobby() {
-  std::lock_guard lock(inbox);
-  return snapshot;
-}
+const LobbyView& ReadLobby() { return lobby.view; }
 
 void PumpLobby() {
   const bool showing = lobby_visible.load();
+  if (!showing && !lobby.visible && !lobby.waiting && !lobby.lookup.Pending() &&
+      !lobby.view.active && !IsSessionActive() && requests.empty()) return;
+  std::lock_guard lock(lifecycle);
+  if (stopped) return;
   if (showing != lobby.visible) {
     lobby.visible = showing;
     REXLOG_INFO("PvZ lobby visible {}", showing);
-    if (!showing) lobby.discovery.Stop();
-    else {
+    if (showing && IsSessionActive()) {
+      // A release may arrive while input is captured. Terminate any drag on
+      // both machines via the normal synchronized mouse stream.
+      CaptureLocalMouseEvent({MouseEventKind::Cancel, {}, 0, false, 0, MouseCancelReason::ModeChanged});
+    } else if (showing) {
       auto local = LocalIpv4();
       lobby.view.local = local ? FormatEndpoint(*local) : "unknown";
       if (local) lobby.view.local.resize(lobby.view.local.rfind(':'));
     }
   }
-  std::vector<Request> work;
-  { std::lock_guard lock(inbox); work.swap(requests); }
-  for (auto& command : work) lobby.Execute(std::move(command));
+  for (auto& command : requests) lobby.Execute(std::move(command));
+  requests.clear();
+  if (!showing && lobby.discovery.IsRunning()) lobby.discovery.Stop();
   lobby.Update();
-  if (showing) {
-    std::lock_guard lock(inbox);
-    snapshot = lobby.view;
-  }
 }
 
+bool TakeLobbySeed() { return std::exchange(lobby.seed_pending, false); }
+
 void StopLobby() {
+  std::lock_guard lock(lifecycle);
+  stopped = true;
   lobby.lookup.Cancel();
   lobby.advertiser.Stop();
   lobby.discovery.Stop();

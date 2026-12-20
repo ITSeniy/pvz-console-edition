@@ -115,8 +115,8 @@ std::optional<pvz::KeyAction> pvz::HandleGameKey(VirtualKey key, bool down) {
       }
       return std::nullopt;
     }
-    if (down && key == VirtualKey::kF9 && !achievements::visible) {
-      net::ToggleLobby();
+    if (down && !achievements::visible &&
+        net::HandleLobbyKey({key, held[size_t(VirtualKey::kShift)], held[size_t(VirtualKey::kControl)]})) {
       consumed.set(code);
       return std::nullopt;
     }
