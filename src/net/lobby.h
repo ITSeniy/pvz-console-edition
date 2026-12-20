@@ -12,8 +12,10 @@ struct LobbySettings {
   bool use_relay = false;
 };
 
+enum class LobbyError { None, Connection, Lan, SteamId, Address, Room, Resolve, Stun };
 struct LobbyView {
-  std::string error, local, mapped, persona, steam_error, steam_status;
+  LobbyError error = LobbyError::None;
+  std::string local, mapped, persona;
   std::vector<LanGameInfo> games;
   uint64_t lobby_id = 0;
   uint16_t advertising = 0;

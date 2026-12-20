@@ -11,6 +11,8 @@
 #include "net/lan_discovery.h"
 #include "net/lobby_lookup.h"
 #include "net/lobby_form.h"
+#include "net/lobby_text.h"
+#include "import_text.h"
 #include "net/nat_traversal.h"
 #include "net/net_protocol.h"
 #include "net/udp_socket.h"
@@ -83,6 +85,16 @@ void TestLanLoopback() {
 
 void TestLobbyForm() {
   using namespace pvz::net;
+  Check(labels::Plain("<A>[x]{y}") == u"?A??x??y?", "peer text cannot insert guest glyphs or markup");
+  Check(labels::Plain("remote", 3) == u"rem...", "bounded lobby text");
+  for (auto language : {pvz::Language::En, pvz::Language::De, pvz::Language::Es, pvz::Language::Fr,
+                        pvz::Language::It, pvz::Language::Jp}) {
+    for (auto label : {labels::kNetwork, labels::kAddress, labels::kRoom, labels::kCode, labels::kRefresh,
+                       labels::kBind, labels::kReplace, labels::kInvalid, labels::kNoPaste, labels::kRestart,
+                       labels::kShortcuts, pvz::setup::kEdition, pvz::setup::kChoose, pvz::setup::kWrite})
+      Check(!label.In(language).empty(), "missing UI translation");
+    Check(labels::kRestart.In(language).size() <= 238, "restart notice fits native dialog");
+  }
   LobbySettings settings;
   Check(SetField(settings, Field::Port, "65535"), "maximum host port");
   for (auto value : {"65536", "0", "12a", "-1", ""})

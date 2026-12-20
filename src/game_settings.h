@@ -15,6 +15,8 @@ bool HasImportedPackage();
 void ApplyGameLanguage(const std::filesystem::path& game_data_root);
 // The language this launch runs in (pvz_language as applied at startup).
 Language RunningLanguage();
+// Available before the first import, when no language paks exist yet.
+Language ConfiguredLanguage();
 void ConfigureGameSettings(const std::filesystem::path& config_path,
                            const std::filesystem::path& game_data_root);
 // Saves one root-level preference to pvz.toml (value as TOML, quoted for

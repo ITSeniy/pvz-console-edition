@@ -19,6 +19,8 @@
 #include <rex/ui/overlay/achievement_notification.h>
 #include "achievement_catalog.h"
 #include "game_edition.h"
+#include "import_text.h"
+#include <rex/string/utf8.h>
 #include "pc_menus.h"
 #include "audio/audio_seam.h"
 #include "audio/native_audio.h"
@@ -298,21 +300,28 @@ class PvzApp : public rex::ReXApp {
   }
 
   enum class Choice { Cancel, Yes, No };
-  Choice ImportPrompt(const std::string& message, bool retry) {
-    constexpr auto title = "Plants vs. Zombies - Game files";
+  Choice ImportPrompt(std::u16string_view message, bool retry) {
 #ifdef _WIN32
     const auto owner = static_cast<HWND>(window()->GetNativeWindowHandle());
-    const int answer = MessageBoxA(owner, message.c_str(), title, retry ?
+    const std::wstring wide(message.begin(), message.end());
+    const int answer = MessageBoxW(owner, wide.c_str(), L"Plants vs. Zombies", retry ?
         MB_RETRYCANCEL | MB_ICONERROR : MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
     if (answer == IDYES || answer == IDRETRY) return Choice::Yes;
     if (answer == IDNO) return Choice::No;
 #else
+    const auto language = pvz::ConfiguredLanguage();
+    const auto body = rex::string::to_utf8(message);
+    const auto label = [language](pvz::Localized text) { return rex::string::to_utf8(text(language)); };
+    const auto cancel = label({u"Cancel", u"Abbrechen", u"Cancelar", u"Annuler", u"Annulla", u"キャンセル"});
+    const auto yes = retry ? label({u"Retry", u"Erneut", u"Reintentar", u"Réessayer", u"Riprova", u"再試行"})
+                           : label({u"Yes", u"Ja", u"Sí", u"Oui", u"Sì", u"はい"});
+    const auto no = label({u"No", u"Nein", u"No", u"Non", u"No", u"いいえ"});
     const SDL_MessageBoxButtonData buttons[] = {
-        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
-        {0, 1, retry ? "Retry" : "Yes, Full"},
-        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 2, "No, Trial"}};
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, cancel.c_str()},
+        {retry ? SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT : 0u, 1, yes.c_str()},
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 2, no.c_str()}};
     SDL_MessageBoxData dialog{retry ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION,
-        nullptr, title, message.c_str(), retry ? 2 : 3, buttons, nullptr};
+        nullptr, "Plants vs. Zombies", body.c_str(), retry ? 2 : 3, buttons, nullptr};
     int answer = 0;
     if (SDL_ShowMessageBox(&dialog, &answer)) {
       if (answer == 1) return Choice::Yes;
@@ -322,10 +331,12 @@ class PvzApp : public rex::ReXApp {
     return Choice::Cancel;
   }
 
-  void ImportFailed(const std::string& error) {
+  void ImportFailed(const std::string& error, const pvz::Localized* hint = nullptr) {
     REXLOG_ERROR("PvZ first-run import failed: {}", error);
+    const auto lang = pvz::ConfiguredLanguage();
+    const auto message = hint && lang != pvz::Language::En ? std::u16string((*hint)(lang)) : rex::string::to_utf16(error);
     if (rex::cvar::Query<std::string>("pvz_import_answer").empty() &&
-        ImportPrompt(error, true) == Choice::Yes) {
+        ImportPrompt(message, true) == Choice::Yes) {
       app_context().CallInUIThreadDeferred([this, alive = host_settings_alive_] {
         if (*alive) BeginImport();
       });
@@ -348,19 +359,16 @@ class PvzApp : public rex::ReXApp {
     const auto package = ChooseGamePackageFile(error);
     if (!error.empty()) { ImportFailed(error); return; }
     if (package.empty()) { window()->RequestClose(); return; }
-    window()->SetTitle("Plants vs. Zombies - Checking game files...");
+    window()->SetTitle("Plants vs. Zombies - " + rex::string::to_utf8(pvz::setup::kChecking(pvz::ConfiguredLanguage())));
     REXLOG_INFO("PvZ first-run import: checking game package");
     auto setup = std::make_shared<pvz::GameImport>();
     RunPackageWork([setup, package] { return setup->Prepare(package); },
         [this, setup, answer](const pvz::PackageCheck& check) {
-      if (!check.ok) { ImportFailed(check.error); return; }
+      if (!check.ok) { ImportFailed(check.error, &pvz::setup::kInvalid); return; }
       Choice choice = Choice::Yes;
       if (answer == "cancel") choice = Choice::Cancel;
       else if (!check.disc) {
-        if (answer.empty()) choice = ImportPrompt(
-            "Did you purchase the full Xbox LIVE Arcade version of Plants vs. Zombies?\n\n"
-            "Choose Yes for the full game or No to play the trial. You can unlock the full game later "
-            "from the main menu. Cancel exits without installing.", false);
+        if (answer.empty()) choice = ImportPrompt(pvz::setup::kEdition(pvz::ConfiguredLanguage()), false);
         else if (answer == "trial") choice = Choice::No;
       }
       if (choice == Choice::Cancel) {
@@ -368,11 +376,11 @@ class PvzApp : public rex::ReXApp {
         window()->RequestClose();
         return;
       }
-      window()->SetTitle("Plants vs. Zombies - Installing game files...");
+      window()->SetTitle("Plants vs. Zombies - " + rex::string::to_utf8(pvz::setup::kInstalling(pvz::ConfiguredLanguage())));
       REXLOG_INFO("PvZ first-run import: installing {}", check.disc ? "disc" : "XBLA");
       RunPackageWork([setup, root = import_root_, choice] { return setup->Install(root, choice == Choice::Yes); },
           [this](const pvz::GameEdition& edition) {
-        if (!edition.receipt_written) { ImportFailed(edition.reason); return; }
+        if (!edition.receipt_written) { ImportFailed(edition.reason, &pvz::setup::kWrite); return; }
         REXLOG_INFO("PvZ first-run import: {} ({})", edition.full ? "full" : "trial", edition.reason);
         auto resume = std::move(resume_import_);
         resume();
@@ -392,7 +400,9 @@ class PvzApp : public rex::ReXApp {
       dialog.lpstrFilter = L"Xbox LIVE Arcade package or Xbox 360 disc image\0*.*\0";
       dialog.lpstrFile = file.data();
       dialog.nMaxFile = DWORD(file.size());
-      dialog.lpstrTitle = L"Choose your Plants vs. Zombies package or Xbox 360 disc image";
+      const auto prompt = pvz::setup::kChoose(pvz::ConfiguredLanguage());
+      const std::wstring title(prompt.begin(), prompt.end());
+      dialog.lpstrTitle = title.c_str();
       dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
       // The game may hide the Windows cursor; the dialog needs it.
       window()->SetCursorVisibility(rex::ui::Window::CursorVisibility::kVisible);
@@ -448,8 +458,8 @@ class PvzApp : public rex::ReXApp {
       const auto edition = pvz::RecordFullEdition(root, hash);
       REXLOG_INFO("PvZ in-game unlock receipt: {}", edition.reason);
       if (edition.full) return {true, {}};
-      return {false, pvz::GameFilesReady(root) ? "The import receipt cannot be written to the game folder." :
-          "The game files changed. Import the game again."};
+      if (pvz::GameFilesReady(root)) return {false, "The import receipt cannot be written to the game folder.", true};
+      return {false, "The game files changed. Import the game again."};
     }, pvz::PostUnlockResult);
   }
   void ApplyHostSettings() {

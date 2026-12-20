@@ -32,6 +32,11 @@ struct Lobby {
   Clock::time_point started;
   bool waiting = false, visible = false, seed_pending = false;
 
+  void Fail(LobbyError error, std::string_view detail) {
+    view.error = error;
+    REXLOG_WARN("PvZ lobby error {}: {}", int(error), detail);
+  }
+
   void StartUdp(Endpoint endpoint) {
     const auto& s = operation.settings;
     const bool host = operation.action == A::Host;
@@ -45,16 +50,17 @@ struct Lobby {
       cfg.relay_endpoint = endpoint;
       cfg.relay_token = s.room;
     } else if (!host) cfg.remote_endpoint = endpoint;
-    waiting = StartSessionAsync(cfg, &view.error);
+    std::string reason;
+    waiting = StartSessionAsync(cfg, &reason);
     if (!waiting) {
-      if (view.error.empty()) view.error = "Session start failed";
+      Fail(LobbyError::Connection, reason);
       return;
     }
     REXLOG_INFO("PvZ lobby {} waiting relay {}", host ? "host" : "client", s.use_relay);
     if (host && !s.use_relay) {
       std::string error;
       if (!advertiser.Start(s.port, s.name, GetDiscoveryPort(), &error))
-        view.error = "LAN advertisement failed: " + error;
+        Fail(LobbyError::Lan, error);
     }
   }
 
@@ -66,17 +72,18 @@ struct Lobby {
       if (waiting) CancelPendingHandshake();
       waiting = false;
       advertiser.Stop();
-      view.error.clear();
+      view.error = LobbyError::None;
       REXLOG_INFO("PvZ lobby cancelled");
       return;
     }
     if (action == A::Invite) { InviteSteamFriend(); return; }
     if (IsSessionActive() || IsHandshakePending() || lookup.Pending()) return;
-    view.error.clear();
+    view.error = LobbyError::None;
     discovery.Stop();
     if (action == A::Discover) {
       view.games.clear();
-      discovery.Start(GetDiscoveryPort(), &view.error);
+      std::string reason;
+      if (!discovery.Start(GetDiscoveryPort(), &reason)) Fail(LobbyError::Lan, reason);
       return;
     }
     if (action == A::SteamInit) {
@@ -84,7 +91,7 @@ struct Lobby {
       auto* steam = SteamLoader::Api();
       view.steam_ready = steam != nullptr;
       if (steam) view.persona = steam->GetPersonaName() + " " + std::to_string(steam->GetSteamID());
-      else view.steam_error = SteamLoader::LastError();
+      else REXLOG_WARN("PvZ Steam unavailable: {}", SteamLoader::LastError());
       return;
     }
     operation = std::move(request);
@@ -95,18 +102,20 @@ struct Lobby {
         const auto end = s.steam_id.data() + s.steam_id.size();
         const auto [ptr, ec] = std::from_chars(s.steam_id.data(), end, id);
         if (!id || ec != std::errc{} || ptr != end) {
-          view.error = "Enter a numeric Steam lobby or host ID";
+          view.error = LobbyError::SteamId;
           return;
         }
       }
-      waiting = StartSteamSessionAsync(action == A::SteamHost, id, uint8_t(s.steam_delay), &view.error);
+      std::string reason;
+      waiting = StartSteamSessionAsync(action == A::SteamHost, id, uint8_t(s.steam_delay), &reason);
+      if (!waiting) Fail(LobbyError::Connection, reason);
       return;
     }
     view.probing = action == A::Stun;
     if ((view.probing && !ValidEndpoint(s.stun)) ||
         (!view.probing && (s.use_relay ? !ValidEndpoint(s.relay) :
                            action == A::Join && !ValidEndpoint(s.address)))) {
-      view.error = "Enter a host and port";
+      view.error = LobbyError::Address;
       return;
     }
     try {
@@ -114,18 +123,18 @@ struct Lobby {
         view.mapped.clear();
         lookup.Start(s.stun, s.port);
       } else if (s.use_relay && s.room.empty()) {
-        view.error = "Relay requires a room code";
+        view.error = LobbyError::Room;
       } else if (action == A::Host && !s.use_relay) {
         StartUdp({});
       } else {
         lookup.Start(s.use_relay ? s.relay : s.address);
       }
-    } catch (const std::exception& e) { view.error = e.what(); }
+    } catch (const std::exception& e) { Fail(view.probing ? LobbyError::Stun : LobbyError::Resolve, e.what()); }
   }
 
   void Update() {
     if (const auto result = lookup.Poll()) {
-      if (!result->error.empty()) view.error = result->error;
+      if (!result->error.empty()) Fail(view.probing ? LobbyError::Stun : LobbyError::Resolve, result->error);
       else if (view.probing) view.mapped = FormatEndpoint(result->endpoint);
       else StartUdp(result->endpoint);
     }
@@ -137,7 +146,7 @@ struct Lobby {
         waiting = false;
         advertiser.Stop();
         seed_pending = IsSessionActive();
-        if (!seed_pending) view.error = LastSessionError();
+        if (!seed_pending) Fail(LobbyError::Connection, LastSessionError());
       }
     }
     if (discovery.IsRunning()) view.games = discovery.Poll(0);
@@ -155,7 +164,6 @@ struct Lobby {
     view.steam = GetSessionTransportLabel() == "steam-sdr";
     view.relayed = GetSessionRelayed();
     view.lobby_id = view.pending && view.steam ? GetPendingSteamLobbyId() : 0;
-    view.steam_status = view.pending && view.steam ? GetPendingSteamStatus() : "";
     if (active) {
       view.stats = GetSessionStats();
       view.guest = IsClientProfileOverridden();
@@ -188,7 +196,7 @@ void PumpLobby() {
       CaptureLocalMouseEvent({MouseEventKind::Cancel, {}, 0, false, 0, MouseCancelReason::ModeChanged});
     } else if (showing) {
       auto local = LocalIpv4();
-      lobby.view.local = local ? FormatEndpoint(*local) : "unknown";
+      lobby.view.local = local ? FormatEndpoint(*local) : "-";
       if (local) lobby.view.local.resize(lobby.view.local.rfind(':'));
     }
   }

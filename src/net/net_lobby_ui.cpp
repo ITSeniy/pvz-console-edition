@@ -1,5 +1,6 @@
 #include "net/net_lobby_ui.h"
 #include "net/lobby_form.h"
+#include "net/lobby_text.h"
 #include "net/lobby_input.h"
 #include "net/net_input_bridge.h"
 #include "native_dialog.h"
@@ -30,19 +31,28 @@ using guest::Write;
 using K = rex::ui::VirtualKey;
 using A = LobbyAction;
 using Text = std::u16string;
+namespace tr = labels;
+
+Text ErrorText(LobbyError error) {
+  switch (error) {
+    case LobbyError::Connection: return PortText(tr::kFailed);
+    case LobbyError::Lan: return PortText(tr::kLanFailed);
+    case LobbyError::SteamId: return PortText(tr::kBadId);
+    case LobbyError::Address: return PortText(tr::kBadAddress);
+    case LobbyError::Room: return PortText(tr::kBadRoom);
+    case LobbyError::Resolve: return PortText(tr::kResolve);
+    case LobbyError::Stun: return PortText(tr::kProbe);
+    case LobbyError::None: return {};
+  }
+  return {};
+}
+
 using Labels = std::array<Text, 6>;
 enum class Page { Home, Host, Join, Relay, Lan, Steam, Probe, Wait, Edit };
 constexpr uint32_t kId = 43;
 constexpr uint32_t kLawnDialog = 0x820C0604;
 
-// User input and peer-provided LAN names must not introduce guest markup.
-Text Plain(std::string_view value, size_t limit = 36) {
-  Text result;
-  for (unsigned char c : value.substr(0, limit))
-    result += (c >= 32 && c <= 126 && c != '[' && c != ']' && c != '{' && c != '}') ? c : '?';
-  if (value.size() > limit) result += u"...";
-  return result;
-}
+using tr::Plain;
 Text Num(uint64_t number) { return Plain(std::to_string(number)); }
 
 std::string Clipboard(const std::string* copy = nullptr) {
@@ -80,8 +90,8 @@ struct Menu {
   size_t selected = 0, game = 0;
   int pressed = -1;
   bool replace = false;
-  std::string edit, warning;
-  Text body;
+  std::string edit;
+  Text body, warning;
   Labels labels{};
   LobbySettings settings;
 
@@ -110,7 +120,7 @@ struct Menu {
   void Accept() {
     if (SetField(settings, field, edit)) Go(parent);
     else {
-      warning = "Invalid value";
+      warning = PortText(tr::kInvalid);
       replace = true;
       REXLOG_INFO("PvZ lobby rejected field {}", int(field));
     }
@@ -185,14 +195,14 @@ struct Menu {
       case Page::Edit:
         if (i == 0) Accept();
         if (i == 1) Back();
-        if (i == 2) { edit.clear(); replace = false; }
+        if (i == 2) { edit.clear(); warning.clear(); replace = false; }
         if (i == 3) Paste();
         break;
     }
   }
   void Paste() {
     auto value = Clipboard();
-    if (value.empty() || value.size() > 95) { warning = "Cannot paste"; return; }
+    if (value.empty() || value.size() > 95) { warning = PortText(tr::kNoPaste); return; }
     edit = value;
     replace = false;
     warning.clear();
@@ -204,6 +214,7 @@ struct Menu {
       if (k.ctrl && k.key == K::kV) { Paste(); return; }
       if (k.ctrl && k.key == K::kA) { replace = true; return; }
       if (k.key == K::kBack || k.key == K::kDelete) {
+        warning.clear();
         if (replace || k.key == K::kDelete) edit.clear();
         else if (!edit.empty()) edit.pop_back();
         replace = false;
@@ -239,8 +250,8 @@ struct Menu {
     const auto host = PortText({u"Host",u"Erstellen",u"Crear",u"Créer",u"Crea",u"ホスト"});
     const auto join = PortText({u"Join",u"Beitreten",u"Unirse",u"Rejoindre",u"Entra",u"さんか"});
     const auto hide = PortText({u"Hide",u"Ausblenden",u"Ocultar",u"Masquer",u"Nascondi",u"とじる"});
-    const auto delay = PortText({u"Delay",u"Latenz",u"Retardo",u"Délai",u"Ritardo",u"ラグ"});
-    const auto route = s.use_relay ? u"Relay  " + Plain(s.relay, 25) : Text(u"Direct UDP");
+    const auto delay = PortText(tr::kDelay);
+    const auto route = s.use_relay ? u"Relay  " + Plain(s.relay, 25) : PortText(tr::kDirect);
     Text text;
     Labels rows;
     switch (page) {
@@ -250,54 +261,54 @@ struct Menu {
         break;
       case Page::Host:
         text = Plain(s.name, 24) + u"\n" + Plain(v.local) + u":" + Num(s.port) + u"\n" + route;
-        rows = {host, u"Room name", u"Port  " + Num(s.port), delay + u"  " + Num(s.delay), u"STUN", back};
+        rows = {host, PortText(tr::kRoom), PortText(tr::kPort) + u" " + Num(s.port), delay + u" " + Num(s.delay), u"STUN", back};
         break;
       case Page::Join:
         text = s.use_relay ? route + u"\n" + Plain(s.room) : Plain(s.address);
-        rows = {join, u"Host:port", u"Port  " + Num(s.bind), back};
+        rows = {join, PortText(tr::kAddress), PortText(tr::kPort) + u" " + Num(s.bind), back};
         break;
       case Page::Relay:
         text = route + u"\n" + Plain(s.room);
-        rows = {s.use_relay ? u"Relay ON" : u"Relay OFF", u"Host:port", u"Room code", back};
+        rows = {s.use_relay ? PortText(tr::kOn) : PortText(tr::kOff), PortText(tr::kAddress), PortText(tr::kCode), back};
         break;
       case Page::Lan:
         text = u"LAN";
-        rows = {u"Refresh", back};
+        rows = {PortText(tr::kRefresh), back};
         if (game < v.games.size()) {
           const auto& g = v.games[game];
           auto ep = g.sender;
           ep.port = g.game_port;
           text += u"  " + Num(game+1) + u"/" + Num(v.games.size()) + u"\n" +
                   Plain(g.name, 24) + u"\n" + Plain(FormatEndpoint(ep));
-          rows[2] = u"Next";
+          rows[2] = PortText(tr::kNext);
           rows[3] = join;
         } else text += u"...";
         break;
       case Page::Steam:
         if (!v.steam_ready) {
-          text = u"Steam\n" + Plain(v.steam_error, 65);
-          rows = {u"Retry", back};
+          text = u"Steam\n" + PortText(tr::kSteam);
+          rows = {PortText(tr::kRetry), back};
         } else {
           text = Plain(v.persona) + u"\nID  " + Plain(s.steam_id);
-          rows = {host, u"Lobby ID", join, delay + u"  " + Num(s.steam_delay), back};
+          rows = {host, PortText(tr::kId), join, delay + u" " + Num(s.steam_delay), back};
         }
         break;
       case Page::Probe:
         text = u"STUN\n" + Plain(s.stun) + u"\n" + Plain(v.mapped);
-        rows = {u"Public IP", u"Server", back};
+        rows = {PortText(tr::kPublic), PortText(tr::kServer), back};
         break;
       case Page::Wait:
         rows = {cancel, hide};
-        if (v.resolving) text = v.cancelling ? u"Cancelling..." : v.probing ? u"STUN..." : u"DNS...";
+        if (v.resolving) text = v.cancelling ? PortText(tr::kCanceling) : v.probing ? u"STUN..." : u"DNS...";
         else if (v.steam) {
-          text = Plain(v.steam_status, 52);
+          text = v.host ? PortText(v.lobby_id ? tr::kWait : tr::kCreate) : PortText(tr::kConnect);
           if (v.lobby_id) {
             text += u"\nID  " + Num(v.lobby_id);
-            rows[2] = u"Copy ID";
-            rows[3] = u"Invite";
+            rows[2] = PortText(tr::kCopy);
+            rows[3] = PortText(tr::kInvite);
           }
         } else {
-          text = v.host ? u"Waiting for player..." : u"Connecting...";
+          text = v.host ? PortText(tr::kWait) : PortText(tr::kConnect);
           if (v.relayed) text += u"\n" + route + u"\n" + Plain(s.room);
           else if (v.host) {
             text += u"\n" + Plain(v.local) + u":" + Num(s.port);
@@ -307,17 +318,27 @@ struct Menu {
         }
         break;
       case Page::Edit: {
-        constexpr std::u16string_view titles[] = {u"", u"Room name", u"UDP port", u"Host:port",
-          u"Local port (0 = auto)", u"Relay host:port", u"Room code", u"STUN host:port", u"Steam ID"};
-        text = Text(titles[int(field)]) + u"\n" +
+        Text title;
+        switch (field) {
+          case Field::Name: title = PortText(tr::kRoom); break;
+          case Field::Port: title = u"UDP " + PortText(tr::kPort); break;
+          case Field::Address: title = PortText(tr::kAddress); break;
+          case Field::Bind: title = PortText(tr::kBind); break;
+          case Field::Relay: title = u"Relay " + PortText(tr::kAddress); break;
+          case Field::Room: title = PortText(tr::kCode); break;
+          case Field::Stun: title = u"STUN " + PortText(tr::kAddress); break;
+          case Field::Steam: title = u"Steam ID"; break;
+          case Field::None: break;
+        }
+        text = title + u"\n" +
                (edit.size() > 32 ? u"..." + Plain(edit.substr(edit.size()-32)) : Plain(edit)) +
-               (replace ? u"\nType to replace" : u"");
-        rows = {u"OK", cancel, u"Clear", u"Paste"};
+               (replace ? u"\n" + PortText(tr::kReplace) : u"");
+        rows = {u"OK", cancel, PortText(tr::kClear), PortText(tr::kPaste)};
         break;
       }
     }
-    const auto& error = warning.empty() && page != Page::Edit ? v.error : warning;
-    if (!error.empty()) text += u"\n" + Plain(error, 46);
+    const auto error = warning.empty() && page != Page::Edit ? ErrorText(v.error) : warning;
+    if (!error.empty()) text += u"\n" + error;
     if (text != body) {
       dialog::Assign(ctx, b, dialog + 0x128, text);
       body = std::move(text);
@@ -359,7 +380,7 @@ void UpdateStatus(PPCContext& ctx, uint8_t* b, uint32_t manager) {
     const auto d = GuestCall(ctx, b, sub_825DDB78, 448);
     if (!d) return;
     const auto title = ctx.r1.u32 - 0x60, blank = ctx.r1.u32 - 0x80;
-    dialog::Init(ctx, b, title, u"Network Play");
+    dialog::Init(ctx, b, title, PortText(tr::kNetwork));
     dialog::Init(ctx, b, blank, u"");
     GuestCall(ctx, b, sub_821B1508, d, app, kId, 0, title, blank, blank, 0);
     GuestCall(ctx, b, sub_821256C0, title);
@@ -372,14 +393,14 @@ void UpdateStatus(PPCContext& ctx, uint8_t* b, uint32_t manager) {
     REXLOG_INFO("PvZ lobby status opened");
   }
   const auto& stats = v.stats;
-  Text summary = v.host ? u"Host P1" : u"Client P2";
-  summary += v.steam ? u"   Steam" : v.relayed ? u"   Relay" : u"   Direct UDP";
-  summary += u"   " + Num(v.seconds) + u"s\nDelay " + Num(v.delay) + u"   RTT " +
+  Text summary = v.host ? PortText(tr::kHost) : PortText(tr::kClient);
+  summary += v.steam ? u"   Steam" : v.relayed ? u"   Relay" : u"   " + PortText(tr::kDirect);
+  summary += u"   " + Num(v.seconds) + u"s\n" + PortText(tr::kDelay) + u" " + Num(v.delay) + u"   RTT " +
              Num(stats.rtt_us_avg / 1000) + u" ms (" + Num(stats.rtt_us_min / 1000) +
-             u"-" + Num(stats.rtt_us_max / 1000) + u")\nTicks " + Num(stats.ticks_completed) +
-             u"   Resends " + Num(stats.resends) + u"\nDesyncs " + Num(stats.desync_count);
-  if (v.guest) summary += u"\nLocal save protected";
-  summary += u"\n\nF9 - Hide     D - Disconnect";
+             u"-" + Num(stats.rtt_us_max / 1000) + u")\n" + PortText(tr::kTicks) + u" " + Num(stats.ticks_completed) +
+             u"   " + PortText(tr::kResends) + u" " + Num(stats.resends) + u"\n" + PortText(tr::kDesync) + u" " + Num(stats.desync_count);
+  if (v.guest) summary += u"\n" + PortText(tr::kProtected);
+  summary += u"\n\n" + PortText(tr::kShortcuts);
   dialog::Assign(ctx, b, panel + 0x128, summary);
 }
 }  // namespace
@@ -394,8 +415,7 @@ bool ShowLobby(PPCContext& ctx, uint8_t* b, uint32_t app, uint32_t manager) {
   m.pressed = -1;
   m.Go(Page::Home);
   lobby_modal = true;
-  NativeDialog(ctx, b, app, kId, {PortText({u"Network Play", u"Netzwerk", u"Juego en red",
-      u"Jeu en réseau", u"Gioco in rete", u"ネットワーク"}), u"UDP", PortText({u"Close"}, u"BACK"), u""}, 3);
+  NativeDialog(ctx, b, app, kId, {PortText(tr::kNetwork), u"UDP", PortText({u"Close", u"Schließen", u"Cerrar", u"Fermer", u"Chiudi", u"とじる"}), u""}, 3);
   SetLobbyVisible(false);
   lobby_modal = false;
   m.dialog = 0;
@@ -417,7 +437,7 @@ void UpdateLobby(PPCContext& ctx, uint8_t* b, uint32_t manager) {
     GuestCall(ctx, b, sub_821B21D0, m.dialog, 140, 60, 520, 480);
     Write(b, m.dialog + 0x178, Read(b, m.dialog + 0x178) + 175);
     for (size_t i = 0; i < m.buttons.size(); ++i)
-      m.buttons[i] = dialog::Button(ctx, b, m.dialog, 1200+i, u" ", 54+210*(i%2), 211+55*(i/2), 188, 46);
+      m.buttons[i] = dialog::Button(ctx, b, m.dialog, 1200+i, u" ", 44+212*(i%2), 211+55*(i/2), 204, 46);
   } else if (!guest::LiveWidget(b, manager, m.dialog)) return;
   const auto& status = ReadLobby();
   if (status.pending || status.resolving) {

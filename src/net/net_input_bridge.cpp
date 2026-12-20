@@ -837,13 +837,6 @@ uint64_t GetPendingSteamLobbyId() {
   return t ? t->LobbyId() : 0;
 }
 
-std::string GetPendingSteamStatus() {
-  std::unique_lock session_lock(g_session_mutex, std::try_to_lock);
-  if (!session_lock || !IsHandshakePending()) return "Connecting via Steam SDR...";
-  auto* t = dynamic_cast<SteamNetTransport*>(g_session.Transport());
-  return t ? t->StatusText() : std::string{};
-}
-
 void InviteSteamFriend() {
   const uint64_t lobby_id = GetPendingSteamLobbyId();
   if (lobby_id != 0 && SteamLoader::Api()) {

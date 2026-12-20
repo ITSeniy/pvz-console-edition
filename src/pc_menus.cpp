@@ -1,8 +1,10 @@
 #include "pc_menus.h"
+#include "import_text.h"
 #include "cheats.h"
 #include "achievement_ui.h"
 #include "net/net_input_bridge.h"
 #include "net/net_lobby_ui.h"
+#include "net/lobby_text.h"
 #include "guest_memory.h"
 #include "widget_tree.h"
 #include "mouse_bridge.h"
@@ -94,7 +96,6 @@ uint32_t ConfirmExit(PPCContext& ctx, uint8_t* b, uint32_t app) {
 // checks the file; the guest applies it like a Marketplace purchase.
 std::atomic_bool unlock_busy{false};
 std::optional<pvz::UnlockResult> unlock_result;
-std::u16string Widen(std::string_view text) { return {text.begin(), text.end()}; }
 // Native depress accepts input only on a settled panel after the crow intro.
 bool StableMenuPanel(uint8_t* b, uint32_t menu) {
   return Read(b, menu + 0x118) == Read(b, menu + 0x11C) && !b[menu + 0xD8] && int32_t(Read(b, menu + 0x168)) <= 0;
@@ -142,8 +143,7 @@ void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager, uint32_t 
     return;
   }
   if (app && !net::IsSessionActive() && net::TakeProfileRestartNotice()) {
-    NativeDialog(ctx, b, app, 43, {u"Network Play",
-        u"Guest profile active. Saving is disabled. Restart the game to restore your local profile.",
+    NativeDialog(ctx, b, app, 43, {PortText(net::labels::kNetwork), PortText(net::labels::kRestart),
         OkText(), u""}, 3);
     return;
   }
@@ -169,7 +169,7 @@ void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager, uint32_t 
           OkText(), u""}, 3);
     } else if (!unlocked->message.empty()) {
       REXLOG_INFO("PvZ in-game unlock failed: {}", unlocked->message);
-      NativeDialog(ctx, b, app, 43, {UnlockTitle(), Widen(unlocked->message), OkText(), u""}, 3);
+      NativeDialog(ctx, b, app, 43, {UnlockTitle(), PortText(unlocked->write_failed ? setup::kWrite : setup::kInvalid), OkText(), u""}, 3);
     }
     unlock_busy.store(false);
   }

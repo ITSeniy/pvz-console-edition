@@ -97,7 +97,6 @@ uint8_t GetSessionInputDelay();
 bool GetSessionRelayed();
 std::string GetSessionTransportLabel();
 uint64_t GetPendingSteamLobbyId();
-std::string GetPendingSteamStatus();
 void InviteSteamFriend();
 uint32_t GetSteamAppIdCvar();
 uint16_t GetDiscoveryPort();

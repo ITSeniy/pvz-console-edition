@@ -978,6 +978,7 @@ void pvz::ApplyGameLanguage(const std::filesystem::path& game_data_root) {
   rex::cvar::SetFlagByName("user_language", std::to_string(id));
   REXLOG_INFO("PvZ language: {} (user_language {})", language, id);
 }
+pvz::Language pvz::ConfiguredLanguage() { return Language(LanguageIndex(REXCVAR_GET(pvz_language))); }
 pvz::Language pvz::RunningLanguage() { return Language(LanguageIndex(running_language)); }
 bool pvz::HasImportedPackage() { return imported_package; }
 bool pvz::SaveSetting(std::string_view key, std::string_view value) { return SavePreference(key, value); }
