@@ -55,9 +55,12 @@ check('garden_console_navigation_arrow', 'PvZ garden toolbar hover 0 -> 15 mode 
 console_return = polish.split('PvZ replay move (400, 300)', 4)[-1].split('PvZ replay left_down (410, 80)', 1)[0]
 check('garden_console_tool_returns_after_navigation_hover', 'PvZ garden item cursor true mode console' in console_return)
 menus = logs['menus']
-check('cheat_menu', 'PvZ host menu opened: Cheats' in menus)
+check('cheat_menu', re.findall(r'PvZ cheat page (\d+) in HelpOptions', menus) == ['1', '2', '1'] and
+      'PvZ host menu opened: Cheats' not in menus)
 check('achievements_menu', 'PvZ host menu opened: Achievements' in menus)
-check('three_standard_cheats', all(f'PvZ native cheat {i} enabled true' in menus for i in (0, 1, 2)))
+check('standard_cheats_and_return_focus', re.findall(r'PvZ native cheat (\d+) enabled (\w+) board (\w+)', menus) == [
+    ('0', 'true', 'false'), ('1', 'true', 'false'), ('2', 'true', 'false'), ('6', 'true', 'false'),
+    ('0', 'false', 'false')])
 check('quit_cancel', 'PvZ PC quit confirmation result 1001' in menus and data['runs']['menus']['survived'])
 settings = logs['settings']
 check('pc_settings_back', re.search(r'button 4 found true.*button 0 found true', settings, re.S))
@@ -83,7 +86,7 @@ check('tree_console_return_to_garden_keeps_arrow', re.search(
       r'PvZ garden tool state background \d+ slot -1 cursor 0 mode console', returned_garden) and
       'PvZ garden item cursor true mode console' not in returned_garden)
 check('native_toolbar_garden_switch', 'PvZ garden toolbar switched location 17' in tree)
-check('cheats_use_native_board', all(f'PvZ native cheat {i} enabled true' in tree for i in (0, 1, 2)))
+check('cheats_use_native_board', re.findall(r'PvZ native cheat (\d+) enabled true board true', tree) == ['0', '1', '2'])
 intro = logs['tree_intro']
 check('tree_first_visit_dave_advanced', any(before != after for before, after in
       re.findall(r'PvZ garden Dave click mode 51 message (-?\d+) -> (-?\d+)', intro)))

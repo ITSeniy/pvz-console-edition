@@ -203,7 +203,7 @@ class PvzApp : public rex::ReXApp {
         if (!pc_menu_) pc_menu_ = std::make_unique<PcMenuDialog>(imgui_drawer(), immediate_drawer(), runtime(), &achievements());
         pc_menu_->Show(menu);
         REXLOG_INFO("PvZ host menu opened: {}", menu == pvz::HostMenu::Achievements ? "Achievements" :
-            menu == pvz::HostMenu::Keyboard ? "Keyboard" : "Cheats");
+            "Keyboard");
       };
       // A frame replay must finish opening the host overlay (including its
       // pointer cancellation) before the current logical update continues.
@@ -465,7 +465,7 @@ class PvzApp : public rex::ReXApp {
     // diagnostic scenario while it runs. Keyboard/gamepad still work.
     if (!rex::cvar::Query<std::string>("pvz_input_replay").empty()) return std::nullopt;
     // ImGui updates WantCaptureMouse only while it draws a dialog. A closed
-    // Cheats/Achievements menu would otherwise leave it set and block the game.
+    // Keyboard/Achievements menu would otherwise leave it set and block the game.
     if (!window()->HasFocus() || (imgui_drawer() && imgui_drawer()->HasDialogs() &&
         imgui_drawer()->GetIO().WantCaptureMouse)) {
       pvz::PublishPointer(std::nullopt);

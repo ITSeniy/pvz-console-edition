@@ -1,4 +1,5 @@
 #include "pc_menus.h"
+#include "cheats.h"
 #include "net/net_input_bridge.h"
 #include "guest_memory.h"
 #include "widget_tree.h"
@@ -12,7 +13,6 @@
 #include <rex/ppc/func.h>
 #include <mutex>
 #include <atomic>
-#include <deque>
 #include <utility>
 #include <optional>
 #include <string>
@@ -34,8 +34,6 @@ using pvz::guest::Read;
 using pvz::guest::Write;
 std::mutex mutex;
 std::function<void(pvz::HostMenu)> callback;
-pvz::CheatState state;
-std::deque<size_t> commands;
 std::atomic_bool open{false};
 std::atomic<uint32_t> buttons{0};
 std::atomic<uint32_t> held_buttons{0};
@@ -48,8 +46,6 @@ uint32_t pending_shop_menu = 0;
 // Override matching for exactly one native evaluation, on the guest thread.
 // All effects and Tree requirements still run inside Board::DoTypingCheck.
 thread_local uint32_t requested_check = 0;
-constexpr std::array<uint32_t, 7> checks{2684, 2692, 2700, 2704, 2708, 2712, 2716};
-constexpr std::array<int, 7> heights{0, 0, 0, 1000, 500, 100, 0};
 uint32_t Call(PPCContext& ctx, uint8_t* b, PPCFunc* fn, std::initializer_list<uint32_t> args) {
   PPCContext work = ctx; work.r1.u32 -= 0x800;
   const std::array regs{&work.r3, &work.r4, &work.r5, &work.r6, &work.r7, &work.r8, &work.r9, &work.r10};
@@ -122,9 +118,16 @@ bool pvz::RouteHostMenuButtonUp(uint32_t button, uint32_t player) {
   return true;
 }
 uint32_t pvz::TakeHostMenuButtons() { return buttons.exchange(0); }
-pvz::CheatState pvz::ReadCheatState() { std::lock_guard lock(mutex); return state; }
-void pvz::RequestCheat(size_t index) {
-  if (index < checks.size()) { std::lock_guard lock(mutex); commands.push_back(index); }
+void pvz::ActivateCheat(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32_t app, size_t index) {
+  if (requested_check) return;
+  const bool applied = ToggleCheat(base, manager, app, index, [&](uint32_t board, uint32_t check) {
+    struct ResetCheck { ~ResetCheck() { requested_check = 0; } } reset;
+    requested_check = check;
+    Call(ctx, base, sub_821475A8, {board});
+  });
+  if (applied)
+    REXLOG_INFO("PvZ native cheat {} enabled {} board {}", index, ReadCheat(base, app, index).enabled,
+                guest::Read(base, app + 0x900) != 0);
 }
 void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager) {
   uint32_t app = 0;
@@ -167,31 +170,6 @@ void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager) {
     }
     unlock_busy.store(false);
   }
-  CheatState snapshot;
-  if (app) {
-    snapshot.available = true;
-    const auto profile = Read(b, app + 0x9FC);
-    const int height = profile ? int32_t(Read(b, profile + 0x2E8)) : 0;
-    std::deque<size_t> pending;
-    { std::lock_guard lock(mutex); pending.swap(commands); }
-    for (auto index : pending) {
-      const auto board = Read(b, app + 0x900);
-      if (board && guest::LiveWidget(b, manager, board) && Read(b, board) == 0x820B728C) {
-        requested_check = Read(b, app + checks[index]);
-        if (requested_check) Call(ctx, b, sub_821475A8, {board});
-        requested_check = 0;
-      } else if (height >= heights[index]) {
-        // The constructor copies these native app preferences to a new Board.
-        b[app + 0xAA0 + index] = !b[app + 0xAA0 + index];
-      }
-      REXLOG_INFO("PvZ native cheat {} enabled {}", index, bool(b[app + 0xAA0 + index]));
-    }
-    for (size_t i = 0; i < 7; ++i) {
-      snapshot.enabled[i] = b[app + 0xAA0 + i] != 0;
-      snapshot.allowed[i] = height >= heights[i];
-    }
-  }
-  { std::lock_guard lock(mutex); state = snapshot; }
 }
 REX_HOOK_RAW(sub_82289228) {
   if (requested_check) { ctx.r3.u64 = ctx.r3.u32 == requested_check; return; }
