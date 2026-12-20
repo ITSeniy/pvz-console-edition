@@ -8,6 +8,7 @@
 #include "pc_text_runtime.h"
 #include "game_settings.h"
 #include "pc_menus.h"
+#include "achievement_ui.h"
 #include "key_bindings.h"
 #include "controller_assets.h"
 #include "challenge_mouse.h"
@@ -532,8 +533,6 @@ void SyncMouseHover(PPCContext& ctx, uint32_t manager, std::optional<pvz::Point>
   auto& selection = CurrentMouse().selection;
   if (!MouseActive() ||
       Read(base, manager) != kWidgetManager) return;
-  // Achievements/Cheats own the mouse; nothing behind them lights up.
-  if (pvz::HostMenuOpen()) position.reset();
   pvz::PinNavigationButtons(ctx, base);
   // The dominant pad owns this menu: the mouse neither lights up nor
   // moves its focus.
@@ -1098,10 +1097,6 @@ class MouseDispatch {
         Call(sub_8214CDC0, focused_root, 5, 0, 0);
     }
     if (REXCVAR_GET(pvz_mouse_cursor)) pvz::UpdateMouseNavigation(ctx, manager, base);
-    if (pvz::HostMenuOpen()) {
-      CancelMouseGestures(ctx, base, manager);
-      return false;
-    }
     const bool whack_hammer = focused_root && Read(base, focused_root) == kBoard &&
         IsWhackAZombie(base, BoardApp(base, focused_root)) && MouseCursorType(focused_root, base) == 7;
     if ((!focused_root || Read(base, focused_root) != kBoard ||
@@ -1177,6 +1172,7 @@ class MouseDispatch {
     if (input && input->kind == pvz::MouseEventKind::Wheel && REXCVAR_GET(pvz_input_trace))
       REXLOG_INFO("PvZ mouse wheel event {} delta {} steps {} target {:08X}",
           input->sequence, input->delta, wheel, root ? Read(base, root) : 0);
+    if (wheel && pvz::achievements::Scroll(root, -wheel)) return;
     pvz::ScrollChallenge(ctx, base, root, wheel);
     pvz::ScrollService(ctx, base, root, wheel);
     if (root && Read(base, root) == kBoard) {
@@ -2374,9 +2370,6 @@ void pvz::PublishKeyAction(int action, bool down) {
   }
   if (!REXCVAR_GET(pvz_mouse_cursor)) return;
   if (pvz::LocalPlayersActive() && ActiveMouseUser() < 0) return;
-  // The host achievement window consumes key presses while open.
-  // A release still passes, so a shovel held into the window is let go.
-  if (down && pvz::HostMenuOpen()) return;
   std::lock_guard lock(pointer_mutex);
   mouse_events.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
   // The keyboard belongs to the mouse player, as a mouse button does.
@@ -2682,6 +2675,7 @@ REX_HOOK_RAW(sub_824A6140) {
   const auto manager = ctx.r3.u32;
   pvz::UpdateControllerAssets(ctx, base);
   if (Read(base, manager) == kWidgetManager) {
+    pvz::achievements::Update(ctx, base, manager);
     pvz::RestoreMenuPanel(ctx, base, manager);
     static thread_local bool updating = false;
     if (!updating) {
@@ -3868,7 +3862,7 @@ REX_EXTERN(sub_821ABDE8); // LawnApp::PlaySample
 REX_EXTERN(sub_82491DE8); // XML WidgetContainer::GetWidget(id)
 REX_HOOK_RAW(sub_824A6890) {
   const bool keyboard = ctx.r4.u32 == 5 && pvz::KeyboardStart().exchange(false);
-  if (pvz::RouteHostMenuButton(ctx.r4.u32, ctx.r5.u32)) return;
+  if (pvz::achievements::Pad(ctx.r4.u32, ctx.r5.u32)) return;
   // Device observation runs during the preceding pad poll. Restore native
   // focus before forwarding this first press, rather than one Update later.
   if (REXCVAR_GET(pvz_mouse_cursor) && !MouseActive()) DispatchWidgets(ctx, base);
@@ -3962,7 +3956,6 @@ REX_HOOK_RAW(sub_824A6890) {
 }
 REX_EXTERN(__imp__sub_824A68C0); // WidgetManager::GamepadButtonUp
 REX_HOOK_RAW(sub_824A68C0) {
-  if (pvz::RouteHostMenuButtonUp(ctx.r4.u32, ctx.r5.u32)) return;
   if (ctx.r4.u32 == 6 && native_pad_button_press.manager == ctx.r3.u32 &&
       native_pad_button_press.user == ctx.r5.u32) native_pad_button_press = {};
   __imp__sub_824A68C0(ctx, base);

@@ -1,4 +1,5 @@
 #include "bridge_mnk_driver.h"
+#include "achievement_ui.h"
 #include "render_scale.h"
 #include "mouse_input.h"
 #include <cstdlib>
@@ -95,6 +96,21 @@ int main() {
   check(published_keys == std::vector<std::pair<int, bool>>{{0, true}});
   check(pvz::ReservedKey(rex::ui::VirtualKey::kF9));
   pvz::ResetKeyBindings();
+  // The configurable achievement shortcut toggles once, even on auto-repeat.
+  rex::ui::RegisterBind("bind_achievements", "F7", "Achievements", [] {});
+  rex::ui::UnregisterBind("bind_achievements");
+  rex::cvar::SetFlagByName("bind_achievements", "F8");
+  auto shortcut = key_event(rex::ui::VirtualKey::kF8);
+  driver.OnKeyDown(shortcut);
+  check(pvz::achievements::requested.exchange(false));
+  pvz::achievements::visible = true;
+  driver.OnKeyDown(shortcut);
+  check(!pvz::achievements::close_requested.load());
+  driver.OnKeyUp(shortcut);
+  driver.OnKeyDown(escape);
+  check(pvz::achievements::close_requested.exchange(false) && !(state() & X_INPUT_GAMEPAD_START));
+  driver.OnKeyUp(escape);
+  pvz::achievements::visible = false;
   // Render scale: auto renders at least as tall as the output.
   check(pvz::ResolveRenderScale("auto", 720) == 1 && pvz::ResolveRenderScale("auto", 768) == 1);
   check(pvz::ResolveRenderScale("auto", 1080) == 2 && pvz::ResolveRenderScale("auto", 1440) == 2);

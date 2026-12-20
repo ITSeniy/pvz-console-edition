@@ -87,7 +87,8 @@ with zipfile.ZipFile(a.archive) as z:
                 shop = json.loads(z.read(root + "validation/shop-regression-validation.json").decode("utf-8-sig"))
                 assert shop["built_executable_sha256"] == hashlib.sha256(z.read(root + "build/pvz-console-edition.exe")).hexdigest(), "Stale shop validation"
                 assert not shop["evidence_errors"] and shop["checks"]["two_repeats_per_mode"], "Incomplete shop validation"
-            if manifest.get("pc_menu_control_model") == "host-achievements-native-cheats-confirm-quit":
+            if manifest.get("pc_menu_control_model") in (
+                    "host-achievements-native-cheats-confirm-quit", "native-achievements-cheats-keys-confirm-quit"):
                 reports += ["services-feedback-validation.json"]
                 services = json.loads(z.read(root + "validation/services-feedback-validation.json").decode("utf-8-sig"))
                 assert services["built_executable_sha256"] == hashlib.sha256(z.read(root + "build/pvz-console-edition.exe")).hexdigest(), "Stale services feedback validation"

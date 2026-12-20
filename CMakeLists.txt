@@ -92,6 +92,7 @@ set(PVZ_SOURCES
     src/display_sync.cpp
     src/game_settings.cpp
     src/achievement_catalog.cpp
+    src/achievement_ui.cpp
     src/key_bindings.cpp
     src/render_scale.cpp
     src/pc_menus.cpp

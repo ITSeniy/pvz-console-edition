@@ -15,7 +15,6 @@
 #include "game_settings.h"
 #include "key_bindings.h"
 #include "render_scale.h"
-#include "pc_menu_dialog.h"
 #include "achievement_toast.h"
 #include "achievement_catalog.h"
 #include "import_dialog.h"
@@ -125,6 +124,7 @@ class PvzApp : public rex::ReXApp {
     paths.config_path = config;
   }
 
+  std::unique_ptr<rex::ui::ImGuiDialog> CreateAchievementsOverlay() override { return nullptr; }
   std::unique_ptr<rex::ui::AchievementNotificationDialog> CreateAchievementNotificationDialog() override {
     if (!imgui_drawer() || !immediate_drawer() || !runtime()) return nullptr;
     return std::make_unique<AchievementToast>(app_context(), imgui_drawer(), immediate_drawer(), runtime());
@@ -201,9 +201,6 @@ class PvzApp : public rex::ReXApp {
         if (!alive->load()) return;
         if (menu == pvz::HostMenu::Quit) { window()->RequestClose(); return; }
         if (menu == pvz::HostMenu::Unlock) { ChooseGamePackage(); return; }
-        if (!pc_menu_) pc_menu_ = std::make_unique<PcMenuDialog>(imgui_drawer(), immediate_drawer(), runtime(), &achievements());
-        pc_menu_->Show();
-        REXLOG_INFO("PvZ host menu opened: Achievements");
       };
       // A frame replay must finish opening the host overlay (including its
       // pointer cancellation) before the current logical update continues.
@@ -257,6 +254,9 @@ class PvzApp : public rex::ReXApp {
     }
   }
   void OnPreLaunchModule() override {
+    // Keep the SDK cvar, route its key through the same input path as replays.
+    rex::ui::UnregisterBind("bind_achievements");
+    REXLOG_INFO("PvZ achievement shortcut {}", rex::cvar::GetFlagByName("bind_achievements"));
     const auto language =
         static_cast<rex::system::XLanguage>(rex::cvar::Query<uint32_t>("user_language"));
     pvz::RestoreAchievementZero(achievements(), runtime()->kernel_state()->title_xdbf(), language);
@@ -292,7 +292,6 @@ class PvzApp : public rex::ReXApp {
     pvz::SetHostSettingsCallback({});
     pvz::SetHostMenuCallback({});
     pvz::SetStartupFadeCallback({});
-    pc_menu_.reset();
     startup_fade_.reset();
     if (net_lobby_) { net_lobby_->Hide(); net_lobby_.reset(); }
     if (import_dialog_) { import_dialog_->Hide(); import_dialog_.reset(); }
@@ -322,7 +321,6 @@ class PvzApp : public rex::ReXApp {
   std::wstring display_device_;
   std::optional<bool> applied_vsync_;
   bool icon_applied_ = false;
-  std::unique_ptr<PcMenuDialog> pc_menu_;
   std::unique_ptr<NetLobbyDialog> net_lobby_;
   std::unique_ptr<StartupFadeOverlay> startup_fade_;
   std::unique_ptr<ImportDialog> import_dialog_;
@@ -401,7 +399,7 @@ class PvzApp : public rex::ReXApp {
         window()->SetIcon(icon->bytes.data(), icon->bytes.size());
       icon_applied_ = true;
     }
-    window()->SetCursorVisibility((pvz::HostMenuOpen() || pvz::HostCursorVisible()) ? rex::ui::Window::CursorVisibility::kVisible :
+    window()->SetCursorVisibility(pvz::HostCursorVisible() ? rex::ui::Window::CursorVisibility::kVisible :
         rex::ui::Window::CursorVisibility::kHidden);
     const bool vsync = rex::cvar::Query<bool>("pvz_vsync");
     if (applied_vsync_ != vsync) {
@@ -468,7 +466,7 @@ class PvzApp : public rex::ReXApp {
     // diagnostic scenario while it runs. Keyboard/gamepad still work.
     if (!rex::cvar::Query<std::string>("pvz_input_replay").empty()) return std::nullopt;
     // ImGui updates WantCaptureMouse only while it draws a dialog. A closed
-    // Achievements menu would otherwise leave it set and block the game.
+    // host dialog would otherwise leave it set and block the game.
     if (!window()->HasFocus() || (imgui_drawer() && imgui_drawer()->HasDialogs() &&
         imgui_drawer()->GetIO().WantCaptureMouse)) {
       pvz::PublishPointer(std::nullopt);

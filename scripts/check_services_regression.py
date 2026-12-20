@@ -57,7 +57,7 @@ check('garden_console_tool_returns_after_navigation_hover', 'PvZ garden item cur
 menus = logs['menus']
 check('cheat_menu', re.findall(r'PvZ cheat page (\d+) in HelpOptions', menus) == ['1', '2', '1'] and
       'PvZ host menu opened: Cheats' not in menus)
-check('achievements_menu', 'PvZ host menu opened: Achievements' in menus)
+check('achievements_menu', 'PvZ achievement page 1/12' in menus and 'PvZ achievement page 2/12' in menus)
 check('standard_cheats_and_return_focus', re.findall(r'PvZ native cheat (\d+) enabled (\w+) board (\w+)', menus) == [
     ('0', 'true', 'false'), ('1', 'true', 'false'), ('2', 'true', 'false'), ('6', 'true', 'false'),
     ('0', 'false', 'false')])

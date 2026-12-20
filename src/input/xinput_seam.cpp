@@ -15,7 +15,6 @@
 #include <rex/ppc/context.h>
 #include "input/input_backend.h"
 #include "net/net_input_bridge.h"
-#include "pc_menus.h"
 #endif
 
 REXCVAR_DEFINE_BOOL(pvz_native_input, true, "PvZ",
@@ -189,10 +188,6 @@ REX_HOOK_RAW(sub_822CB588) {
     __imp__sub_822CB588(ctx, base);
     WriteTraceLine("XInputGetState", false, user, ctx.r3.u32);
   }
-  // Disconnect only generates raw D-pad releases in the guest. Also drop
-  // mapped direction latches so the first press after reconnect is accepted.
-  if (user == 0 && ctx.r3.u32 == kErrorDeviceNotConnected && pvz::HostMenuOpen())
-    pvz::ResetHostMenuButtons();
   static std::atomic<uint64_t> audit_tick{0};
   if (REXCVAR_GET(pvz_input_audit) && (++audit_tick % 500u) == 0u) {
     LogAuditOnExit();

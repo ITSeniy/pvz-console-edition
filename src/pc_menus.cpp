@@ -1,5 +1,6 @@
 #include "pc_menus.h"
 #include "cheats.h"
+#include "achievement_ui.h"
 #include "net/net_input_bridge.h"
 #include "guest_memory.h"
 #include "widget_tree.h"
@@ -34,9 +35,6 @@ using pvz::guest::Read;
 using pvz::guest::Write;
 std::mutex mutex;
 std::function<void(pvz::HostMenu)> callback;
-std::atomic_bool open{false};
-std::atomic<uint32_t> buttons{0};
-std::atomic<uint32_t> held_buttons{0};
 // Guest thread: the panel whose button last left the main menu, and whether
 // the current MainMenu instance has been handled.
 uint32_t return_panel = 1;
@@ -52,9 +50,11 @@ uint32_t Call(PPCContext& ctx, uint8_t* b, PPCFunc* fn, std::initializer_list<ui
   size_t i = 0; for (auto arg : args) regs[i++]->u64 = arg;
   fn(work, b); return work.r3.u32;
 }
+}  // namespace
+
 // LawnApp::DoDialog with raw UTF-16 strings; it constructs its own copies.
 // Mode 1 shows two buttons (result 1000/1001), mode 3 one footer button.
-uint32_t NativeDialog(PPCContext& ctx, uint8_t* b, uint32_t app, uint32_t id,
+uint32_t pvz::NativeDialog(PPCContext& ctx, uint8_t* b, uint32_t app, uint32_t id,
     std::array<std::u16string, 4> text, uint32_t mode) {
   std::array<uint32_t, 4> strings{};
   for (size_t i = 0; i < text.size(); ++i) {
@@ -69,6 +69,8 @@ uint32_t NativeDialog(PPCContext& ctx, uint8_t* b, uint32_t app, uint32_t id,
   }
   return Call(ctx, b, sub_821A3FF8, {app, id, strings[0], strings[1], strings[2], strings[3], mode});
 }
+namespace {
+using pvz::NativeDialog;
 std::u16string OkText() { return pvz::PortText({u"OK"}, u"DIALOG_BUTTON_OK"); }
 std::u16string CancelText() { return pvz::PortText({u"Cancel"}, u"BUTTON_CANCEL"); }
 std::u16string UnlockTitle() { return pvz::PortText({u"Unlock Full Game"}, u"UNLOCK_FULL_VERSION"); }
@@ -101,23 +103,6 @@ void pvz::RequestHostMenu(HostMenu menu) {
 void pvz::PostUnlockResult(UnlockResult result) {
   std::lock_guard lock(mutex); unlock_result = std::move(result);
 }
-void pvz::ResetHostMenuButtons() { buttons.store(0); held_buttons.store(0); }
-void pvz::SetHostMenuOpen(bool value) { open.store(value); ResetHostMenuButtons(); }
-bool pvz::HostMenuOpen() { return open.load(); }
-bool pvz::RouteHostMenuButton(uint32_t button, uint32_t player) {
-  if (!open.load()) return false;
-  if (player == 0 && button < 32) {
-    const auto bit = 1u << button;
-    if (!(held_buttons.fetch_or(bit) & bit)) buttons.fetch_or(bit);
-  }
-  return true;
-}
-bool pvz::RouteHostMenuButtonUp(uint32_t button, uint32_t player) {
-  if (!open.load()) return false;
-  if (player == 0 && button < 32) held_buttons.fetch_and(~(1u << button));
-  return true;
-}
-uint32_t pvz::TakeHostMenuButtons() { return buttons.exchange(0); }
 void pvz::ActivateCheat(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32_t app, size_t index) {
   if (requested_check) return;
   const bool applied = ToggleCheat(base, manager, app, index, [&](uint32_t board, uint32_t check) {
@@ -138,6 +123,10 @@ void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager) {
     else if (vt == 0x820BAA54) app = Read(b, widget + 0x1A4);
     return !app;
   });
+  if (app && achievements::requested.exchange(false)) {
+    achievements::Show(ctx, b, app, manager);
+    return;
+  }
   if (app && !net::IsSessionActive() && net::TakeProfileRestartNotice()) {
     NativeDialog(ctx, b, app, 43, {u"Network Play",
         u"Guest profile active. Saving is disabled. Restart the game to restore your local profile.",
@@ -176,7 +165,7 @@ REX_HOOK_RAW(sub_82289228) {
   __imp__sub_82289228(ctx, base);
 }
 REX_HOOK_RAW(sub_822CA128) {
-  pvz::RequestHostMenu(pvz::HostMenu::Achievements);
+  pvz::achievements::requested.store(true);
   ctx.r3.u64 = 0;
 }
 REX_HOOK_RAW(sub_822CA130) {

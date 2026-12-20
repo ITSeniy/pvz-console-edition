@@ -1,0 +1,16 @@
+0,400,300,wait_title
+1,400,500,left_down
+1.15,400,500,left_up
+2,400,300,wait_menu
+4,51,0,fixture_mode
+11,725,31,left_down
+11.15,725,31,left_up
+14,398,251,left_down
+14.15,398,251,left_up
+16,2,0,controller
+16.15,0,0,controller
+18,8192,0,controller
+18.15,0,0,controller
+20,398,487,left_down
+20.15,398,487,left_up
+23,400,300,move
