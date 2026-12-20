@@ -15,7 +15,8 @@
 #include "game_settings.h"
 #include "key_bindings.h"
 #include "render_scale.h"
-#include "achievement_toast.h"
+#include "achievement_notifications.h"
+#include <rex/ui/overlay/achievement_notification.h>
 #include "achievement_catalog.h"
 #include "import_dialog.h"
 #include "game_edition.h"
@@ -126,8 +127,7 @@ class PvzApp : public rex::ReXApp {
 
   std::unique_ptr<rex::ui::ImGuiDialog> CreateAchievementsOverlay() override { return nullptr; }
   std::unique_ptr<rex::ui::AchievementNotificationDialog> CreateAchievementNotificationDialog() override {
-    if (!imgui_drawer() || !immediate_drawer() || !runtime()) return nullptr;
-    return std::make_unique<AchievementToast>(app_context(), imgui_drawer(), immediate_drawer(), runtime());
+    return nullptr;
   }
   // First launch without game data: import the player's own package before
   // the runtime loads default.xex. Existing data continues immediately.
@@ -238,8 +238,9 @@ class PvzApp : public rex::ReXApp {
   void OnPostLaunchModule(rex::system::XThread*) override {
     frame_capture_ = StartFrameCapture(runtime());
     input_replay_ = StartInputReplay();
-    if (std::getenv("PVZ_TEST_ACHIEVEMENT_TOAST")) {
-      achievement_preview_ = std::jthread([this](std::stop_token stop) {
+    if (const auto* preview = std::getenv("PVZ_TEST_ACHIEVEMENT_TOAST")) {
+      const bool pair = std::string_view(preview) == "pair";
+      achievement_preview_ = std::jthread([this, pair](std::stop_token stop) {
         std::mutex mutex;
         std::unique_lock lock(mutex);
         std::condition_variable_any delay;
@@ -249,6 +250,7 @@ class PvzApp : public rex::ReXApp {
           REXLOG_INFO("PvZ achievement preview: ID 0, {}G, unlocked={}, {}",
                       zero->gamerscore, achievements().IsUnlocked(0), zero->label);
           achievements().ShowAchievementNotification(0);
+          if (pair) achievements().ShowAchievementNotification(1);
         }
       });
     }
@@ -260,6 +262,7 @@ class PvzApp : public rex::ReXApp {
     const auto language =
         static_cast<rex::system::XLanguage>(rex::cvar::Query<uint32_t>("user_language"));
     pvz::RestoreAchievementZero(achievements(), runtime()->kernel_state()->title_xdbf(), language);
+    pvz::achievements::notices.Subscribe(achievements());
     const auto catalog = achievements().ListAchievements();
     uint32_t score = 0, ids = 0;
     for (const auto& item : catalog) {
@@ -285,6 +288,8 @@ class PvzApp : public rex::ReXApp {
   void OnShutdown() override {
     achievement_preview_.request_stop();
     if (achievement_preview_.joinable()) achievement_preview_.join();
+    if (runtime() && runtime()->kernel_state())
+      pvz::achievements::notices.Unsubscribe(achievements());
     pvz::net::Shutdown();
     pvz::io::ShutdownIoSeam();
     pvz::StopHitchProfiler();

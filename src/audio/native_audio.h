@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <string_view>
 
 namespace pvz::audio {
 
@@ -22,8 +21,6 @@ class NativeAudioEngine {
                  const uint8_t* data, size_t size);
   void ReleaseSound(uint32_t sound_id);
   void SetSfxMasterVolume(double volume);
-  // Plays a loaded SFX whose resolved path contains name_substr (case-insensitive).
-  bool PlaySoundByName(std::string_view name_substr, double volume = 1.0);
 
   // Returns deterministic handle >= 1 on success, or 0 on failure.
   uint32_t CreateSoundInstance(uint32_t sound_id);

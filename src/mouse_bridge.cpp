@@ -2686,6 +2686,9 @@ REX_HOOK_RAW(sub_824A6140) {
   }
   DispatchWidgets(ctx, base);
   __imp__sub_824A6140(ctx, base);
+  // Let board updates post tutorial and wave messages first.
+  if (Read(base, manager) == kWidgetManager)
+    pvz::achievements::Notify(ctx, base, manager, TopRootWidget);
   std::optional<pvz::Point> snapshot;
   { std::lock_guard lock(pointer_mutex); snapshot = mouse_slot ? pointer_2 : pointer; }
   SyncMouseHover(ctx, manager, snapshot, base);

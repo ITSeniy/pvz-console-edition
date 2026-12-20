@@ -1,0 +1,8 @@
+# Run with PVZ_TEST_ACHIEVEMENT_TOAST=pair on a test profile with pvz_test_unlock.
+0,400,300,wait_title
+1,400,500,left_down
+1.15,400,500,left_up
+2,400,300,wait_menu
+4,20,0,fixture_mode
+8,400,300,wait_board
+22,400,300,move

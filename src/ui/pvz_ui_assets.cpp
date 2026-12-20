@@ -917,69 +917,7 @@ rex::ui::ImmediateTexture* GameUiTextureCache::GetImage(std::string_view asset_p
   auto* ptr = tex.get();
   cache_.emplace(cache_key, std::move(tex));
   REXLOG_INFO("PvZ UI: loaded game image '{}' ({}x{})", asset_path, w, h);
-
-  // Measure exact sub-regions of `almanac_plantcard.ptx` directly from its
-  // decoded pixels so Xbox/PC layout differences never misalign UVs.
-  if (asset_path == "images/almanac_plantcard.ptx" && !almanac_metrics_.valid && w >= 64 && h >= 64) {
-    uint32_t cut_x0 = w, cut_x1 = 0, cut_y0 = h, cut_y1 = 0;
-    uint32_t par_x0 = w, par_x1 = 0, par_y0 = h, par_y1 = 0;
-    for (uint32_t y = 16; y < h - 16; ++y) {
-      for (uint32_t x = 16; x < w - 16; ++x) {
-        const uint8_t* p = rgba.data() + (size_t(y) * size_t(w) + size_t(x)) * 4u;
-        if (y < h * 65u / 100u && p[3] < 40u) {
-          cut_x0 = std::min(cut_x0, x);
-          cut_x1 = std::max(cut_x1, x);
-          cut_y0 = std::min(cut_y0, y);
-          cut_y1 = std::max(cut_y1, y);
-        } else if (y > h * 35u / 100u && p[3] > 200u &&
-                   p[0] > 215u && p[1] > 170u && p[2] > 115u) {
-          par_x0 = std::min(par_x0, x);
-          par_x1 = std::max(par_x1, x);
-          par_y0 = std::min(par_y0, y);
-          par_y1 = std::max(par_y1, y);
-        }
-      }
-    }
-    if (cut_x1 > cut_x0 + 20 && cut_y1 > cut_y0 + 20 &&
-        par_x1 > par_x0 + 20 && par_y1 > par_y0 + 20) {
-      const float fw = static_cast<float>(w);
-      const float fh = static_cast<float>(h);
-      const uint32_t pad_cut = 10u;
-      const uint32_t pad_par = 5u;
-      const uint32_t clay_y0 = std::min(par_y0, cut_y1 + 14u);
-      const uint32_t clay_y1 = (par_y0 > 8u) ? (par_y0 - 8u) : par_y0;
-      almanac_metrics_.cutout_uv0 = ImVec2(float(cut_x0 > pad_cut ? cut_x0 - pad_cut : 0) / fw,
-                                           float(cut_y0 > pad_cut ? cut_y0 - pad_cut : 0) / fh);
-      almanac_metrics_.cutout_uv1 = ImVec2(float(std::min(w, cut_x1 + pad_cut + 1u)) / fw,
-                                           float(std::min(h, cut_y1 + pad_cut + 1u)) / fh);
-      almanac_metrics_.cutout_border_px = float(pad_cut + 2u);
-      almanac_metrics_.parchment_uv0 = ImVec2(float(par_x0 > pad_par ? par_x0 - pad_par : 0) / fw,
-                                              float(par_y0 > pad_par ? par_y0 - pad_par : 0) / fh);
-      almanac_metrics_.parchment_uv1 = ImVec2(float(std::min(w, par_x1 + pad_par + 1u)) / fw,
-                                              float(std::min(h, par_y1 + pad_par + 1u)) / fh);
-      if (clay_y1 > clay_y0 + 6u) {
-        almanac_metrics_.clay_uv0 = ImVec2(float(par_x0) / fw, float(clay_y0) / fh);
-        almanac_metrics_.clay_uv1 = ImVec2(float(par_x1) / fw, float(clay_y1) / fh);
-      } else {
-        // Fallback solid terracotta strip from right of cutout if band is narrow.
-        almanac_metrics_.clay_uv0 = ImVec2(float(std::min(w - 20u, cut_x1 + 12u)) / fw,
-                                           float(cut_y0 + 10u) / fh);
-        almanac_metrics_.clay_uv1 = ImVec2(float(w - 18u) / fw,
-                                           float(cut_y1 - 10u) / fh);
-      }
-      almanac_metrics_.valid = true;
-      REXLOG_INFO("PvZ UI: Almanac card metrics cutout=[{}..{}, {}..{}] parchment=[{}..{}, {}..{}] clay_y=[{}..{}]",
-                  cut_x0, cut_x1, cut_y0, cut_y1, par_x0, par_x1, par_y0, par_y1, clay_y0, clay_y1);
-    }
-  }
   return ptr;
-}
-
-const AlmanacCardMetrics& GameUiTextureCache::GetAlmanacCardMetrics() {
-  if (!almanac_metrics_.valid) {
-    GetPtx("images/almanac_plantcard.ptx");
-  }
-  return almanac_metrics_;
 }
 
 const PvzBitmapFont* GameUiTextureCache::GetFont(std::string_view font_name) {

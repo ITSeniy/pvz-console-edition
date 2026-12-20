@@ -1,4 +1,5 @@
 #include "achievement_catalog.h"
+#include "achievement_notifications.h"
 
 #include <chrono>
 #include <filesystem>
@@ -31,6 +32,14 @@ static_assert(sizeof(Title) == 24 + 2 * 18 + 50 + 42);
 }  // namespace
 
 int main() {
+  using pvz::achievements::CanDisplay;
+  CHECK(CanDisplay(false, 0, 0, 0));
+  CHECK(CanDisplay(false, 0, -1, 0));
+  CHECK(!CanDisplay(true, 0, 0, 0));
+  CHECK(!CanDisplay(false, 21, 0, 0));
+  CHECK(!CanDisplay(false, 0, 1, 0));
+  CHECK(!CanDisplay(false, 0, 0, 1));
+
   namespace fs = std::filesystem;
   const auto dir = fs::temp_directory_path() /
       ("pvz-achievements-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -56,6 +65,10 @@ int main() {
     CHECK(zero->unachieved_description == "Try" && zero->gamerscore == 25);
     CHECK(zero->image_id == 7 && zero->flags == 8);
     CHECK(!manager.IsUnlocked(0) && !fs::exists(save));
+    pvz::achievements::Notices queue;
+    queue.Subscribe(manager);
+    queue.Subscribe(manager);
+    CHECK(!queue.Pending(10));
     int unlocks = 0, notifications = 0;
     manager.RegisterUnlockCallback([&](const AchievementEvent& e) {
       if (e.achievement.id == 0) ++unlocks;
@@ -68,6 +81,21 @@ int main() {
     CHECK(unlocks == 1 && notifications == 1 && fs::exists(save));
     timestamp = manager.GetUnlockTime(0);
     CHECK(timestamp != 0 && !manager.IsUnlocked(1));
+    CHECK(manager.ShowAchievementNotification(1));
+    CHECK(!queue.Pending(0) && queue.Pending(10));
+    const auto first = queue.Take();
+    const auto second = queue.Take();
+    CHECK(first && first->id == 0 && first->time == timestamp);
+    CHECK(second && second->id == 1 && !manager.IsUnlocked(1));
+    CHECK(!queue.Pending(10) && !queue.Take());
+    CHECK(manager.UnlockAchievement(1, AchievementNotification::kSuppress) ==
+          AchievementUnlockResult::kUnlocked);
+    CHECK(!queue.Pending(10));
+    CHECK(manager.ShowAchievementNotification(0) && queue.Pending(10));
+    CHECK(!queue.Pending(0) && !queue.Pending(11) && !queue.Take());
+    CHECK(manager.ShowAchievementNotification(1) && queue.Pending(11));
+    queue.Unsubscribe(manager);
+    CHECK(manager.ShowAchievementNotification(0) && !queue.Pending(11) && !queue.Take());
   }
   AchievementManager restored;
   restored.SetUnlockSavePath(save);

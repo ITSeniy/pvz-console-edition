@@ -79,20 +79,6 @@ class PvzBitmapFont {
   int default_point_size_ = 16;
 };
 
-struct AlmanacCardMetrics {
-  bool valid = false;
-  // Solid terracotta clay band between portrait cutout and parchment.
-  ImVec2 clay_uv0{0, 0};
-  ImVec2 clay_uv1{0, 0};
-  // Recessed portrait bezel (includes beveled rim + transparent center).
-  ImVec2 cutout_uv0{0, 0};
-  ImVec2 cutout_uv1{0, 0};
-  float cutout_border_px = 10.0f;
-  // Hand-drawn cream parchment sheet (includes rough inked border).
-  ImVec2 parchment_uv0{0, 0};
-  ImVec2 parchment_uv1{0, 0};
-};
-
 // Caches game .ptx textures and PopCap bitmap fonts loaded live from the
 // mounted AssetVfs (main.pak + active language PAK).
 class GameUiTextureCache {
@@ -107,14 +93,12 @@ class GameUiTextureCache {
   rex::ui::ImmediateTexture* GetImage(std::string_view asset_path,
                                       bool alpha_mask_from_luma = false);
   const PvzBitmapFont* GetFont(std::string_view font_name);
-  const AlmanacCardMetrics& GetAlmanacCardMetrics();
 
   void Clear() {
     cache_.clear();
     failed_.clear();
     fonts_.clear();
     failed_fonts_.clear();
-    almanac_metrics_ = {};
   }
 
  private:
@@ -123,7 +107,6 @@ class GameUiTextureCache {
   std::unordered_map<std::string, bool> failed_;
   std::unordered_map<std::string, std::unique_ptr<PvzBitmapFont>> fonts_;
   std::unordered_map<std::string, bool> failed_fonts_;
-  AlmanacCardMetrics almanac_metrics_;
 };
 
 // Draws a 9-slice stretched texture into [p0..p1] preserving crisp border

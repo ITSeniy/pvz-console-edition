@@ -1,4 +1,8 @@
 #include "achievement_ui.h"
+#include "achievement_notifications.h"
+#include "guest_layout.h"
+#include "net/net_input_bridge.h"
+#include <rex/cvar.h>
 #include "game_settings.h"
 #include "guest_call.h"
 #include "pc_menus.h"
@@ -14,6 +18,7 @@
 #include <string>
 #include <vector>
 
+REX_EXTERN(sub_821C59E0); // MessageWidget::SetLabel
 REX_EXTERN(sub_821258D8); // DataString::assign
 REX_EXTERN(sub_821256C0); // DataString destructor
 REX_EXTERN(sub_82188F80); // MakeDialogButton
@@ -38,8 +43,15 @@ struct Viewer {
   size_t page = 0;
 };
 thread_local Viewer* viewer = nullptr;
-thread_local uint32_t last_profile = 0;
+thread_local uint64_t last_profile = 0;
 thread_local size_t last_page = 0;
+
+// DefaultPlayerInfo::profile_id survives a scene change and guest address reuse.
+// Reserve zero for transitions with no current player.
+uint64_t Profile(uint8_t* b, uint32_t app) {
+  const auto player = Read(b, app + 0x9FC);
+  return player ? uint64_t(Read(b, player + 0x2C)) + 1 : 0;
+}
 
 std::u16string Number(unsigned n) {
   const auto text = std::to_string(n);
@@ -118,7 +130,6 @@ void Setup(PPCContext& ctx, uint8_t* b, Viewer& v) {
     GuestCall(ctx, b, sub_82188E20, button, 65 + 216*i, 265, 184, 46);
     GuestCall(ctx, b, sub_82493E10, d, button);
   }
-
 }
 }  // namespace
 
@@ -128,7 +139,7 @@ void Show(PPCContext& ctx, uint8_t* b, uint32_t app, uint32_t manager) {
   v.entries = rex::system::kernel_state()->achievements().ListAchievements();
   if (v.entries.empty()) return;
   std::sort(v.entries.begin(), v.entries.end(), [](auto& a, auto& b) { return a.id < b.id; });
-  const auto profile = Read(b, app + 0x9FC);
+  const auto profile = Profile(b, app);
   if (profile && profile == last_profile && last_page < v.entries.size()) v.page = last_page;
   steps = 0;
   close_requested = false;
@@ -165,6 +176,55 @@ void Update(PPCContext& ctx, uint8_t* b, uint32_t manager) {
     v.page = (int(v.page) + delta % count + count) % count;
     Assign(ctx, b, v.dialog + 0x128, Page(v));
   }
+}
+
+void Notify(PPCContext& ctx, uint8_t* b, uint32_t manager, uint32_t (*top_root)(uint32_t, uint8_t*)) {
+  const auto app = Read(b, 0x82D0BC88);
+  if (!app || Read(b, app + 0x36C) != manager || !notices.Pending(Profile(b, app))) return;
+  if (viewer || net::IsSessionActive()) return;
+  const auto root = top_root(manager, b);
+  if (!root || Read(b, root) != layout::kBoard ||
+      Read(b, app + 0x900) != root || layout::BoardApp(b, root) != app) return;
+  const auto widget = Read(b, root + 0x1A0);
+  if (!widget) return;
+  const auto remaining = int32_t(Read(b, widget + 0x124));
+  const auto pending = Read(b, widget + 0x434);
+  const auto tutorial = int32_t(Read(b, root + 0x5620));
+  const auto scene = layout::GameScene(b, app);
+  if (rex::cvar::Query<bool>("pvz_input_trace")) {
+    static thread_local unsigned tick = 0;
+    if (tick++ % 120 == 0)
+      REXLOG_INFO("PvZ achievement pending scene {} tutorial {} paused {} remaining {} queued {}",
+                  scene, tutorial, layout::BoardPaused(b, root), remaining, pending);
+  }
+  if (scene != layout::kScenePlaying ||
+      !CanDisplay(layout::BoardPaused(b, root), tutorial, remaining, pending)) return;
+  const auto event = notices.Take();
+  if (!event) return;
+  const auto info = rex::system::kernel_state()->achievements().FindAchievement(event->id);
+  if (!info) return;
+  constexpr Localized unlocked{u"Unlocked", u"Freigeschaltet", u"Desbloqueado",
+                               u"Débloqué", u"Sbloccato", u"実績解除"};
+  auto text = std::u16string(unlocked(RunningLanguage())) + u": " + Text(info->label) +
+              u"  " + Number(info->gamerscore) + u"G";
+  // MessageWidget copies into a fixed 128-code-unit buffer, including the NUL.
+  if (text.size() > 127) {
+    text.resize(127);
+    if (text.back() >= 0xD800 && text.back() <= 0xDBFF) text.pop_back();
+  }
+  const auto temp = ctx.r1.u32 - 0x60;
+  Write(b, temp + 0x14, 0);
+  Write(b, temp + 0x18, 7);
+  Write(b, temp + 4, 0);
+  Assign(ctx, b, temp, text);
+  GuestCall(ctx, b, sub_821C59E0, widget, temp, 9);
+  GuestCall(ctx, b, sub_821256C0, temp);
+  // SOUND_CHIME from ExtractLoadingSoundsResources (821FD840).
+  const auto sound = Read(b, 0x82D0A354);
+  if (int32_t(sound) >= 0)
+    GuestCall(ctx, b, rex::runtime::ResolveIndirectFunction(Read(b, Read(b, app) + 0xE0)), app, sound, 1, 0);
+  REXLOG_INFO("PvZ achievement notice id {} time {} type {} ticks {} chime {}", event->id,
+              event->time, Read(b, widget + 0x128), Read(b, widget + 0x124), int32_t(sound));
 }
 
 bool Pad(uint32_t button, uint32_t player) {
