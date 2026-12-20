@@ -62,6 +62,12 @@ class SaveStorage {
   // Returns true + populates `out_bytes` if found on disk, or false if absent.
   bool ReadProfileSetting(uint32_t setting_id, std::vector<uint8_t>& out_bytes) const;
 
+  struct ProfileBlock {
+    uint32_t id;
+    std::span<const uint8_t> bytes;
+  };
+  bool WriteProfileSettings(std::span<const ProfileBlock> blocks) const;
+
   // Atomically writes a profile setting blob (or empty blob to clear).
   bool WriteProfileSetting(uint32_t setting_id, std::span<const uint8_t> bytes) const;
 

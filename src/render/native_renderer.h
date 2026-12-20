@@ -23,8 +23,11 @@ bool IsPresentEnabled();
 // True when either shadow or on-screen native rendering is enabled.
 bool IsNativeRenderActive();
 
-// True when --pvz_native_render=true is active without --pvz_native_render_shadow=true
-// (Xenos command submission and swap can be bypassed cleanly).
+constexpr bool CanBypassXenos(bool present, bool shadow, bool backend_ready, bool presenter_ready) {
+  return present && !shadow && backend_ready && presenter_ready;
+}
+
+// The original renderer remains authoritative until both native components are ready.
 bool IsBypassXenos();
 
 // True when --pvz_native_render_inject_error=true is enabled (negative control: +1px X shift).

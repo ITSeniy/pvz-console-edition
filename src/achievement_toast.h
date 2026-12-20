@@ -117,6 +117,19 @@ class AchievementToast final : public rex::ui::AchievementNotificationDialog {
   }
 
   void OnDraw(ImGuiIO& io) override {
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (!dl) return;
+
+    auto* almanac_card = ui_textures_.GetPtx("images/almanac_plantcard.ptx");
+    auto* portrait_bg = ui_textures_.GetPtx("images/almanac_groundday.ptx");
+    const auto* title_font = ui_textures_.GetFont("DwarvenTodcraft18");
+    const auto* body_font = ui_textures_.GetFont("BrianneTod16");
+    const auto* header_font = title_font ? title_font : body_font;
+
+    // Wait until game assets are mounted; never draw non-game fallback boxes.
+    const auto& card_m = ui_textures_.GetAlmanacCardMetrics();
+    if (!almanac_card || !card_m.valid || !title_font || !body_font) return;
+
     rex::system::AchievementEvent ev{};
     float elapsed = 0.0f;
     bool should_play_sound = false;
@@ -169,19 +182,6 @@ class AchievementToast final : public rex::ui::AchievementNotificationDialog {
       slide = t * t * 0.45f;
       alpha = 1.0f - t;
     }
-
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
-    if (!dl) return;
-
-    auto* almanac_card = ui_textures_.GetPtx("images/almanac_plantcard.ptx");
-    auto* portrait_bg = ui_textures_.GetPtx("images/almanac_groundday.ptx");
-    const auto* title_font = ui_textures_.GetFont("DwarvenTodcraft18");
-    const auto* body_font = ui_textures_.GetFont("BrianneTod16");
-    const auto* header_font = title_font ? title_font : body_font;
-
-    // Wait until game assets are mounted; never draw non-game fallback boxes.
-    const auto& card_m = ui_textures_.GetAlmanacCardMetrics();
-    if (!almanac_card || !card_m.valid) return;
 
     const float k = std::clamp(io.DisplaySize.y / 720.0f, 0.85f, 2.5f);
     const float card_w = 420.0f * k;

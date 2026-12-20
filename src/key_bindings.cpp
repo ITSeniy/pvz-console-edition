@@ -63,6 +63,7 @@ std::string pvz::KeyName(VirtualKey key) {
 }
 
 bool pvz::ReservedKey(VirtualKey key) {
+  if (key == VirtualKey::kF9) return true;
   for (const char* bind : {"bind_debug_overlay", "bind_console", "bind_settings", "bind_achievements"}) {
     try {
       if (Bound(rex::cvar::Query<std::string>(bind), key)) return true;

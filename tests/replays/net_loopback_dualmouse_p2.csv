@@ -4,19 +4,15 @@
 1126,0,0,controller
 1600,4096,0,controller
 1606,0,0,controller
-2000,4,0,controller
-2006,0,0,controller
-2250,4096,0,controller
-2256,0,0,controller
-2650,4096,0,controller
-2656,0,0,controller
-# On Board: Client (P2) moves its own independent mouse and clicks simultaneously with P1
-3220,360,260,move
-3260,360,260,left_down
-3266,360,260,left_up
-3420,460,380,move
-3460,460,380,left_down
-3466,460,380,left_up
-3620,520,320,move
-3670,4096,0,controller
-3676,0,0,controller
+# Confirm opposite sides with both mice after the second player joins.
+2365,240,300,left_down
+2371,240,300,left_up
+2575,240,300,left_down
+2581,240,300,left_up
+# Exercise simultaneous gestures after the mode transition.
+4140,360,260,move
+4170,360,260,left_down
+4190,360,260,left_up
+4430,460,380,move
+4460,460,380,left_down
+4480,460,380,left_up

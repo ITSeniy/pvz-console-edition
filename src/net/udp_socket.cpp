@@ -320,7 +320,8 @@ int UdpSocket::RecvFrom(std::span<uint8_t> buffer, Endpoint* from, std::string* 
 }
 
 std::optional<Endpoint> LocalIpv4() {
-  const int sock = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (!EnsureWinsock()) return std::nullopt;
+  const NativeSocket sock = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 #ifdef _WIN32
   if (sock == INVALID_SOCKET) return std::nullopt;
 #else

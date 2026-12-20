@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "net/lan_discovery.h"
+#include "net/lobby_lookup.h"
 #include "net/nat_traversal.h"
 #include "net/net_protocol.h"
 #include "net/udp_socket.h"
@@ -75,6 +76,41 @@ void TestLanLoopback() {
     Check(games[0].game_port == 5555, "discovered game port");
     Check(games[0].name == "loopback host", "discovered game name");
   }
+}
+
+void TestLobbyLookup() {
+  using namespace std::chrono_literals;
+  pvz::net::LobbyLookup lookup;
+  auto finish = [&]() -> std::optional<pvz::net::LobbyLookup::Result> {
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    while (lookup.Pending() && std::chrono::steady_clock::now() < deadline) {
+      if (auto result = lookup.Poll()) return result;
+      std::this_thread::sleep_for(1ms);
+    }
+    Check(!lookup.Pending(), "lookup completed before deadline");
+    return std::nullopt;
+  };
+
+  pvz::net::UdpSocket silent;
+  std::string error;
+  Check(silent.Bind(0, &error), "silent local STUN socket");
+  const auto addr = "127.0.0.1:" + std::to_string(silent.LocalPort());
+  Check(lookup.Start(addr, 0), "start background probe");
+  Check(silent.PollReadable(1000), "probe reached loopback socket");
+  Check(!lookup.Poll() && lookup.Pending(), "poll does not wait for STUN timeout");
+  Check(!lookup.Start(addr), "no overlapping lookup");
+  lookup.Cancel();
+  Check(!finish(), "cancelled probe produces no session");
+  Check(lookup.Start(addr), "reuse worker after cancel");
+  const auto resolved = finish();
+  Check(resolved && resolved->error.empty() && resolved->endpoint.port == silent.LocalPort(),
+        "direct endpoint resolved");
+  Check(lookup.Start("bad-port:0"), "dispatch invalid endpoint");
+  const auto invalid = finish();
+  Check(invalid && !invalid->error.empty() && !invalid->endpoint.IsValid(), "return lookup error");
+  Check(lookup.Start(addr), "dispatch cancellable result");
+  lookup.Cancel();
+  Check(!finish(), "cancel discards result even after resolve");
 }
 
 void TestStunRoundTrip() {
@@ -277,6 +313,7 @@ void TestHostUnlockProfileBlocksRoundTrip() {
 int main() {
   TestLanSerialization();
   TestLanLoopback();
+  TestLobbyLookup();
   TestStunRoundTrip();
   TestUdpPunchLoopback();
   TestHostUnlockSnapshotPacket();

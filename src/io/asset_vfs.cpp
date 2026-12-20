@@ -221,11 +221,6 @@ bool AssetVfs::WriteHostFileAtomic(const std::filesystem::path& file_path,
 
   std::filesystem::rename(tmp, file_path, ec);
   if (ec) {
-    std::filesystem::remove(file_path, ec);
-    ec.clear();
-    std::filesystem::rename(tmp, file_path, ec);
-  }
-  if (ec) {
     std::filesystem::remove(tmp, ec);
     return false;
   }

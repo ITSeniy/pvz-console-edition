@@ -164,7 +164,12 @@ bool ParseHexSha256(std::string_view hex, std::array<uint8_t, 32>* out);
 
 std::vector<uint8_t> SerializeHello(const PktHello& pkt);
 std::vector<uint8_t> SerializeWelcome(const PktWelcome& pkt);
-std::vector<uint8_t> SerializeTickInput(const PktTickInput& pkt);
+// The newest complete ticks go first. If requested, prefix_count reports
+// how many older ticks remain for the next datagram.
+std::vector<uint8_t> SerializeTickInput(const PktTickInput& pkt, size_t relay_overhead = 0,
+                                        size_t* prefix_count = nullptr);
+// Preserve edges even if more than one tick of events arrives between updates.
+void QueueMouseInput(std::vector<NetMouseEvent>& queue, const NetMouseEvent& event);
 std::vector<uint8_t> SerializeStateHash(const PktStateHash& pkt);
 std::vector<uint8_t> SerializePing(const PktPing& pkt);
 std::vector<uint8_t> SerializePong(const PktPong& pkt);

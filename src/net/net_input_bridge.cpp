@@ -74,6 +74,24 @@ std::atomic<uint32_t> g_session_seed{42u};
 std::atomic<uint32_t> g_clock_epoch{1792195200u};
 
 LockstepSession g_session;
+// The lobby never waits for a remote tick to inspect or stop the session.
+std::recursive_mutex g_session_mutex;
+std::mutex g_view_mutex;
+SessionStats g_stats_view{};
+std::string g_transport_view;
+NetRole g_role_view = NetRole::None;
+uint8_t g_delay_view = 0;
+bool g_relay_view = false;
+std::atomic<uint32_t> g_session_steps{0};
+uint64_t g_session_generation = 0;  // protected by g_session_mutex
+bool g_saved_pause = false;
+bool g_saved_repeat = false;
+std::string g_saved_cursor;
+void PublishSessionStats() {
+  std::lock_guard lock(g_view_mutex);
+  g_stats_view = g_session.Stats();
+  g_delay_view = g_session.InputDelay();
+}
 std::mutex g_mouse_mutex;
 std::vector<NetMouseEvent> g_pending_local_mouse;
 std::mutex g_error_mutex;
@@ -85,7 +103,7 @@ bool g_profile_synced = false;
 std::mutex g_profile_blobs_mutex;
 std::unordered_map<uint32_t, std::vector<uint8_t>> g_host_profile_blobs;
 bool g_host_profile_blobs_ready = false;
-PktHostUnlockSnapshot g_client_profile_backup{};
+std::atomic_bool g_profile_restart_notice{false};
 
 constexpr std::array<uint32_t, 3> kPvzProfileSettingIds = {
     0x63E83FFFu, 0x63E83FFEu, 0x63E83FFDu};
@@ -238,11 +256,19 @@ void SetupSessionCallbacks() {
 void ActivateConnectedSession() {
   g_session_seed.store(g_session.SessionSeed(), std::memory_order_relaxed);
   g_clock_epoch.store(g_session.ClockEpoch(), std::memory_order_relaxed);
+  g_saved_cursor = rex::cvar::Query<std::string>("pvz_cursor_mode");
+  g_saved_pause = rex::cvar::Query<bool>("pvz_pause_on_focus_loss");
+  g_saved_repeat = rex::cvar::Query<bool>("pvz_gamepad_repeat_fix");
+  rex::cvar::SetFlagByName("pvz_gamepad_repeat_fix", "true");
+  rex::cvar::SetFlagByName("pvz_pause_on_focus_loss", "false");
   rex::cvar::SetFlagByName("pvz_cursor_mode", g_session.CursorMode() ? "pc" : "console");
   pvz::NotifyMouseModeChanged();
 
-  g_handshake_pending.store(false, std::memory_order_release);
+  ++g_session_generation;
+  g_session_steps = 0;
+  PublishSessionStats();
   g_session_active.store(true, std::memory_order_release);
+  g_handshake_pending.store(false, std::memory_order_release);
 
   // T38: Host immediately sends its raw Xbox profile blobs (63E83FFF/E/D) right
   // after handshake so Client's XUserReadProfileSettings loads the exact same
@@ -313,14 +339,17 @@ bool IsNetConfigured() {
          REXCVAR_GET(pvz_net_steam_host) || !EffectiveSteamJoinArg().empty();
 }
 
-bool IsSessionActive() { return g_session_active.load(std::memory_order_relaxed); }
+bool IsSessionActive() { return g_session_active.load(std::memory_order_acquire); }
+
+bool TakeProfileRestartNotice() { return g_profile_restart_notice.exchange(false); }
 
 bool IsClientProfileOverridden() {
-  return g_client_profile_overridden.load(std::memory_order_relaxed);
+  return g_client_profile_overridden.load(std::memory_order_acquire);
 }
 
 bool TryReadHostProfileSetting(uint32_t setting_id, std::vector<uint8_t>* out_bytes,
                                bool* out_present) {
+  std::lock_guard session_lock(g_session_mutex);
   if (!IsSessionActive() || g_session.Role() != NetRole::Client) return false;
   if (!out_bytes || !out_present) return false;
 
@@ -352,7 +381,7 @@ bool TryReadHostProfileSetting(uint32_t setting_id, std::vector<uint8_t>* out_by
   return true;
 }
 
-bool IsHandshakePending() { return g_handshake_pending.load(std::memory_order_relaxed); }
+bool IsHandshakePending() { return g_handshake_pending.load(std::memory_order_acquire); }
 
 std::string LastSessionError() {
   std::lock_guard lock(g_error_mutex);
@@ -363,7 +392,7 @@ uint32_t SessionSeed() { return g_session_seed.load(std::memory_order_relaxed); 
 
 uint32_t ClockEpoch() { return g_clock_epoch.load(std::memory_order_relaxed); }
 
-SessionConfig BuildSessionConfig() {
+SessionConfig BuildSessionConfig(bool resolve_cli_relay) {
   SessionConfig cfg{};
   cfg.input_delay =
       static_cast<uint8_t>(std::clamp<uint32_t>(REXCVAR_GET(pvz_net_delay), 1u, 16u));
@@ -397,6 +426,7 @@ SessionConfig BuildSessionConfig() {
   cfg.handshake_timeout_ms = 60000u;
   cfg.redundancy_window = 6u;
 
+  if (!resolve_cli_relay) return cfg;
   const std::string relay_str = REXCVAR_GET(pvz_net_relay);
   const std::string room_str = REXCVAR_GET(pvz_net_room);
   if (!relay_str.empty() && !room_str.empty()) {
@@ -416,8 +446,10 @@ bool StartSessionAsync(const SessionConfig& cfg, std::string* error) {
 
 bool StartSessionAsync(const SessionConfig& cfg, std::unique_ptr<INetTransport> transport,
                        std::string* error) {
-  if (IsSessionActive() || IsHandshakePending()) {
-    Shutdown();
+  std::unique_lock session_lock(g_session_mutex, std::try_to_lock);
+  if (!session_lock || IsSessionActive() || IsHandshakePending()) {
+    if (error) *error = "Disconnect before starting another session";
+    return false;
   }
   SetLastError("");
   g_stop_requested.store(false, std::memory_order_relaxed);
@@ -429,16 +461,13 @@ bool StartSessionAsync(const SessionConfig& cfg, std::unique_ptr<INetTransport> 
     g_host_profile_blobs.clear();
     g_host_profile_blobs_ready = false;
   }
-  g_client_profile_overridden.store(false, std::memory_order_relaxed);
-  g_client_profile_backup = {};
+  // Starting another session does not reload the local LawnPlayerInfo.
   g_net_pad_activity = {};
   {
     std::lock_guard lock(g_mouse_mutex);
     g_pending_local_mouse.clear();
   }
 
-  rex::cvar::SetFlagByName("pvz_gamepad_repeat_fix", "true");
-  rex::cvar::SetFlagByName("pvz_pause_on_focus_loss", "false");
   SetupSessionCallbacks();
 
   std::string err;
@@ -449,6 +478,13 @@ bool StartSessionAsync(const SessionConfig& cfg, std::unique_ptr<INetTransport> 
     return false;
   }
 
+  {
+    std::lock_guard view_lock(g_view_mutex);
+    g_transport_view = g_session.TransportLabel();
+    g_role_view = g_session.Role();
+    g_delay_view = g_session.InputDelay();
+    g_relay_view = g_session.RelayEnabled();
+  }
   g_handshake_pending.store(true, std::memory_order_release);
   return true;
 }
@@ -482,7 +518,7 @@ bool StartSteamSessionAsync(bool is_host, uint64_t target_id, uint8_t input_dela
     return false;
   }
 
-  SessionConfig cfg = BuildSessionConfig();
+  SessionConfig cfg = BuildSessionConfig(false);
   cfg.role = is_host ? NetRole::Host : NetRole::Client;
   if (input_delay >= 1u && input_delay <= 16u) {
     cfg.input_delay = input_delay;
@@ -491,23 +527,32 @@ bool StartSteamSessionAsync(bool is_host, uint64_t target_id, uint8_t input_dela
 }
 
 void PollPendingHandshake() {
-  if (!IsHandshakePending()) return;
+  // A blocking startup handshake already polls the transport on its own
+  // thread. Never wait for its timeout from the lobby draw callback.
+  std::unique_lock session_lock(g_session_mutex, std::try_to_lock);
+  if (!session_lock || !IsHandshakePending()) return;
+  if (g_stop_requested.load()) { CancelPendingHandshake(); return; }
   g_session.PollOnce(0);
   if (g_session.State() == SessionState::Playing) {
     ActivateConnectedSession();
   } else if (g_session.State() == SessionState::Disconnected) {
     g_handshake_pending.store(false, std::memory_order_release);
-    SetLastError("Handshake rejected or disconnected");
+    g_session.Shutdown(1);
+    SetLastError("Connection timed out, rejected or disconnected");
   }
 }
 
 void CancelPendingHandshake() {
+  if (!IsHandshakePending()) return;
+  g_stop_requested.store(true);
+  std::unique_lock session_lock(g_session_mutex, std::try_to_lock);
+  if (!session_lock) return;
   if (!g_handshake_pending.exchange(false, std::memory_order_acq_rel)) return;
-  g_stop_requested.store(true, std::memory_order_relaxed);
   g_session.Shutdown(1);
 }
 
 bool StartSession(const SessionConfig& cfg) {
+  std::lock_guard session_lock(g_session_mutex);
   std::string err;
   if (!StartSessionAsync(cfg, &err)) return false;
 
@@ -524,6 +569,7 @@ bool StartSession(const SessionConfig& cfg) {
 }
 
 bool InitAndHandshake() {
+  std::lock_guard session_lock(g_session_mutex);
   if (!IsNetConfigured()) return true;
 
   const bool steam_host = REXCVAR_GET(pvz_net_steam_host);
@@ -589,21 +635,34 @@ bool InitAndHandshake() {
   return StartSession(cfg);
 }
 
+void RequestDisconnect() { g_stop_requested.store(true); }
+// A paused guest skips both tick callbacks. Service cancellation on the
+// game thread even in this state, without advancing the lockstep clock.
+void ServicePausedDisconnect() {
+  if (g_stop_requested.load()) Shutdown();
+}
+uint32_t SessionSteps() { return g_session_steps.load(); }
+
 void Shutdown() {
-  g_stop_requested.store(true, std::memory_order_relaxed);
+  RequestDisconnect();
+  std::lock_guard session_lock(g_session_mutex);
   g_handshake_pending.store(false, std::memory_order_release);
-  if (g_client_profile_overridden.exchange(false, std::memory_order_acq_rel)) {
-    const uint32_t profile = ReadGuestProfilePtr(g_current_base);
-    if (profile && RestoreGuestProfileSnapshot(g_current_base, profile, g_client_profile_backup)) {
-      REXLOG_INFO("PvZ net restored client LawnPlayerInfo profile after disconnect");
-    }
-    g_client_profile_backup = {};
+  // The host provided serialized XUser settings, not a LawnPlayerInfo memory
+  // image. Only a fresh game launch guarantees a clean local profile and board.
+  if (IsClientProfileOverridden() && IsSessionActive()) {
+    g_profile_restart_notice.store(true);
+    REXLOG_WARN("PvZ guest profile still active. Restart to resume local saves.");
   }
   g_profile_synced = false;
   if (!g_session_active.exchange(false, std::memory_order_acq_rel)) {
     g_session.Shutdown(0);
     return;
   }
+  rex::cvar::SetFlagByName("pvz_pause_on_focus_loss", g_saved_pause ? "true" : "false");
+  rex::cvar::SetFlagByName("pvz_gamepad_repeat_fix", g_saved_repeat ? "true" : "false");
+  rex::cvar::SetFlagByName("pvz_cursor_mode", g_saved_cursor);
+  pvz::NotifyMouseModeChanged();
+  pvz::ResetNetworkMouse();
   const auto s = g_session.Stats();
   REXLOG_INFO(
       "PvZ net summary: role={} relay={} ticks={} sent={} ({} B) recv={} ({} B) resends={} "
@@ -615,12 +674,12 @@ void Shutdown() {
   g_session.Shutdown(0);
 }
 
-void OnBeforeLogicalTick(uint64_t step, uint8_t* base) {
+std::optional<SessionTick> OnBeforeLogicalTick(uint8_t* base) {
   using rex::X_RESULT;
-  if (IsHandshakePending()) {
-    PollPendingHandshake();
-  }
-  if (!IsSessionActive()) return;
+  std::lock_guard session_lock(g_session_mutex);
+  if (!IsSessionActive()) return std::nullopt;
+  if (g_stop_requested.load()) { Shutdown(); return std::nullopt; }
+  const uint32_t step = g_session.NextTick();
   g_current_base = base;
 
   // Read local player's physical gamepad (slot 0 on this machine; in replay mode on client,
@@ -643,9 +702,10 @@ void OnBeforeLogicalTick(uint64_t step, uint8_t* base) {
   std::vector<NetMouseEvent> local_mouse;
   {
     std::lock_guard lock(g_mouse_mutex);
-    if (!g_pending_local_mouse.empty()) {
-      local_mouse.swap(g_pending_local_mouse);
-    }
+    const auto count = std::min(g_pending_local_mouse.size(), kMaxMouseEventsPerTick);
+    const auto end = g_pending_local_mouse.begin() + count;
+    local_mouse.assign(g_pending_local_mouse.begin(), end);
+    g_pending_local_mouse.erase(g_pending_local_mouse.begin(), end);
   }
 
   const uint8_t flags =
@@ -656,9 +716,10 @@ void OnBeforeLogicalTick(uint64_t step, uint8_t* base) {
     REXLOG_WARN("PvZ net lockstep ended at tick {} (state={})", step,
                 static_cast<int>(g_session.State()));
     Shutdown();
-    return;
+    return std::nullopt;
   }
 
+  g_session_steps.store(step + 1);
   // Apply lockstepped tick inputs identically on both Host and Client.
   for (uint32_t slot = 0; slot < 2; ++slot) {
     const auto& ti = g_session.CurrentInput(static_cast<uint8_t>(slot));
@@ -680,10 +741,14 @@ void OnBeforeLogicalTick(uint64_t step, uint8_t* base) {
       pvz::InjectNetMouseEvents(slot, events);
     }
   }
+  return SessionTick{g_session_generation, step};
 }
 
-void OnAfterLogicalTick(uint64_t step, uint8_t* base) {
-  if (!IsSessionActive()) return;
+void OnAfterLogicalTick(uint8_t* base, SessionTick tick) {
+  std::lock_guard session_lock(g_session_mutex);
+  if (!IsSessionActive() || tick.session != g_session_generation) return;
+  if (g_stop_requested.load()) { Shutdown(); return; }
+  const uint32_t step = tick.step;
   g_current_base = base;
 
   bool past_loading = false;
@@ -700,6 +765,7 @@ void OnAfterLogicalTick(uint64_t step, uint8_t* base) {
     g_session.PollOnce(0);
   }
 
+  PublishSessionStats();
   if (g_abort_requested.load(std::memory_order_relaxed)) {
     Shutdown();
     std::_Exit(2);
@@ -707,6 +773,7 @@ void OnAfterLogicalTick(uint64_t step, uint8_t* base) {
 }
 
 bool TryGetNetGamepadState(uint32_t user_index, rex::input::X_INPUT_STATE* out_state) {
+  std::lock_guard session_lock(g_session_mutex);
   if (!IsSessionActive() || !out_state) return false;
   if (user_index >= 2) return false;
   const auto& ti = g_session.CurrentInput(static_cast<uint8_t>(user_index));
@@ -725,9 +792,7 @@ bool TryGetNetGamepadState(uint32_t user_index, rex::input::X_INPUT_STATE* out_s
 bool CaptureLocalMouseEvent(const pvz::MouseInputEvent& ev) {
   if (!IsSessionActive()) return false;
   std::lock_guard lock(g_mouse_mutex);
-  if (g_pending_local_mouse.size() < kMaxMouseEventsPerTick) {
-    g_pending_local_mouse.push_back(ToNetMouseEvent(ev));
-  }
+  QueueMouseInput(g_pending_local_mouse, ToNetMouseEvent(ev));
   return true;
 }
 
@@ -735,32 +800,37 @@ bool CaptureLocalMouseBatch(std::span<const pvz::MouseInputEvent> events) {
   if (!IsSessionActive()) return false;
   std::lock_guard lock(g_mouse_mutex);
   for (const auto& ev : events) {
-    if (g_pending_local_mouse.size() >= kMaxMouseEventsPerTick) break;
-    g_pending_local_mouse.push_back(ToNetMouseEvent(ev));
+    QueueMouseInput(g_pending_local_mouse, ToNetMouseEvent(ev));
   }
   return true;
 }
 
-SessionStats GetSessionStats() { return g_session.Stats(); }
+SessionStats GetSessionStats() { std::lock_guard lock(g_view_mutex); return g_stats_view; }
 
 NetRole GetSessionRole() {
-  return (IsSessionActive() || IsHandshakePending()) ? g_session.Role() : NetRole::None;
+  std::lock_guard lock(g_view_mutex);
+  return (IsSessionActive() || IsHandshakePending()) ? g_role_view : NetRole::None;
 }
 
 uint8_t GetSessionInputDelay() {
-  return (IsSessionActive() || IsHandshakePending()) ? g_session.InputDelay() : 0u;
+  std::lock_guard lock(g_view_mutex);
+  return (IsSessionActive() || IsHandshakePending()) ? g_delay_view : 0u;
 }
 
-bool GetSessionRelayed() { return g_session.RelayEnabled(); }
+bool GetSessionRelayed() { std::lock_guard lock(g_view_mutex); return g_relay_view; }
 
-std::string GetSessionTransportLabel() { return g_session.TransportLabel(); }
+std::string GetSessionTransportLabel() { std::lock_guard lock(g_view_mutex); return g_transport_view; }
 
 uint64_t GetPendingSteamLobbyId() {
+  std::unique_lock session_lock(g_session_mutex, std::try_to_lock);
+  if (!session_lock || !IsHandshakePending()) return 0;
   auto* t = dynamic_cast<SteamNetTransport*>(g_session.Transport());
   return t ? t->LobbyId() : 0;
 }
 
 std::string GetPendingSteamStatus() {
+  std::unique_lock session_lock(g_session_mutex, std::try_to_lock);
+  if (!session_lock || !IsHandshakePending()) return "Connecting via Steam SDR...";
   auto* t = dynamic_cast<SteamNetTransport*>(g_session.Transport());
   return t ? t->StatusText() : std::string{};
 }

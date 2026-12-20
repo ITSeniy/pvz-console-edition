@@ -70,7 +70,7 @@ REX_HOOK_RAW(sub_82616558) {
   if (pvz::net::IsSessionActive()) {
     constexpr uint64_t epoch_offset = 116444736000000000ULL;
     const auto ticks = epoch_offset + uint64_t(pvz::net::ClockEpoch()) * 10000000ULL +
-                       pvz::replay_step.load() * 100000ULL;
+                       pvz::net::SessionSteps() * 100000ULL;
     pvz::guest::Write(base, ctx.r3.u32, uint32_t(ticks >> 32));
     pvz::guest::Write(base, ctx.r3.u32 + 4, uint32_t(ticks));
     return;
@@ -171,11 +171,13 @@ REX_HOOK_RAW(sub_8247FFC0) {
   const bool net = pvz::net::IsSessionActive();
   const auto app = ctx.r3.u32;
   const bool updates = base[app + 0x5A7] == 0;
+  if (net && !updates) pvz::net::ServicePausedDisconnect();
+  std::optional<pvz::net::SessionTick> tick;
   uint64_t step = 0;
   if ((locked || record || net || DeterministicClock().enabled) && updates) {
     step = pvz::replay_step.fetch_add(1);
     if (locked) pvz::ReplayLogicalStep(step);
-    if (net) pvz::net::OnBeforeLogicalTick(step, base);
+    if (net) tick = pvz::net::OnBeforeLogicalTick(base);
   }
   __imp__sub_8247FFC0(ctx, base);
   if ((locked || net) && updates) {
@@ -185,7 +187,7 @@ REX_HOOK_RAW(sub_8247FFC0) {
     fractional.f1.f64 = 1.0;
     __imp__sub_824752F0(fractional, base);
   }
-  if (net && updates) {
-    pvz::net::OnAfterLogicalTick(step, base);
+  if (tick) {
+    pvz::net::OnAfterLogicalTick(base, *tick);
   }
 }

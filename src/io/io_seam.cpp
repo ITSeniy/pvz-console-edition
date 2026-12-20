@@ -3,6 +3,7 @@
 #include "game_edition.h"
 #include "guest_memory.h"
 #include "io/asset_vfs.h"
+#include "io/guest_pak_slice.h"
 #include "io/save_storage.h"
 #include "net/net_input_bridge.h"
 #include "native/guest_call.h"
@@ -100,12 +101,7 @@ AtomicIoStats g_stats;
 std::once_flag g_roots_once;
 std::mutex g_state_mutex;
 
-struct GuestPakSlice {
-  uint32_t data_addr = 0;
-  uint32_t size = 0;
-  uint32_t pak_collection_addr = 0;
-  uint32_t pak_record_addr = 0;
-};
+using pvz::io::GuestPakSlice;
 
 struct ActiveFind {
   std::vector<pvz::io::PakMountSet::FindEntry> entries;
@@ -164,24 +160,29 @@ std::string ReadGuestStdString(uint8_t* base, uint32_t addr) {
 
 GuestPakSlice CreateGuestPakSliceLocked(const uint8_t* bytes, uint32_t size, uint8_t* base) {
   auto* mem = rex::system::kernel_memory();
-  const uint32_t alloc_size = std::max<uint32_t>(size, 1u);
-  const uint32_t data_addr =
-      mem->SystemHeapAlloc(alloc_size, 0x1000, rex::memory::kSystemHeapPhysical);
+  const auto slice = pvz::io::AllocateGuestPakSlice(size,
+      [mem](uint32_t count) {
+        return mem->SystemHeapAlloc(count, 0x1000, rex::memory::kSystemHeapPhysical);
+      },
+      [mem] { return mem->SystemHeapAlloc(64, 16, rex::memory::kSystemHeapDefault); },
+      [mem](uint32_t addr) { mem->SystemHeapFree(addr); });
+  if (!slice.data_addr) return {};
+  const auto data_addr = slice.data_addr;
+  const auto pak_coll_addr = slice.pak_collection_addr;
+  const auto pak_rec_addr = slice.pak_record_addr;
   if (size > 0 && bytes) {
     std::memcpy(mem->TranslateVirtual<uint8_t*>(data_addr), bytes, size);
   }
 
   // Synthesize a minimal PakCollection (+8 = mDataPtr) and PakRecord (+0 = PakCollection*,
   // +40 = mStartPos (0), +44 = mSize) so PFILE::mRecord reads via 0x824B2708 work natively.
-  const uint32_t pak_coll_addr = mem->SystemHeapAlloc(64, 16, rex::memory::kSystemHeapDefault);
-  const uint32_t pak_rec_addr = mem->SystemHeapAlloc(64, 16, rex::memory::kSystemHeapDefault);
   std::memset(base + pak_coll_addr, 0, 64);
   std::memset(base + pak_rec_addr, 0, 64);
   pvz::guest::Write(base, pak_coll_addr + 8, data_addr);
   pvz::guest::Write(base, pak_rec_addr + 0, pak_coll_addr);
   pvz::guest::Write(base, pak_rec_addr + 40, 0u);
   pvz::guest::Write(base, pak_rec_addr + 44, size);
-  return GuestPakSlice{data_addr, size, pak_coll_addr, pak_rec_addr};
+  return slice;
 }
 
 GuestPakSlice GetOrUploadPakSlice(const pvz::io::PakMountSet::LookupResult& found,
@@ -194,13 +195,14 @@ GuestPakSlice GetOrUploadPakSlice(const pvz::io::PakMountSet::LookupResult& foun
   }
   GuestPakSlice slice =
       CreateGuestPakSliceLocked(found.bytes.data(), found.entry->size, base);
-  g_guest_pak_cache.emplace(cache_key, slice);
+  if (slice.data_addr) g_guest_pak_cache.emplace(cache_key, slice);
   return slice;
 }
 
 GuestPakSlice GetOrUploadLooseSlice(std::string_view key,
                                     std::span<const uint8_t> bytes,
                                     uint8_t* base) {
+  if (bytes.size() > UINT32_MAX) return {};
   const std::string norm_key = pvz::io::LowerAscii(pvz::io::NormalizeAssetPath(key));
   std::lock_guard lock(g_state_mutex);
   if (const auto it = g_guest_loose_cache.find(norm_key); it != g_guest_loose_cache.end()) {
@@ -208,39 +210,14 @@ GuestPakSlice GetOrUploadLooseSlice(std::string_view key,
   }
   GuestPakSlice slice =
       CreateGuestPakSliceLocked(bytes.data(), uint32_t(bytes.size()), base);
-  g_guest_loose_cache.emplace(norm_key, slice);
+  if (slice.data_addr) g_guest_loose_cache.emplace(norm_key, slice);
   return slice;
-}
-
-uint32_t AllocateLoosePFile(PPCContext& ctx,
-                            uint8_t* base,
-                            const uint8_t* bytes,
-                            uint32_t size) {
-  pvz::native::Frame frame(ctx, base, 96);
-  pvz::native::Call(ctx, base, sub_825DDB78, 0x8216FA50, {24u});
-  const uint32_t pfile = ctx.r3.u32;
-  if (!pfile) return 0;
-
-  std::memset(base + pfile, 0, 24);
-  const uint32_t buf_alloc = std::max<uint32_t>(size, 1u);
-  pvz::native::Call(ctx, base, sub_825F91C8, 0x8216FAA0, {buf_alloc});
-  const uint32_t buf = ctx.r3.u32;
-  if (!buf) return 0;
-  if (size > 0 && bytes) {
-    std::memcpy(base + buf, bytes, size);
-  }
-  pvz::guest::Write(base, pfile + 0, 0u);
-  pvz::guest::Write(base, pfile + 4, 0u);
-  pvz::guest::Write(base, pfile + 8, 0u);
-  pvz::guest::Write(base, pfile + 12, buf);
-  pvz::guest::Write(base, pfile + 16, size);
-  pvz::guest::Write(base, pfile + 20, 0u);
-  return pfile;
 }
 
 uint32_t AllocatePakRecordPFile(PPCContext& ctx,
                                 uint8_t* base,
                                 uint32_t pak_record_addr) {
+  if (!pak_record_addr) return 0;
   pvz::native::Frame frame(ctx, base, 96);
   pvz::native::Call(ctx, base, sub_825DDB78, 0x824B2CA4, {24u});
   const uint32_t pfile = ctx.r3.u32;
@@ -273,13 +250,8 @@ void PopulateWin32FindData(uint8_t* base,
   base[find_data_addr + 44 + copy_len] = 0;
 }
 
-void CompleteOverlappedSuccess(uint8_t* base, uint32_t overlapped_addr) {
-  if (!overlapped_addr) return;
-  pvz::guest::Write(base, overlapped_addr + 0, 0u);   // InternalLow = ERROR_SUCCESS
-  pvz::guest::Write(base, overlapped_addr + 4, 0u);   // InternalHigh
-  pvz::guest::Write(base, overlapped_addr + 8, 0u);   // Offset
-  pvz::guest::Write(base, overlapped_addr + 12, 0u);  // OffsetHigh
-  pvz::guest::Write(base, overlapped_addr + 20, 0u);  // dwExtendedError = 0
+void CompleteProfileIo(uint32_t overlapped, uint32_t result = 0) {
+  if (overlapped) rex::system::kernel_state()->CompleteOverlapped(overlapped, result);
 }
 
 }  // namespace
@@ -290,6 +262,16 @@ void ConfigureIoSeamRoots(const std::filesystem::path& game_data_root,
                           const std::filesystem::path& user_data_root,
                           const std::filesystem::path& exe_root) {
   AssetVfs::Global().Configure(game_data_root, user_data_root, exe_root);
+  // When guest I/O owns the PAK index, the host notification/UI cache
+  // still needs read-only access. Mount before launching the guest.
+  if (!REXCVAR_GET(pvz_native_io)) {
+    auto& paks = AssetVfs::Global().Paks();
+    std::string error;
+    if (!paks.Mount(game_data_root / "main.pak", &error))
+      REXLOG_WARN("PvZ UI: main.pak unavailable: {}", error);
+    const auto language = rex::cvar::Query<std::string>("pvz_language");
+    if (language != "en") paks.Mount(game_data_root / (language + ".pak"));
+  }
 }
 
 void ShutdownIoSeam() {
@@ -462,8 +444,9 @@ REX_HOOK_RAW(pvz_io_readfile_next) {
     const auto slice = GetOrUploadPakSlice(*found, base);
     if (out_data_ptr) pvz::guest::Write(base, out_data_ptr, slice.data_addr);
     if (out_size_ptr) pvz::guest::Write(base, out_size_ptr, slice.size);
-    g_stats.pak_read_file_hits.fetch_add(1, std::memory_order_relaxed);
-    ctx.r3.u64 = 1;
+    if (slice.data_addr) g_stats.pak_read_file_hits.fetch_add(1, std::memory_order_relaxed);
+    else g_stats.pak_read_file_misses.fetch_add(1, std::memory_order_relaxed);
+    ctx.r3.u64 = slice.data_addr ? 1 : 0;
     return;
   }
 
@@ -843,7 +826,16 @@ REX_HOOK_RAW(sub_82170C68) {
   std::memset(base + mgr + 3132, 0, 28);
   const std::string save_file_name = ReadGuestStdString(base, mgr + 3100);
   const pvz::io::SaveStorage storage(pvz::io::AssetVfs::Global());
-  storage.DeleteSaveGame(save_file_name, /*delete_container=*/false);
+  if (pvz::net::IsClientProfileOverridden()) {
+    pvz::guest::Write(base, mgr + 3164, 0u);
+    ctx.r3.u64 = 1;
+    return;
+  }
+  if (!storage.DeleteSaveGame(save_file_name, /*delete_container=*/false)) {
+    pvz::guest::Write(base, mgr + 3164, 2u);
+    ctx.r3.u64 = 0;
+    return;
+  }
   pvz::guest::Write(base, mgr + 3164, 0u);
   g_stats.save_deletes.fetch_add(1, std::memory_order_relaxed);
   g_stats.xdk_bypasses.fetch_add(1, std::memory_order_relaxed);
@@ -913,7 +905,7 @@ REX_HOOK_RAW(sub_82657790) {
     }
   }
 
-  CompleteOverlappedSuccess(base, overlapped_ptr);
+  CompleteProfileIo(overlapped_ptr);
   ctx.r3.u64 = overlapped_ptr ? kErrorIoPending : 0u;
 }
 
@@ -929,12 +921,13 @@ REX_HOOK_RAW(sub_826577F8) {
   const uint32_t overlapped_ptr = ctx.r6.u32;
 
   if (pvz::net::IsClientProfileOverridden()) {
-    CompleteOverlappedSuccess(base, overlapped_ptr);
+    CompleteProfileIo(overlapped_ptr);
     ctx.r3.u64 = overlapped_ptr ? kErrorIoPending : 0u;
     return;
   }
 
   const pvz::io::SaveStorage storage(pvz::io::AssetVfs::Global());
+  std::vector<pvz::io::SaveStorage::ProfileBlock> blocks;
   for (uint32_t i = 0; i < num_settings; ++i) {
     const uint32_t entry = settings_ptr + i * 40u;
     const uint32_t setting_id = pvz::guest::Read(base, entry + 16);
@@ -945,7 +938,14 @@ REX_HOOK_RAW(sub_826577F8) {
     const std::span<const uint8_t> blob =
         (ptr && size > 0) ? std::span<const uint8_t>(base + ptr, size)
                           : std::span<const uint8_t>{};
-    storage.WriteProfileSetting(setting_id, blob);
+    blocks.push_back({setting_id, blob});
+  }
+  if (!storage.WriteProfileSettings(blocks)) {
+    constexpr uint32_t write_fault = 29;
+    CompleteProfileIo(overlapped_ptr, write_fault);
+    ctx.r3.u64 = overlapped_ptr ? kErrorIoPending : write_fault;
+    REXLOG_ERROR("PvZ profile write failed, settings={}", num_settings);
+    return;
   }
 
   g_stats.profile_writes.fetch_add(1, std::memory_order_relaxed);
@@ -959,7 +959,7 @@ REX_HOOK_RAW(sub_826577F8) {
         s.pak_fopen_misses, s.pak_find_ops, s.loose_reads, s.file_exists_checks,
         s.xdk_bypasses);
   }
-  CompleteOverlappedSuccess(base, overlapped_ptr);
+  CompleteProfileIo(overlapped_ptr);
   ctx.r3.u64 = overlapped_ptr ? kErrorIoPending : 0u;
 }
 

@@ -1,4 +1,9 @@
+// These checks include decoder calls and must run in release builds.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
+#include <span>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -36,7 +41,7 @@ void AppendLe64(std::vector<uint8_t>& buf, uint64_t v) {
   for (int i = 0; i < 8; ++i) buf.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFFu));
 }
 
-double ComputeRms(const std::vector<float>& samples) {
+double ComputeRms(std::span<const float> samples) {
   if (samples.empty()) return 0.0;
   double sum = 0.0;
   for (float s : samples) sum += static_cast<double>(s) * static_cast<double>(s);
@@ -411,7 +416,7 @@ void TestMixerCore() {
   // Zero volume -> exact silence
   mixer.SetSfxMasterVolume(0.0);
   mixer.MixFrames(out.data(), 1024);
-  assert(ComputeRms(out) == 0.0);
+  assert(ComputeRms(std::span(out).first(1024 * 2)) == 0.0);
   mixer.SetSfxMasterVolume(1.0);
 
   // Pitch +12 semitones finishes twice as fast (~12000 frames total)
@@ -441,7 +446,7 @@ void TestMixerCore() {
   mixer.UpdateMusic();
   mixer.UpdateMusic();
   mixer.MixFrames(out.data(), 1024);
-  assert(ComputeRms(out) > 0.1);
+  assert(ComputeRms(std::span(out).first(1024 * 2)) > 0.1);
   mixer.FadeOut(0, true, 0.5);
   mixer.UpdateMusic();
   mixer.UpdateMusic();

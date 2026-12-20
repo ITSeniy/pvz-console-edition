@@ -716,7 +716,7 @@ bool DecodeOggVorbis(const uint8_t* data, size_t size, DecodedPcm& out_pcm) {
       f.partition_class_list[p] = static_cast<uint8_t>(br.ReadBitsOrZero(4));
       f.max_class = std::max(f.max_class, f.partition_class_list[p]);
     }
-    for (uint8_t c = 0; c <= f.max_class; ++c) {
+    for (uint8_t c = 0; f.partitions && c <= f.max_class; ++c) {
       f.class_dimensions[c] = static_cast<uint8_t>(br.ReadBitsOrZero(3) + 1u);
       f.class_subclasses[c] = static_cast<uint8_t>(br.ReadBitsOrZero(2));
       if (f.class_subclasses[c] > 0) {

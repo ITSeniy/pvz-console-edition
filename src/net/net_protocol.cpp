@@ -173,15 +173,49 @@ std::vector<uint8_t> SerializeWelcome(const PktWelcome& pkt) {
   return w.Finish();
 }
 
-std::vector<uint8_t> SerializeTickInput(const PktTickInput& pkt) {
+void QueueMouseInput(std::vector<NetMouseEvent>& queue, const NetMouseEvent& event) {
+  const auto move = static_cast<uint8_t>(pvz::MouseEventKind::Move);
+  // Preserve drag paths while space permits. Compact only under pressure.
+  if (queue.size() >= kMaxMouseEventsPerTick) {
+    if (event.kind == move && queue.back().kind == move) {
+      queue.back() = event;
+      return;
+    }
+    const auto duplicate = std::adjacent_find(queue.begin(), queue.end(),
+        [move](const auto& a, const auto& b) { return a.kind == move && b.kind == move; });
+    if (duplicate != queue.end()) queue.erase(duplicate);
+    if (queue.size() >= pvz::MouseInputStream::kCapacity) {
+      queue.clear();
+      queue.push_back(ToNetMouseEvent({pvz::MouseEventKind::Cancel, {}, 0, false, 0,
+                                      pvz::MouseCancelReason::Overflow}));
+    }
+  }
+  queue.push_back(event);
+}
+
+std::vector<uint8_t> SerializeTickInput(const PktTickInput& pkt, size_t relay_overhead,
+                                        size_t* prefix_count) {
+  if (prefix_count) *prefix_count = pkt.inputs.size();
+  // 15 bytes of header, 14 per tick, 14 per mouse event. Keep the newest
+  // contiguous suffix, including when a relay wraps the datagram.
+  size_t first = pkt.inputs.size();
+  if (relay_overhead > kMaxUdpPacketBytes) return {};
+  size_t available = kMaxUdpPacketBytes - relay_overhead;
+  size_t used = 15;
+  while (first && pkt.inputs.size() - first < kMaxRedundancyWindow) {
+    used += 14 + 14 * std::min(pkt.inputs[first - 1].mouse_events.size(), kMaxMouseEventsPerTick);
+    if (used > available) break;
+    --first;
+  }
+  if (first == pkt.inputs.size()) return {};
+  if (prefix_count) *prefix_count = first;
   Writer w;
   w.Header(PacketType::TickInput);
   w.U8(pkt.player_slot);
   w.U32(pkt.ack_tick);
-  w.U32(pkt.base_tick);
-  const size_t count = std::min(pkt.inputs.size(), kMaxRedundancyWindow);
-  w.U8(static_cast<uint8_t>(count));
-  for (size_t i = 0; i < count; ++i) {
+  w.U32(pkt.base_tick + static_cast<uint32_t>(first));
+  w.U8(static_cast<uint8_t>(pkt.inputs.size() - first));
+  for (size_t i = first; i < pkt.inputs.size(); ++i) {
     const auto& ti = pkt.inputs[i];
     w.U16(ti.gamepad.buttons);
     w.U8(ti.gamepad.left_trigger);

@@ -218,12 +218,14 @@ struct Registration {
   const char* name;
   bool (*comparing)();
   Stats stats;
+  // Protected by stats.mutex. Compare calls use Invoke's differential path.
+  uint64_t original_only = 0, native_only = 0;
   Registration(const char* name, bool (*comparing)());
 };
 void Summarize(Registration& registration, const char* reason);
 void Mismatch(Registration& registration, const PPCContext& input, const std::string& detail);
 bool Prepare(Registration& registration);
-void Observe(Registration& registration, uint32_t lr);
+void Observe(Registration& registration, uint32_t lr, bool native);
 void ReplayCompleted();
 bool RenderTracing();
 struct RenderScope {
@@ -302,6 +304,6 @@ struct RenderScope {
       [](const PPCContext& input, const std::string& detail) { \
         pvz::native::Mismatch(replacement_##NAME, input, detail); }, \
       [](const char* reason, uint64_t, uint64_t) { pvz::native::Summarize(replacement_##NAME, reason); }); \
-    if (!mode.compare) pvz::native::Observe(replacement_##NAME, entry_lr); \
+    if (!mode.compare) pvz::native::Observe(replacement_##NAME, entry_lr, mode.enabled); \
   }
 #endif

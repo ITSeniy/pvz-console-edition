@@ -257,7 +257,8 @@ inline T UnmarshalArg(const PPCContext& ctx, const uint8_t* base, uint32_t entry
         &ctx.r3, &ctx.r4, &ctx.r5, &ctx.r6, &ctx.r7, &ctx.r8, &ctx.r9, &ctx.r10};
     raw = regs[index]->u64;
   } else {
-    raw = ReadBe32(base, entry_sp + 0x54u + static_cast<uint32_t>(index - 8) * 4u);
+    // Low word of each big-endian 8-byte PPC argument slot.
+    raw = ReadBe32(base, entry_sp + 0x54u + static_cast<uint32_t>(index - 8) * 8u);
   }
   if constexpr (std::is_pointer_v<T>) {
     return GuestObject<std::remove_pointer_t<T>>(static_cast<uint32_t>(raw));

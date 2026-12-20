@@ -33,6 +33,33 @@ void WriteBe32(std::vector<uint8_t>& mem, uint32_t addr, uint32_t v) {
 }
 
 void TestProtocolRoundTrip() {
+  {
+    PktTickInput pkt{};
+    pkt.base_tick = 40;
+    pkt.inputs.resize(6);
+    for (auto& ti : pkt.inputs) ti.mouse_events.resize(16);
+    for (size_t overhead : {0, 261}) {
+      auto window = pkt;
+      size_t end = 46;
+      while (!window.inputs.empty()) {
+        size_t remaining = 0;
+        auto bytes = SerializeTickInput(window, overhead, &remaining);
+        PktTickInput out{};
+        Require(bytes.size() + overhead <= kMaxUdpPacketBytes, "Tick payload fits transport");
+        Require(DeserializeTickInput(bytes, &out) && !out.inputs.empty() &&
+                out.base_tick + out.inputs.size() == end && out.inputs.back().mouse_events.size() == 16,
+                "Contiguous complete ticks survive packet splitting");
+        Require(remaining < window.inputs.size() && remaining + 40 == out.base_tick, "Resend prefix");
+        end = out.base_tick;
+        window.inputs.resize(remaining);
+      }
+      Require(end == 40, "Full resend window survives");
+    }
+    std::vector<NetMouseEvent> queue;
+    for (unsigned i = 0; i < 16; ++i) QueueMouseInput(queue, {.x_bits = i});
+    QueueMouseInput(queue, {.kind = uint8_t(pvz::MouseEventKind::Button)});
+    Require(queue.size() == 16 && queue[14].x_bits == 15 && !queue.back().flags, "Keep release");
+  }
   std::array<uint8_t, 32> sha{};
   Require(ParseHexSha256("27e8e044a0b7e232ce43e1de2cf06b377040f3d24e67a86047b337bb46d257ea",
                          &sha),
@@ -249,6 +276,7 @@ void TestLockstepSessionAndLossMasking() {
   Require(host_ticks_ok && client_ticks_ok, "25 ticks with 3 dropped packets succeeded");
   Require(host.Stats().desync_count == 0 && client.Stats().desync_count == 0, "Zero desyncs");
 
+  Require(host.NextTick() == 25 && client.NextTick() == 25, "Independent session clock");
   // Trigger desync on tick 25 by feeding mismatched hash + verify desync callback & dump.
   std::atomic<bool> desync_triggered{false};
   const auto dump_path =
@@ -286,6 +314,37 @@ void TestLockstepSessionAndLossMasking() {
   std::filesystem::remove(dump_path);
 
   host.Shutdown();
+  client.Shutdown();
+  Require(host.Start(hcfg, &err), "Restart host");
+  ccfg.remote_endpoint.port = host.LocalPort();
+  Require(client.Start(ccfg, &err), "Restart client");
+  std::thread again([&] { host_ok = host.WaitForHandshake(3000); });
+  bool joined = client.WaitForHandshake(3000);
+  again.join();
+  Require(joined && host_ok && host.NextTick() == 0 && client.NextTick() == 0, "Session tick reset");
+  for (int i = 0; i < 10; ++i) {
+    Require(host.BeginTick(host.NextTick(), {}, {}, 1), "Restart host tick");
+    Require(client.BeginTick(client.NextTick(), {}, {}, 1), "Restart client tick");
+    host.EndTick(host.CurrentTick(), 42);
+    client.EndTick(client.CurrentTick(), 42);
+  }
+  host.Shutdown();
+  client.Shutdown();
+}
+
+void TestPendingHandshakeTimeout() {
+  UdpSocket silent;
+  std::string err;
+  Require(silent.Bind(0, &err), "Local silent endpoint");
+  SessionConfig cfg{};
+  cfg.role = NetRole::Client;
+  cfg.remote_endpoint = {{127, 0, 0, 1}, silent.LocalPort()};
+  cfg.handshake_timeout_ms = 10;
+  LockstepSession client;
+  Require(client.Start(cfg, &err), "Pending handshake");
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  client.PollOnce(0);
+  Require(client.State() == SessionState::Disconnected, "Nonblocking handshake timeout");
   client.Shutdown();
 }
 
@@ -401,7 +460,8 @@ int main() {
     TestProtocolRoundTrip();
     TestUdpSocketLoopback();
     TestLockstepSessionAndLossMasking();
-    TestDisconnectTimeout();
+    TestPendingHandshakeTimeout();
+  TestDisconnectTimeout();
     TestStateHashDeterminismAndSensitivity();
     std::puts(
         "net_lockstep_test: protocol, udp_socket, lockstep loss-masking, desync dump, timeout and "

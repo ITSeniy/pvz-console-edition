@@ -34,6 +34,7 @@ namespace {
 std::mutex g_mutex;
 std::unique_ptr<ISeamSink> g_backend;
 bool g_init_attempted = false;
+std::atomic_bool g_backend_ready{false};
 std::atomic<rex::ui::Presenter*> g_native_presenter{nullptr};
 std::atomic<uint32_t> g_target_width{kLogicalScreenWidth};
 std::atomic<uint32_t> g_target_height{kLogicalScreenHeight};
@@ -54,7 +55,8 @@ bool IsNativeRenderActive() {
 }
 
 bool IsBypassXenos() {
-  return IsPresentEnabled() && !IsShadowEnabled();
+  return CanBypassXenos(IsPresentEnabled(), IsShadowEnabled(),
+                        g_backend_ready.load(std::memory_order_acquire), GetNativePresenter() != nullptr);
 }
 
 bool IsErrorInjectionEnabled() {
@@ -109,6 +111,7 @@ ISeamSink* GetNativeRenderSink() {
   if (!g_backend) {
     REXLOG_ERROR("T23: failed to initialize native GPU backend");
   } else {
+    g_backend_ready.store(true, std::memory_order_release);
     REXLOG_INFO("T23: initialized native GPU backend (present={}, shadow={}, inject_error={})",
                 IsPresentEnabled(), IsShadowEnabled(), inject_error);
   }
@@ -123,6 +126,7 @@ bool ReadbackShadowRgb(uint32_t& out_width, uint32_t& out_height, std::vector<ui
 
 void ShutdownNativeRenderer() {
   std::lock_guard lock(g_mutex);
+  g_backend_ready.store(false, std::memory_order_release);
   if (g_backend) {
     g_backend->Shutdown();
     g_backend.reset();

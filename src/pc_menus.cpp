@@ -1,4 +1,5 @@
 #include "pc_menus.h"
+#include "net/net_input_bridge.h"
 #include "guest_memory.h"
 #include "widget_tree.h"
 #include "mouse_bridge.h"
@@ -97,12 +98,15 @@ void pvz::SetHostMenuCallback(std::function<void(HostMenu)> fn) {
   std::lock_guard lock(mutex); callback = std::move(fn);
 }
 void pvz::RequestHostMenu(HostMenu menu) {
-  std::lock_guard lock(mutex); if (callback) callback(menu);
+  std::function<void(HostMenu)> show;
+  { std::lock_guard lock(mutex); show = callback; }
+  if (show) show(menu);
 }
 void pvz::PostUnlockResult(UnlockResult result) {
   std::lock_guard lock(mutex); unlock_result = std::move(result);
 }
-void pvz::SetHostMenuOpen(bool value) { open.store(value); buttons.store(0); held_buttons.store(0); }
+void pvz::ResetHostMenuButtons() { buttons.store(0); held_buttons.store(0); }
+void pvz::SetHostMenuOpen(bool value) { open.store(value); ResetHostMenuButtons(); }
 bool pvz::HostMenuOpen() { return open.load(); }
 bool pvz::RouteHostMenuButton(uint32_t button, uint32_t player) {
   if (!open.load()) return false;
@@ -131,6 +135,12 @@ void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager) {
     else if (vt == 0x820BAA54) app = Read(b, widget + 0x1A4);
     return !app;
   });
+  if (app && !net::IsSessionActive() && net::TakeProfileRestartNotice()) {
+    NativeDialog(ctx, b, app, 43, {u"Network Play",
+        u"Guest profile active. Saving is disabled. Restart the game to restore your local profile.",
+        OkText(), u""}, 3);
+    return;
+  }
   std::optional<UnlockResult> unlocked;
   if (app) { std::lock_guard lock(mutex); unlocked = std::exchange(unlock_result, std::nullopt); }
   if (unlocked) {
@@ -319,6 +329,7 @@ REX_HOOK_RAW(sub_821C0630) {
 }
 REX_EXTERN(__imp__sub_821A25C8);
 REX_HOOK_RAW(sub_821A25C8) {
+  pvz::ResetNetworkMouse();
   pvz::ResetLocalPlayers();
   __imp__sub_821A25C8(ctx, base);
 }

@@ -12,6 +12,13 @@ namespace pvz::game {
 using pvz::native::CallSite;
 using pvz::native::GuestPtr;
 
+constexpr int32_t DialogButtonY(int32_t y, int32_t height, int32_t content_bottom,
+                                int32_t background_bottom, int32_t button_height,
+                                int32_t spacing, bool pair) {
+  const int32_t bottom = y + height - content_bottom - background_bottom;
+  return bottom - button_height - (pair ? button_height + spacing : 0);
+}
+
 struct Font;
 struct Graphics;
 struct Image;
@@ -344,12 +351,12 @@ struct DialogSites {
   CallSite set_header_font_dup;
   CallSite set_body_font_del;
   CallSite set_body_font_dup;
-  CallSite removed_base;
-  CallSite removed_yes;
-  CallSite removed_no;
   CallSite added_base;
   CallSite added_yes;
   CallSite added_no;
+  CallSite removed_base;
+  CallSite removed_yes;
+  CallSite removed_no;
   CallSite order_base;
   CallSite order_yes;
   CallSite order_no;

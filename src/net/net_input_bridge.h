@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -19,9 +20,10 @@ bool IsNetConfigured();
 // When false (offline default), all hooks have zero overhead.
 bool IsSessionActive();
 
-// True while a client's in-RAM LawnPlayerInfo is temporarily overridden with
-// the host's unlock snapshot (blocks overwriting client's game_0.dat on disk).
+// Set after accepting host settings. Protect all local writes and deletes
+// until restart, including after disconnect and across subsequent sessions.
 bool IsClientProfileOverridden();
+bool TakeProfileRestartNotice();
 
 // T38 lobby: non-blocking session start & handshake polling (does not freeze UI).
 bool StartSessionAsync(const SessionConfig& config, std::string* error = nullptr);
@@ -39,14 +41,16 @@ bool StartSession(const SessionConfig& config);
 
 // Builds a SessionConfig from the standard cvars (including T38 relay/room);
 // callers may override role and endpoints.
-SessionConfig BuildSessionConfig();
+SessionConfig BuildSessionConfig(bool resolve_cli_relay = true);
 
 // Starts UDP socket and performs blocking HELLO/WELCOME handshake before module launch.
 // Returns true if net is not configured or handshake succeeded.
 bool InitAndHandshake();
 
-// Cleanly closes the session (sends PKT_BYE, restores client profile if overridden,
-// and logs summary statistics).
+// The lobby requests cancellation. Only the owner closes the active transport.
+void RequestDisconnect();
+void ServicePausedDisconnect();
+uint32_t SessionSteps();
 void Shutdown();
 
 // Agreed deterministic parameters from PKT_WELCOME.
@@ -54,8 +58,10 @@ uint32_t SessionSeed();
 uint32_t ClockEpoch();
 
 // Called from sub_8247FFC0 hook around each logical update step.
-void OnBeforeLogicalTick(uint64_t step, uint8_t* base);
-void OnAfterLogicalTick(uint64_t step, uint8_t* base);
+// Modal guest dialogs can run nested updates before the outer one returns.
+struct SessionTick { uint64_t session; uint32_t step; };
+std::optional<SessionTick> OnBeforeLogicalTick(uint8_t* base);
+void OnAfterLogicalTick(uint8_t* base, SessionTick tick);
 
 // Called from src/input/xinput_seam.cpp when IsSessionActive() is true.
 // Returns true and fills out_state for user_index 0/1; false for >=2 or inactive.

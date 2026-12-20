@@ -191,6 +191,7 @@ class LockstepSession {
   bool UnlockFlagsMismatch() const { return unlock_mismatch_; }
 
   const NetTickInput& CurrentInput(uint8_t slot) const { return current_inputs_[slot & 1u]; }
+  uint32_t NextTick() const { return next_tick_; }
   uint32_t CurrentTick() const { return current_tick_; }
   const SessionStats& Stats() const { return stats_; }
 
@@ -226,6 +227,7 @@ class LockstepSession {
   InputRingBuffer<NetTickInput, 256> local_buf_{};
   InputRingBuffer<NetTickInput, 256> remote_buf_{};
   std::array<NetTickInput, 2> current_inputs_{};
+  uint32_t next_tick_ = 0;
   uint32_t current_tick_ = 0;
   uint32_t highest_remote_tick_ = 0;
   bool has_remote_tick_ = false;

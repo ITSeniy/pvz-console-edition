@@ -71,7 +71,7 @@ bool ParseStunBindingResponse(std::span<const uint8_t> data,
 }
 
 StunResult StunQuery(UdpSocket& socket, const Endpoint& stun_server, int timeout_ms,
-                     int attempts) {
+                     int attempts, std::stop_token stop) {
   StunResult result;
   if (!socket.IsOpen()) {
     result.error = "socket not bound";
@@ -81,13 +81,13 @@ StunResult StunQuery(UdpSocket& socket, const Endpoint& stun_server, int timeout
   for (int i = 0; i < 12; ++i) txid[i] = static_cast<uint8_t>((SteadyMs() >> (i % 7)) + i * 37);
   const auto request = BuildStunBindingRequest(txid);
   std::array<uint8_t, 512> buf{};
-  for (int attempt = 0; attempt < attempts && !result.ok; ++attempt) {
+  for (int attempt = 0; attempt < attempts && !result.ok && !stop.stop_requested(); ++attempt) {
     if (!socket.SendTo(stun_server, request)) {
       result.error = "send failed";
       continue;
     }
     const uint64_t deadline = SteadyMs() + static_cast<uint64_t>(timeout_ms);
-    while (SteadyMs() < deadline) {
+    while (!stop.stop_requested() && SteadyMs() < deadline) {
       Endpoint from{};
       const int n = socket.RecvFrom(buf, &from);
       if (n < 0) {
@@ -98,6 +98,7 @@ StunResult StunQuery(UdpSocket& socket, const Endpoint& stun_server, int timeout
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         continue;
       }
+      if (from != stun_server) continue;
       Endpoint mapped{};
       if (ParseStunBindingResponse(std::span<const uint8_t>(buf.data(), static_cast<size_t>(n)),
                                    txid, &mapped)) {
@@ -108,6 +109,7 @@ StunResult StunQuery(UdpSocket& socket, const Endpoint& stun_server, int timeout
       }
     }
   }
+  if (stop.stop_requested()) result.error = "cancelled";
   if (!result.ok && result.error.empty()) result.error = "no STUN response";
   return result;
 }

@@ -170,10 +170,10 @@ void Widget::SetColorBase(int32_t index, const Color* color, CallSite site) {
 void Widget::SetColors(const void* colors_table, int32_t count, CallSite site) {
   GuestFn<sub_82473D68, 0, void(Widget*, const void*, int32_t)>::CallAt(site.lr, this, colors_table, count);
 }
-void Widget::AddedToManagerBase(WidgetManager* mgr, CallSite site) {
+void Widget::RemovedFromManagerBase(WidgetManager* mgr, CallSite site) {
   GuestFn<sub_824923C8, 0, void(Widget*, WidgetManager*)>::CallAt(site.lr, this, mgr);
 }
-void Widget::RemovedFromManagerBase(WidgetManager* mgr, CallSite site) {
+void Widget::AddedToManagerBase(WidgetManager* mgr, CallSite site) {
   GuestFn<sub_824922F0, 0, void(Widget*, WidgetManager*)>::CallAt(site.lr, this, mgr);
 }
 void Widget::OrderInManagerChangedBase(CallSite site) {
@@ -221,10 +221,10 @@ void DialogButton::Construct(Image* image, int32_t id, void* button_listener, Ca
       site.lr, this, image, id, button_listener);
 }
 
-void WidgetManager::AddWidget(Widget* widget, CallSite site) {
+void WidgetManager::RemoveWidget(Widget* widget, CallSite site) {
   GuestFn<sub_824930D0, 0, void(WidgetManager*, Widget*)>::CallAt(site.lr, this, widget);
 }
-void WidgetManager::RemoveWidget(Widget* widget, CallSite site) {
+void WidgetManager::AddWidget(Widget* widget, CallSite site) {
   GuestFn<sub_82493E10, 0, void(WidgetManager*, Widget*)>::CallAt(site.lr, this, widget);
 }
 void WidgetManager::PutInfront(Widget* widget, Widget* target, CallSite site) {
@@ -475,8 +475,8 @@ SNAP(824A7F28, true, &pvz::game::Dialog::SetColor, 0x70, 0)
 SNAP(824A7FE8, false, &pvz::game::Dialog::SetButtonDisabled, 0x70, 0)
 SNAP(824A8060, true, &pvz::game::Dialog::SetHeaderFont, 0x70, 0)
 SNAP(824A80D0, true, &pvz::game::Dialog::SetLinesFont, 0x70, 0)
-SNAP(824A8140, true, &pvz::game::Dialog::RemovedFromManager, 0x70, 0)
-SNAP(824A81A0, true, &pvz::game::Dialog::AddedToManager, 0x70, 0)
+SNAP(824A8140, true, &pvz::game::Dialog::AddedToManager, 0x70, 0)
+SNAP(824A81A0, true, &pvz::game::Dialog::RemovedFromManager, 0x70, 0)
 SNAP(824A8200, false, &pvz::game::Dialog::OrderInManagerChanged, 0x60, 0)
 SNAP(824A8260, true, &pvz::game::Dialog::Resize, 0x90, 0)
 SNAP(824A8588, false, &pvz::game::Dialog::MouseDown, 0x80, 0)

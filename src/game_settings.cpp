@@ -272,6 +272,10 @@ template<class Fn>
 uint32_t WithLabel(PPCContext& ctx, uint8_t* base, std::u16string_view text, Fn fn) {
   const auto chars = ctx.r1.u32 - 0x180;
   const auto string = ctx.r1.u32 - 0x80;
+  if (text.size() > 127) {
+    text = text.substr(0, 127);
+    if (text.back() >= 0xD800 && text.back() <= 0xDBFF) text.remove_suffix(1);
+  }
   for (size_t i = 0; i <= text.size(); ++i) {
     const auto code = i < text.size() ? text[i] : char16_t(0);
     base[chars + i * 2] = uint8_t(code >> 8);
@@ -675,7 +679,7 @@ REX_HOOK_RAW(sub_824AE488) {
         // the pause sound, then LawnApp::DoPauseDialog(user) (821A3B80).
         const auto app = Read(base, parent + 0xE60);
         const auto owner = int32_t(Read(base, parent + 0xEA8));
-        const uint32_t user = owner >= 0 ? uint32_t(owner) : uint32_t(std::max(pvz::MouseUserIndex(), 0));
+        const uint32_t user = owner >= 0 ? uint32_t(owner) : uint32_t(std::max(pvz::DispatchMouseUser(), 0));
         Call(ctx, base, sub_821ABDE8, {app, Read(base, 0x82D09E14), 1});
         Call(ctx, base, sub_821A3B80, {app, user});
       }
@@ -778,8 +782,9 @@ void pvz::ConfigureGameSettings(const std::filesystem::path& config_path,
   rex::cvar::SetFlagByName("vsync", "false");
   if (rex::cvar::Query<bool>("pvz_mouse_cursor"))
     rex::cvar::SetFlagByName("mnk_mouse", "false"); // Absolute cursor must not be captured for relative look.
-  // Migrate the old default as well as new profiles; preserve custom bindings.
-  if (rex::cvar::Query<std::string>("keybind_start") == "Return") {
+  // Return is also a valid user choice. Only migrate the implicit SDK default.
+  if (config.find("keybind_start") == std::string::npos &&
+      rex::cvar::Query<std::string>("keybind_start") == "Return") {
     rex::cvar::SetFlagByName("keybind_start", "Escape");
     SavePreference("keybind_start", "\"Escape\"");
   }
@@ -1105,6 +1110,7 @@ REX_HOOK_RAW(sub_82198B30) {
     auto& setting = found->second;
     const auto id = ctx.r4.u32;
     const bool in_pc = setting.page != PcPage::Main;
+    const auto previous_page = setting.page;
     const bool back_pressed = (id == 4 || id == 1000) && in_pc;
     if (id == 1007 && setting.page == PcPage::Game) { pvz::RequestHostMenu(pvz::HostMenu::Cheats); return; }
     if (id == kKeyboardRow && setting.page == PcPage::Controls) { pvz::RequestHostMenu(pvz::HostMenu::Keyboard); return; }
@@ -1153,7 +1159,7 @@ REX_HOOK_RAW(sub_82198B30) {
     } else { __imp__sub_82198B30(ctx, base); return; }
     UpdateLabel(ctx, base, setting);
     Layout(ctx, base, dialog, setting.widget);
-    if (!pvz::MouseOwnsInput()) {
+    if (!pvz::MouseOwnsInput() && setting.page != previous_page) {
       uint32_t focus = Read(base, dialog + 0x1D4);
       if (setting.page == PcPage::Categories) focus = FindExtraWidget(setting, kCatVideo);
       else if (setting.page == PcPage::Video) focus = FindExtraWidget(setting, kDisplayRow);

@@ -24,8 +24,9 @@ Registration::Registration(const char* value, bool (*compare)()) : name(value), 
 void ReplayCompleted() {
   for (auto* entry : Registry()) if (entry->comparing()) Summarize(*entry, "replay_end");
 }
-void Observe(Registration& entry, uint32_t lr) {
+void Observe(Registration& entry, uint32_t lr, bool native) {
   std::lock_guard lock(entry.stats.mutex);
+  ++(native ? entry.native_only : entry.original_only);
   entry.stats.Record(lr, false);
   if (entry.stats.checkpoint)
     entry.stats.checkpoint(entry.stats.checkpoint_data, entry.stats.calls, entry.stats.errors);
@@ -72,6 +73,10 @@ bool Prepare(Registration& entry) {
 void Summarize(Registration& entry, const char* reason) {
   std::lock_guard lock(entry.stats.mutex);
   if (std::string_view(reason) == "replay_end") {
+    // Retain the old aggregate journal for checkpoint and caller totals.
+    REXLOG_INFO("PvZ native {} activity original {} replacement {} differential {}",
+        entry.name, entry.original_only, entry.native_only,
+        entry.stats.calls - entry.original_only - entry.native_only);
     std::string callers;
     for (size_t i = 0; i < entry.stats.caller_count; ++i) {
       const auto& c = entry.stats.callers[i];

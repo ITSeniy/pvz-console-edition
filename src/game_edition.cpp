@@ -1,4 +1,5 @@
 #include "game_edition.h"
+#include "io/file_batch.h"
 #include "game_content_lock.h"
 #include <toml++/toml.hpp>
 #include <algorithm>
@@ -314,6 +315,18 @@ pvz::PackageCheck pvz::InspectGamePackage(const std::filesystem::path& package) 
   }
 }
 
+bool pvz::GameFilesReady(const std::filesystem::path& root) {
+  try {
+    for (const auto& [name, expected] : kGameContentHashes) {
+      const auto path = root / name;
+      if (!std::filesystem::is_regular_file(path) || Sha256(path) != expected) return false;
+    }
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 pvz::PackageCheck pvz::ImportGamePackage(const std::filesystem::path& package, const std::filesystem::path& root) {
   try {
     const auto read = ReadPackage(package);
@@ -328,22 +341,22 @@ pvz::PackageCheck pvz::ImportGamePackage(const std::filesystem::path& package, c
     CheckContent(found);
     std::error_code error;
     std::filesystem::create_directories(root, error);
+    if (error) Fail("The game folder cannot be created.");
     const auto destination = std::filesystem::weakly_canonical(root, error);
     if (error) Fail("The game folder cannot be created.");
+    // A fresh install only becomes launchable after every other file is in place.
+    std::stable_partition(entries.begin(), entries.end(),
+        [](const auto& item) { return item.path != "default.xex"; });
+    io::FileBatch batch;
     for (const auto& item : entries) {
       const auto target = (destination / item.path).lexically_normal();
       const auto relative = target.lexically_relative(destination);
       if (relative.empty() || *relative.begin() == "..") Fail(kDamaged);
-      if (item.directory) {
-        std::filesystem::create_directories(target, error);
-        if (error) Fail("The game files cannot be written to the game folder.");
-        continue;
-      }
-      std::filesystem::create_directories(target.parent_path(), error);
-      std::ofstream output(target, std::ios::binary | std::ios::trunc);
-      output.write(reinterpret_cast<const char*>(item.content.data()), std::streamsize(item.content.size()));
-      if (!output.flush()) Fail("The game files cannot be written to the game folder.");
+      if (item.directory) continue;
+      if (!batch.Stage(target, item.content.data(), item.content.size()))
+        Fail("The game files cannot be written to the game folder.");
     }
+    if (!batch.Commit()) Fail("The game files cannot be installed.");
     return {true, {}, read.sha256, read.disc};
   } catch (const PackageFailure& failure) {
     return {false, failure.message};
@@ -372,7 +385,9 @@ pvz::GameEdition pvz::RecordImport(const std::filesystem::path& root, const std:
   }
   std::filesystem::rename(pending, marker, error);
   if (error) return {false, "cannot write the import receipt"};
-  return EvaluateGameEdition(root);
+  auto result = EvaluateGameEdition(root);
+  result.receipt_written = true;
+  return result;
 }
 
 pvz::GameEdition pvz::RecordFullEdition(const std::filesystem::path& root, const std::string& package_sha256) {

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 
 #include "udp_socket.h"
@@ -46,7 +47,7 @@ bool ParseStunBindingResponse(std::span<const uint8_t> data,
 // socket) and waits up to timeout_ms for the response. Retries once per
 // attempt. `socket` must already be bound.
 StunResult StunQuery(UdpSocket& socket, const Endpoint& stun_server, int timeout_ms = 1500,
-                     int attempts = 2);
+                     int attempts = 2, std::stop_token stop = {});
 
 // Sends a PUNCH packet to `peer` and waits for any inbound packet from it.
 // Returns true as soon as anything arrives from `peer` (the hole is open),

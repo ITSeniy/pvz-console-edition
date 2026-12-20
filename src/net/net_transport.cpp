@@ -30,6 +30,10 @@ bool UdpNetTransport::Open(bool is_host, uint16_t bind_port, Endpoint remote_end
   relay_token_ = std::move(relay_token);
   last_relay_reg_ms_ = 0;
 
+  if (RelayEnabled() && (relay_token_.empty() || relay_token_.size() > 255)) {
+    if (error) *error = "Invalid relay room length";
+    return false;
+  }
   if (!socket_.Bind(bind_port, error)) {
     return false;
   }
@@ -95,7 +99,8 @@ bool UdpNetTransport::Send(std::span<const uint8_t> data, std::string* error) {
 int UdpNetTransport::Recv(std::span<uint8_t> buffer, std::string* error) {
   if (!socket_.IsOpen()) return -1;
 
-  std::array<uint8_t, kMaxUdpPacketBytes> raw{};
+  // Snapshot packets can carry a full payload plus the relay envelope.
+  std::array<uint8_t, kMaxUdpPacketBytes + 6 + 255> raw{};
   for (int attempt = 0; attempt < 16; ++attempt) {
     Endpoint from{};
     const int n = socket_.RecvFrom(raw, &from, error);

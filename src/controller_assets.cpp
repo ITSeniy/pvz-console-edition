@@ -185,8 +185,9 @@ void pvz::UpdateControllerAssets(PPCContext& ctx, uint8_t* base) {
   // visible with the mouse and alternate Xbox / PlayStation once a second.
   const bool prompt = pvz::SecondPlayerPromptOpen();
   const bool cross = prompt && (pvz::native::RenderClockSeconds() & 1);
-  const int mouse_player = pvz::LocalMouseAssigned() ? pvz::MouseUserIndex() : -1;
-  if (mouse_player >= 0 && !mouse_players_attempted) {
+  const bool mouse_users[] = {pvz::LocalPlayerPad(0) == PadKind::Mouse,
+                              pvz::LocalPlayerPad(1) == PadKind::Mouse};
+  if ((mouse_users[0] || mouse_users[1]) && !mouse_players_attempted) {
     mouse_players_attempted = true;
     for (size_t i = 0; i < mouse_players.size(); ++i) {
       mouse_players[i] = LoadImage(ctx, base, app, i ? "vs_mouse_player2" : "vs_mouse_player1");
@@ -221,7 +222,7 @@ void pvz::UpdateControllerAssets(PPCContext& ctx, uint8_t* base) {
             Read(base, asset.original + 0x24), Read(base, asset.original + 0x28), asset.original, asset.sony);
       } else REXLOG_ERROR("PvZ could not load PlayStation asset {}", asset.name);
     }
-    const bool mouse_icon = (index == 2 || index == 3) && mouse_player == int(index - 2) && mouse_players[index - 2];
+    const bool mouse_icon = (index == 2 || index == 3) && mouse_users[index - 2] && mouse_players[index - 2];
     Write(base, asset.global, mouse_icon ? mouse_players[index - 2] : sony && asset.sony ? asset.sony : asset.original);
   }
   // Inline font glyphs also draw the B badge on the shovel. Transparent

@@ -10,6 +10,10 @@ const SyntheticInputs<PPCContext> ModalInputs{
 } // namespace
 #include "../src/game/Dialog.cpp"
 #include "../src/native/b008_dialog.cpp"
+static_assert(pvz::game::DialogButtonY(100, 300, 24, 0, 24, 0, false) == 352);
+static_assert(pvz::game::DialogButtonY(100, 300, 24, 0, 24, 0, true) == 328);
+static_assert(pvz::game::DialogButtonY(100, 300, 24, 5, 24, 7, true) == 316);
+
 int main(int argc, char** argv) {
   return Run(argc, argv, 4);
 }

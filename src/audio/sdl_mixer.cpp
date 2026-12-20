@@ -1,6 +1,7 @@
 #include "audio/mixer_core.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -42,7 +43,7 @@ struct SdlBackendState {
   std::mutex sdl_mu;
   std::mutex name_mu;
   std::unordered_map<std::string, uint32_t> sound_ids_by_name;
-  bool initialized = false;
+  std::atomic_bool initialized{false};
   bool sdl_audio_opened = false;
   SDL_AudioStream* stream = nullptr;
 
@@ -580,7 +581,6 @@ void NativeAudioEngine::Initialize() {
   auto& b = GetBackend();
   std::lock_guard<std::mutex> lock(b.sdl_mu);
   if (b.initialized) return;
-  b.initialized = true;
 
   if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
     REXLOG_WARN("PvZ NativeAudio: SDL_InitSubSystem(AUDIO) failed: {}", SDL_GetError());
@@ -595,11 +595,15 @@ void NativeAudioEngine::Initialize() {
 
   b.stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec,
                                          AudioStreamCallback, &b);
-  if (!b.stream) {
-    REXLOG_WARN("PvZ NativeAudio: SDL_OpenAudioDeviceStream failed: {}", SDL_GetError());
+  if (!b.stream || !SDL_ResumeAudioStreamDevice(b.stream)) {
+    REXLOG_WARN("PvZ NativeAudio: unable to start SDL stream: {}", SDL_GetError());
+    if (b.stream) SDL_DestroyAudioStream(b.stream);
+    b.stream = nullptr;
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    b.sdl_audio_opened = false;
     return;
   }
-  SDL_ResumeAudioStreamDevice(b.stream);
+  b.initialized = true;
   REXLOG_INFO("PvZ NativeAudio: SDL3 audio stream initialized ({} Hz stereo f32)",
               MixerCore::kOutputSampleRate);
 }

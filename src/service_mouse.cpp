@@ -334,7 +334,7 @@ void pvz::ScrollService(PPCContext& ctx, uint8_t* b, uint32_t screen, int steps)
     auto* fn = vt == kHelpTextScreen ? sub_8219A210 : vt == kHouseMenu ? sub_8219D480 :
         rows ? sub_821B9618 : vt == kMailScreen ? sub_821BECE0 : sub_8228B5C0;
     const auto user = vt == kVSSetupMenu ?
-        (pvz::LocalPlayersActive() ? uint32_t(pvz::MouseUserIndex()) : Read(b, screen + 0x118)) : 0;
+        (pvz::LocalPlayersActive() ? uint32_t(pvz::DispatchMouseUser()) : Read(b, screen + 0x118)) : 0;
     if (vt != kVSSetupMenu || Read(b, screen + 0x114) == 1) {
       const int n = vt == kVSSetupMenu ? 1 : repeat;
       for (int i = 0; i < n; ++i)
@@ -364,7 +364,7 @@ void pvz::ScrollService(PPCContext& ctx, uint8_t* b, uint32_t screen, int steps)
 // the right button takes back a confirmation (native B) or returns the badge
 // to the middle. Leaving the screen stays on Back.
 static bool PickSideClick(PPCContext& ctx, uint8_t* b, uint32_t screen, pvz::Point p, int button, bool down) {
-  const auto user = pvz::LocalPlayersActive() ? uint32_t(std::max(0, pvz::MouseUserIndex())) : Read(b, screen + 0x118);
+  const auto user = pvz::LocalPlayersActive() ? uint32_t(std::max(0, pvz::DispatchMouseUser())) : Read(b, screen + 0x118);
   const uint32_t slot = user == Read(b, screen + 0x118) ? 0 : 1;
   const auto side = [&] { return int32_t(Read(b, screen + 0x120 + slot * 4)); };
   const auto ready = [&] { return b[screen + 0x128 + slot] != 0; };

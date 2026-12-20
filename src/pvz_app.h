@@ -133,7 +133,7 @@ class PvzApp : public rex::ReXApp {
     // the scale when the runtime is constructed after this.
     pvz::ApplyRenderScale();
     const bool force_import_preview = std::getenv("PVZ_TEST_IMPORT_DIALOG") != nullptr;
-    if ((!force_import_preview && std::filesystem::exists(defaults.game_data_root / "default.xex")) ||
+    if ((!force_import_preview && pvz::GameFilesReady(defaults.game_data_root)) ||
         !imgui_drawer()) {
       return defaults;
     }
@@ -160,7 +160,9 @@ class PvzApp : public rex::ReXApp {
   void OnPostSetup() override {
     // The SDK titles the window with the internal app name and its build stamp.
     if (window()) window()->SetTitle("Plants vs. Zombies - Console Edition");
-    if (pvz::render::IsPresentEnabled()) {
+    // Keep the SDK presenter attached on initialization failure.
+    auto* sink = pvz::render::GetNativeRenderSink();
+    if (pvz::render::IsPresentEnabled() && sink) {
       app_context().CallInUIThreadSynchronous([this] {
         auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
         auto* provider = graphics ? graphics->provider() : nullptr;
@@ -178,11 +180,8 @@ class PvzApp : public rex::ReXApp {
         REXLOG_INFO("T23 Stage B: attached native Presenter to window and ImGui stack");
       });
     }
-    // Pre-warm the native GPU backend (18 HLSL/SPIR-V shaders + common PSOs)
-    // and SDL3 audio stream before default.xex starts the XMV intro player.
-    if (pvz::render::IsNativeRenderActive()) {
-      (void)pvz::render::GetNativeRenderSink();
-    }
+    if (pvz::render::IsPresentEnabled() && !native_presenter_)
+      REXLOG_WARN("T23: native output unavailable, keeping SDK presenter and Xenos rendering");
     if (pvz::audio::IsNativeAudioEnabled()) {
       pvz::audio::NativeAudioEngine::Instance().Initialize();
     }

@@ -73,9 +73,10 @@ function Read-NativeCounters([string[]]$LogTexts, [string[]]$Names) {
     $result = [ordered]@{}
     foreach ($name in $Names) {
         $escaped = [regex]::Escape($name)
-        $rows = @(); $mismatches = 0
+        $rows = @(); $mismatches = 0; $activity = @()
         foreach ($text in $LogTexts) {
-        $markers = [regex]::Matches($text, "PvZ native $escaped summary[^\r\n]*", [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+            $activity += @([regex]::Matches($text, "PvZ native $escaped activity [^\r\n]*", 'IgnoreCase'))
+            $markers = [regex]::Matches($text, "PvZ native $escaped summary[^\r\n]*", [Text.RegularExpressions.RegexOptions]::IgnoreCase)
             foreach ($marker in $markers) {
                 if ($marker.Value -notmatch "^PvZ native $escaped summary reason (periodic|flush|replay_end) comparisons (\d+) errors (\d+)(?: callers \[([^\]]*)\] other (\d+):(\d+))?\s*$") {
                     throw "Malformed native counter: $($marker.Value)"
@@ -110,6 +111,13 @@ function Read-NativeCounters([string[]]$LogTexts, [string[]]$Names) {
         $ends = @($rows | Where-Object {$_.reason -eq 'replay_end'})
         if ($ends.Count -ne 1) { throw "Expected one exact replay_end counter for $name; got $($ends.Count)" }
         $last = $ends[0]
+        if ($activity.Count -ne 1 -or $activity[0].Value -notmatch "^PvZ native $escaped activity original (\d+) replacement (\d+) differential (\d+)\s*$") {
+            throw "Expected one activity breakdown for $name"
+        }
+        $original = [uint64]$Matches[1]; $replacement = [uint64]$Matches[2]; $differential = [uint64]$Matches[3]
+        if ($original + $replacement + $differential -ne $last.comparisons -or $last.errors -gt $differential) {
+            throw "Activity totals do not match journal for $name"
+        }
         foreach ($group in ($rows | Group-Object comparisons)) {
             if (@($group.Group.errors | Select-Object -Unique).Count -ne 1) { throw "Conflicting counters: $name" }
         }
@@ -119,6 +127,7 @@ function Read-NativeCounters([string[]]$LogTexts, [string[]]$Names) {
             $previousErrors = $row.errors
         }
         $result[$name] = [ordered]@{comparisons=$last.comparisons;errors=$last.errors;
+            original=$original;replacement=$replacement;differential=$differential;
             logged_mismatches=$mismatches;max_errors=($rows.errors | Measure-Object -Maximum).Maximum;
             callers=$last.callers;other=$last.other}
     }
@@ -183,14 +192,24 @@ if ($SelfTest) {
         $failed = $false; try { & $Action | Out-Null } catch { $failed = $true }; Assert $failed
     }
     $lines = @(
+        'PvZ native test activity original 0 replacement 0 differential 1501',
         'PvZ native test summary reason flush comparisons 1502 errors 1',
         'PvZ native test summary reason periodic comparisons 1000 errors 0',
         'PvZ native test mismatch call 1501 r3 0000 byte=08 native=01 original=00',
         'PvZ native test summary reason replay_end comparisons 1501 errors 1 callers [82120004:1000:0,82130008:500:1] other 1:0')
     $r = Read-NativeCounters $lines @('test')
     Assert ($r.test.comparisons -eq 1501 -and $r.test.errors -eq 1 -and $r.test.logged_mismatches -eq 1)
+    Assert ($r.test.differential -eq 1501 -and $r.test.original -eq 0)
+    $snapshot = 'PvZ native test summary reason replay_end comparisons 2 errors 0 callers [] other 2:0'
+    $observed = Read-NativeCounters @($snapshot,'PvZ native test activity original 2 replacement 0 differential 0') @('test')
+    Assert ($observed.test.original -eq 2 -and $observed.test.replacement -eq 0 -and $observed.test.differential -eq 0)
+    $native = Read-NativeCounters @($snapshot,'PvZ native test activity original 0 replacement 2 differential 0') @('test')
+    Assert ($native.test.original -eq 0 -and $native.test.replacement -eq 2 -and $native.test.differential -eq 0)
+    Reject { Read-NativeCounters @($snapshot) @('test') }
+    Reject { Read-NativeCounters @($snapshot,'PvZ native test activity original 1 replacement 0 differential 0') @('test') }
     Assert ($r.test.callers.Count -eq 2 -and $r.test.callers['82130008'].errors -eq 1 -and $r.test.other.comparisons -eq 1)
     $caseVariant = Read-NativeCounters @('PvZ native manager_824A60F0 mismatch call 1 r3 0000 byte=08 native=01 original=00',
+        'PvZ native manager_824A60F0 activity original 0 replacement 0 differential 1',
         'PvZ native manager_824A60F0 summary reason replay_end comparisons 1 errors 1 callers [825FB348:1:1] other 0:0') @('manager_824a60f0')
     Assert ($caseVariant['manager_824a60f0'].comparisons -eq 1 -and $caseVariant['manager_824a60f0'].logged_mismatches -eq 1)
     Reject { Read-NativeCounters @('PvZ native test summary reason replay_end comparisons 1 errors 2') @('test') }
@@ -213,7 +232,7 @@ if ($SelfTest) {
     Reject { Read-NativeCheckpoint (New-Object byte[] 56) }
     $merged = @(Merge-GameFlags @('--pvz_native_test_compare=false','--other=1','--pvz_native_test_compare=true'))
     Assert ($merged.Count -eq 2 -and $merged[0] -eq '--other=1' -and $merged[1] -eq '--pvz_native_test_compare=true')
-    $zero = Read-NativeCounters @('PvZ native test summary reason replay_end comparisons 0 errors 0 callers [] other 0:0') @('test')
+    $zero = Read-NativeCounters @('PvZ native test activity original 0 replacement 0 differential 0','PvZ native test summary reason replay_end comparisons 0 errors 0 callers [] other 0:0') @('test')
     Assert ($zero.test.comparisons -eq 0 -and $zero.test.callers.Count -eq 0)
     Reject { Read-NativeCounters @('PvZ native test summary reason replay_end comparisons 1 errors 0') @('test') }
     Reject { Read-NativeCounters @('PvZ native test summary reason replay_end comparisons 2 errors 0 callers [82120004:1:0] other 0:0') @('test') }
@@ -244,7 +263,7 @@ if ($SelfTest) {
     Assert (-not (Test-NegativeCounters $late $true))
     $late.replay_end_valid=$true;$late.comparisons=1;$late.errors=1;$late.max_errors=1;$late.logged_mismatches=1
     Assert (Test-NegativeCounters $late $false)
-    Write-Output 'native proof parser: 34 checks passed'
+    Write-Output 'native proof parser checks passed'
     exit 0
 }
 Set-Location (Split-Path $PSScriptRoot -Parent)
@@ -277,24 +296,24 @@ function Save-Summary {
     $md = @('# Native replacement proof', '', "Passed: $($summary.passed)", '', '| Criterion | Passed | Evidence |', '|---|---|---|')
     foreach ($c in $summary.criteria) { $md += "| $($c.name) | $($c.passed) | $($c.evidence | ConvertTo-Json -Compress -Depth 8) |" }
     if ($summary.Contains('functions')) {
-        $md += @('', '| Address | Function | Mode | Status | Coverage | Errors | Negative coverage | Negative errors |',
-            '|---|---|---|---|---:|---:|---:|---:|')
+        $md += @('', '| Address | Function | Mode | Status | Counted calls | Coverage | Errors | Negative coverage | Negative errors |',
+            '|---|---|---|---|---|---:|---:|---:|---:|')
         foreach ($name in $summary.functions.Keys) {
             $f = $summary.functions[$name]
-            $md += "| $($f.address) | $name | $($f.mode) | $($f.status) | $($f.coverage) | $($f.errors) | $($f.negative_coverage) | $($f.negative_errors) |"
+            $md += "| $($f.address) | $name | $($f.mode) | $($f.status) | $($f.coverage_kind) | $($f.coverage) | $($f.errors) | $($f.negative_coverage) | $($f.negative_errors) |"
         }
     }
-    $md += @('', '| Phase/case | Replacement | Comparisons at replay end | Errors |', '|---|---|---:|---:|')
+    $md += @('', '| Phase/case | Replacement | Original only | Replacement only | Differential | Errors |', '|---|---|---:|---:|---:|---:|')
     foreach ($phase in $summary.counters.Keys) {
         foreach ($case in $summary.counters[$phase].Keys) {
             foreach ($name in $summary.counters[$phase][$case].Keys) {
                 $c = $summary.counters[$phase][$case][$name]
-                $md += "| $phase/$case | $name | $($c.comparisons) | $($c.errors) |"
+                $md += "| $phase/$case | $name | $($c.original) | $($c.replacement) | $($c.differential) | $($c.errors) |"
             }
         }
     }
     $md += @('', 'Caller counts at replay_end are diagnostic; equality is not an acceptance threshold.', '',
-        '| Phase/case | Replacement | Caller LR | Comparisons | Errors |', '|---|---|---|---:|---:|')
+        '| Phase/case | Replacement | Caller LR | Calls | Errors |', '|---|---|---|---:|---:|')
     foreach ($phase in $summary.counters.Keys) {
         foreach ($case in $summary.counters[$phase].Keys) {
             foreach ($name in $summary.counters[$phase][$case].Keys) {
@@ -1147,22 +1166,29 @@ if ($Batch) {
         }
         foreach ($entry in $entries) {
             $name = $entry.flag; $f = $summary.functions[$name]
-            # Numeric zero is emitted only after a selected implementation was observed.
+            # Snapshot preflight reports reachability only. Full proof must
+            # exercise the replacement in the separate native run.
+            $snapshot = $entry.mode -eq 'SnapshotsOnly'
+            $source = if ($snapshot -and -not $CompareOnly) { 'native' } else { 'compare' }
+            $kind = if (-not $snapshot) { 'differential' }
+                    elseif ($CompareOnly -and -not $Discover) { 'original' }
+                    else { 'replacement' }
+            $f['coverage_kind'] = $kind
             $f.coverage=[uint64]0; $f.errors=[uint64]0
             if ($entry.mode -eq 'DeclaredOutputsOnly' -and -not $CompareOnly) {
                 $f.negative_coverage=[uint64]0; $f.negative_errors=[uint64]0
             }
             if (-not $SupplementalOnly) { foreach ($case in $Cases) {
-                $positive = $summary.counters.compare["$case-1"][$name]
-                $f.coverage += [uint64]$positive.comparisons; $f.errors += [uint64]$positive.errors
+                $positive = $summary.counters[$source]["$case-1"][$name]
+                $f.coverage += [uint64]$positive[$kind]; $f.errors += [uint64]$positive.errors
                 if ($entry.mode -eq 'DeclaredOutputsOnly' -and -not $CompareOnly) {
                     $control = $summary.counters.negative["$case-1"][$name]
                     $f.negative_coverage += [uint64]$control.comparisons; $f.negative_errors += [uint64]$control.errors
                 }
             } }
             foreach ($case in $extraCompared.runs.PSObject.Properties.Name) {
-                $positive = $summary.counters['compare-extra'][$case][$name]
-                $f.coverage += [uint64]$positive.comparisons; $f.errors += [uint64]$positive.errors
+                $positive = $summary.counters["$source-extra"][$case][$name]
+                $f.coverage += [uint64]$positive[$kind]; $f.errors += [uint64]$positive.errors
                 if ($entry.mode -eq 'DeclaredOutputsOnly' -and -not $CompareOnly) {
                     $control = $summary.counters['negative-extra'][$case][$name]
                     $f.negative_coverage += [uint64]$control.comparisons; $f.negative_errors += [uint64]$control.errors

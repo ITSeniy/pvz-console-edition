@@ -14,6 +14,7 @@ struct UnlockResult { bool full = false; std::string message; };
 void PostUnlockResult(UnlockResult result);
 void SetHostMenuOpen(bool open);
 bool HostMenuOpen();
+void ResetHostMenuButtons();
 bool RouteHostMenuButton(uint32_t button, uint32_t player);
 bool RouteHostMenuButtonUp(uint32_t button, uint32_t player);
 uint32_t TakeHostMenuButtons();

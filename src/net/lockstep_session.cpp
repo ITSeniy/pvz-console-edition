@@ -53,7 +53,7 @@ bool LockstepSession::Start(const SessionConfig& config, std::unique_ptr<INetTra
   remote_hashes_.clear();
   current_inputs_ = {};
   stats_ = {};
-  current_tick_ = 0;
+  current_tick_ = next_tick_ = 0;
   highest_remote_tick_ = 0;
   has_remote_tick_ = false;
   last_sent_newest_tick_ = 0;
@@ -175,22 +175,24 @@ void LockstepSession::SendTickWindow(uint32_t newest_tick) {
   pkt.player_slot = local_slot_;
   pkt.ack_tick = has_remote_tick_ ? highest_remote_tick_ : 0u;
 
-  uint32_t actual_base = base_tick;
-  bool found_first = false;
-  for (uint32_t t = base_tick; t <= newest_tick; ++t) {
+  for (uint32_t t = newest_tick;; --t) {
     const auto* item = local_buf_.Get(t);
-    if (!item) continue;
-    if (!found_first) {
-      actual_base = t;
-      found_first = true;
-    }
+    if (!item) break;
+    pkt.base_tick = t;
     pkt.inputs.push_back(*item);
+    if (t == base_tick || pkt.inputs.size() >= window) break;
   }
-  if (!found_first) return;
-  pkt.base_tick = actual_base;
-
-  const auto bytes = SerializeTickInput(pkt);
-  SendPacket(bytes, /*is_tick_input=*/true);
+  if (pkt.inputs.empty()) return;
+  std::reverse(pkt.inputs.begin(), pkt.inputs.end());
+  const size_t overhead = RelayEnabled() ? 6 + config_.relay_token.size() : 0;
+  // Preserve the entire resend window even during sustained dual mouse input.
+  while (!pkt.inputs.empty()) {
+    size_t remaining = 0;
+    const auto bytes = SerializeTickInput(pkt, overhead, &remaining);
+    if (bytes.empty()) return;
+    SendPacket(bytes, /*is_tick_input=*/true);
+    pkt.inputs.resize(remaining);
+  }
   last_sent_newest_tick_ = newest_tick;
   has_sent_tick_ = true;
 }
@@ -221,6 +223,12 @@ void LockstepSession::PollOnce(int poll_timeout_ms) {
   }
 
   const auto now = Clock::now();
+  if (state_ == SessionState::Handshake && config_.role == NetRole::Client &&
+      config_.handshake_timeout_ms && now - start_time_ >= std::chrono::milliseconds(config_.handshake_timeout_ms)) {
+    Log(2, "PvZ net handshake timed out");
+    state_ = SessionState::Disconnected;
+    return;
+  }
   if (state_ == SessionState::Handshake && config_.role == NetRole::Client &&
       transport_->IsReadyToSend()) {
     if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_hello_time_).count() >=
@@ -330,7 +338,8 @@ bool LockstepSession::BeginTick(uint32_t tick, const NetGamepadState& local_pad,
   // Drain any packets already queued.
   DrainIncoming();
 
-  auto last_resend = Clock::now();
+  const auto wait_start = Clock::now();
+  auto last_resend = wait_start;
   bool stalled = false;
   while (!remote_buf_.Has(tick)) {
     if (stop_flag && stop_flag->load(std::memory_order_relaxed)) {
@@ -365,7 +374,7 @@ bool LockstepSession::BeginTick(uint32_t tick, const NetGamepadState& local_pad,
         (!has_remote_tick_ && config_.initial_tick_timeout_ms > 0u)
             ? config_.initial_tick_timeout_ms
             : config_.disconnect_timeout_ms;
-    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_recv_time_).count() >=
+    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - wait_start).count() >=
         static_cast<int64_t>(effective_timeout_ms)) {
       Log(1, "PvZ net peer timed out after " + std::to_string(effective_timeout_ms) +
                  " ms at tick " + std::to_string(tick) + "; transitioning to Disconnected");
@@ -383,6 +392,7 @@ bool LockstepSession::BeginTick(uint32_t tick, const NetGamepadState& local_pad,
   }
 
   current_tick_ = tick;
+  next_tick_ = tick + 1;
   current_inputs_[local_slot_] = *local_entry;
   current_inputs_[remote_slot_] = *remote_entry;
   return true;

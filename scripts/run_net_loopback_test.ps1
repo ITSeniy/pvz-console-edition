@@ -1,20 +1,21 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'coop', 'versus', 'dualmouse', 'diffprofile', 'relay', 'desync')]
+    [ValidateSet('all', 'coop', 'versus', 'dualmouse', 'diffprofile', 'relay', 'desync', 'profileguard')]
     [string]$Scenario = 'all',
     [uint32]$Delay = 3,
     [uint32]$HashInterval = 1,
-    [int]$TimeoutSeconds = 120
+    [int]$TimeoutSeconds = 120,
+    [string]$BuildDirectory = 'build'
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-$exe = [System.IO.Path]::GetFullPath('build/pvz-console-edition.exe')
+$exe = [System.IO.Path]::GetFullPath((Join-Path $BuildDirectory 'pvz-console-edition.exe'))
 if (-not (Test-Path -LiteralPath $exe)) {
     throw "Missing executable: $exe. Run build.bat first."
 }
-$relayExe = [System.IO.Path]::GetFullPath('build/pvz-udp-relay.exe')
+$relayExe = [System.IO.Path]::GetFullPath((Join-Path $BuildDirectory 'pvz-udp-relay.exe'))
 $baselineUser = [System.IO.Path]::GetFullPath('runtime-data/zen-shop-probe-user')
 if (-not (Test-Path -LiteralPath $baselineUser)) {
     throw "Missing baseline profile: $baselineUser"
@@ -22,6 +23,15 @@ if (-not (Test-Path -LiteralPath $baselineUser)) {
 
 $runRoot = Join-Path (Get-Location) ('runtime-data/net-loopback/' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $runRoot -Force | Out-Null
+
+function Get-ClientSaveSnapshot([string]$Directory) {
+    Get-ChildItem -LiteralPath $Directory -Recurse -File |
+        Where-Object { $_.Name -match '^(game_\d+\.dat|63E83FF[DEF]|__thumbnail\.png|pvz_savegame\.dat\.header)$' } |
+        Sort-Object FullName | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName).Hash
+            "$($_.FullName) $($_.LastWriteTimeUtc.Ticks) $hash"
+        }
+}
 
 function Invoke-LoopbackScenario {
     param(
@@ -72,10 +82,17 @@ function Invoke-LoopbackScenario {
         "--pvz_replay_frame_locked=true",
         "--pvz_replay_controller=true",
         "--pvz_deterministic_seed=42",
-        "--pvz_deterministic_clock=1792195200",
-        "--pvz_state_frames=$StateFrames"
+        "--pvz_deterministic_clock=1792195200"
     )
 
+    $clientFrames = $StateFrames
+    if ($Name -eq 'profileguard') {
+        $clientFrames = 1650
+        $before = @(Get-ClientSaveSnapshot $clientUser)
+        if ($before.Count -lt 3) { throw 'Profile protection requires a populated test profile' }
+        $commonArgs += '--pvz_input_trace=true'
+    }
+    if ($Name -eq 'dualmouse') { $commonArgs += '--pvz_input_trace=true' }
     $relayProc = $null
     if ($RelayPort -gt 0) {
         if (-not (Test-Path -LiteralPath $relayExe)) {
@@ -89,10 +106,12 @@ function Invoke-LoopbackScenario {
 
     $hostArgs = @(
         "--user_data_root=$hostUser",
+        "--cache_root=$dir/host-cache",
         "--log_file=$hostLog",
         "--pvz_net_host=$Port",
         "--pvz_net_desync_dump=$hostDesyncDump",
         "--pvz_input_replay=$([System.IO.Path]::GetFullPath($ReplayP1))",
+        "--pvz_state_frames=$StateFrames",
         "--pvz_state_dump=$hostState"
     ) + $commonArgs
     if ($HostMutateFrame -gt 0) {
@@ -102,17 +121,19 @@ function Invoke-LoopbackScenario {
     $joinArg = if ($RelayPort -gt 0) { "--pvz_net_join=relay" } else { "--pvz_net_join=127.0.0.1:$Port" }
     $clientArgs = @(
         "--user_data_root=$clientUser",
+        "--cache_root=$dir/client-cache",
         "--log_file=$clientLog",
         $joinArg,
         "--pvz_net_desync_dump=$clientDesyncDump",
         "--pvz_input_replay=$([System.IO.Path]::GetFullPath($ReplayP2))",
+        "--pvz_state_frames=$clientFrames",
         "--pvz_state_dump=$clientState"
     ) + $commonArgs
 
     try {
-        $hostProc = Start-Process -FilePath $exe -ArgumentList $hostArgs -PassThru
+        $hostProc = Start-Process -FilePath $exe -ArgumentList $hostArgs -PassThru -WindowStyle Hidden
         Start-Sleep -Milliseconds 350
-        $clientProc = Start-Process -FilePath $exe -ArgumentList $clientArgs -PassThru
+        $clientProc = Start-Process -FilePath $exe -ArgumentList $clientArgs -PassThru -WindowStyle Hidden
 
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
         while ((-not $hostProc.HasExited -or -not $clientProc.HasExited) -and (Get-Date) -lt $deadline) {
@@ -184,6 +205,42 @@ function Invoke-LoopbackScenario {
     if ($hostText -match 'PvZ net desync at tick' -or $clientText -match 'PvZ net desync at tick') {
         throw "Scenario '$Name' failed: desync detected in logs!"
     }
+    if ($Name -eq 'profileguard') {
+        # The host leaves early. The client continues long enough to trigger
+        # the usual profile write when closing Settings after the disconnect.
+        $offset = 0
+        foreach ($marker in 'net applied host profile blobs', 'guest profile still active',
+                            'input screen LawnDialog', 'input screen MainMenu', 'input screen SettingsDialog',
+                            'dialog activate button 3', 'input screen MainMenu') {
+            $offset = $clientText.IndexOf($marker, $offset)
+            if ($offset -lt 0) { throw "Missing profile protection step: $marker" }
+            $offset += $marker.Length
+        }
+        $after = @(Get-ClientSaveSnapshot $clientUser)
+        if ($clientText.Contains('native I/O profile write ok') -or (Compare-Object $before $after)) {
+            throw 'Client profile or saved game changed while using host data'
+        }
+        Write-Host "  PASS: $($before.Count) client files unchanged after disconnect and Settings"
+        return [ordered]@{scenario=$Name;passed=$true;host_exit=$hostExit;client_exit=$clientExit;
+                         files_checked=$before.Count;host_summary=$hostSummary;client_summary=$clientSummary;dir=$dir}
+    }
+    if ($Name -eq 'dualmouse') {
+        foreach ($marker in 'VS pick side click user 0 target 1 side -1 -> 1',
+                            'VS pick side click user 1 target 0 side -1 -> 0',
+                            'phase 2 sides 1,0 ready 1,1') {
+            if (-not $hostText.Contains($marker) -or -not $clientText.Contains($marker)) {
+                throw "Missing VS side selection on host or client: $marker"
+            }
+        }
+        # Identical state dumps can also mean both peers dropped both clicks.
+        foreach ($click in '0 user 0 point 720,300','0 user 0 point 690,420',
+                           '1 user 1 point 360,260','1 user 1 point 460,380') {
+            $marker = "PvZ net mouse dispatch slot $click"
+            if (-not $hostText.Contains($marker) -or -not $clientText.Contains($marker)) {
+                throw "Missing dual mouse event on host or client: $marker"
+            }
+        }
+    }
     if ($RelayPort -gt 0 -and ($hostSummary -notmatch 'relay=true' -or $clientSummary -notmatch 'relay=true')) {
         throw "Scenario '$Name' failed: relay=true not confirmed in summaries!"
     }
@@ -192,7 +249,7 @@ function Invoke-LoopbackScenario {
             throw "Scenario '$Name' failed: client did not apply host profile blobs!"
         }
         $clientSaveFiles = Get-ChildItem -LiteralPath $clientUser -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match '^(game_0\.dat|63E83FF[DEF])$' }
+            Where-Object { $_.Name -match '^(game_\d+\.dat|63E83FF[DEF])$' }
         if ($clientSaveFiles.Count -gt 0) {
             throw "Scenario '$Name' failed: client disk save/profile was created/overwritten during network session!"
         }
@@ -204,6 +261,9 @@ function Invoke-LoopbackScenario {
     $compare = Get-Content $compareOut -Raw | ConvertFrom-Json
     if ($compareExit -ne 0 -or -not $compare.equal -or $compare.differing_frames -ne 0) {
         throw "Scenario '$Name' state dumps diverged! First diff: $($compare.first_difference | ConvertTo-Json -Compress)"
+    }
+    if ($Name -eq 'dualmouse' -and [int]$compare.a.playing_modes.'76' -le 0) {
+        throw 'Dual mouse test stopped before active VS gameplay'
     }
     if ($compare.a.board_frames -le 0) {
         throw "Scenario '$Name' never reached Board (board_frames=$($compare.a.board_frames))!"
@@ -243,7 +303,7 @@ if ($Scenario -eq 'all' -or $Scenario -eq 'dualmouse') {
     $results += Invoke-LoopbackScenario -Name 'dualmouse' -Port 27118 `
         -ReplayP1 'tests/replays/net_loopback_dualmouse_p1.csv' `
         -ReplayP2 'tests/replays/net_loopback_dualmouse_p2.csv' `
-        -StateFrames 3600
+        -StateFrames 4400
 }
 if ($Scenario -eq 'all' -or $Scenario -eq 'diffprofile') {
     $results += Invoke-LoopbackScenario -Name 'diffprofile' -Port 27119 `
@@ -262,6 +322,10 @@ if ($Scenario -eq 'all' -or $Scenario -eq 'desync') {
         -ReplayP1 'tests/replays/net_loopback_vs_p1.csv' `
         -ReplayP2 'tests/replays/net_loopback_vs_p2.csv' `
         -StateFrames 3600 -HostMutateFrame 3000 -ExpectDesync $true
+}
+
+if ($Scenario -eq 'all' -or $Scenario -eq 'profileguard') {
+    $results += Invoke-LoopbackScenario -Name 'profileguard' -Port 27371 -StateFrames 180 -ReplayP1 'tests/replays/net_loopback_profileguard_host.csv' -ReplayP2 'tests/replays/net_loopback_profileguard_client.csv'
 }
 
 $reportPath = Join-Path $runRoot 'summary.json'

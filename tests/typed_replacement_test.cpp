@@ -107,6 +107,17 @@ int main() {
     write_be32(0x2000, 0x3000);       // ChildWidget::vtable
     write_be32(0x3010, 0x82112233u);  // slot 0x10
 
+    {
+      PPCContext ctx{};
+      for (uint32_t i = 0; i < 3; ++i) {
+        write_be32(0x8000 + 0x50 + i * 8, 0xDEADBEEF);
+        write_be32(0x8000 + 0x54 + i * 8, i + 1);
+      }
+      for (uint32_t i = 0; i < 3; ++i)
+        Require(pvz::native::detail::UnmarshalArg<uint32_t>(ctx, mem.data(), 0x8000, 8 + i) == i + 1,
+                "PPC stack argument stride");
+    }
+
     // Set up TestDialog at 0x1000
     write_be32(0x1004, 0x2000); // yes_button = 0x2000
     write_be32(0x1008, 0x0000); // no_button = nullptr

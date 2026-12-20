@@ -61,20 +61,20 @@ void Dialog::SetLinesFont(Font* font) {
   body_font = font->Duplicate(sites.set_body_font_dup);
 }
 
-// Xbox body 824A8140; PC schema: Dialog::RemovedFromManager
-void Dialog::RemovedFromManager(WidgetManager* mgr) {
-  const auto& sites = detail::Sites();
-  widget.RemovedFromManagerBase(mgr, sites.removed_base);
-  if (auto* yes = yes_button.get()) mgr->RemoveWidget(&yes->widget, sites.removed_yes);
-  if (auto* no = no_button.get()) mgr->RemoveWidget(&no->widget, sites.removed_no);
-}
-
-// Xbox body 824A81A0; PC schema: Dialog::AddedToManager
+// Xbox body 824A8140; PC schema: Dialog::AddedToManager
 void Dialog::AddedToManager(WidgetManager* mgr) {
   const auto& sites = detail::Sites();
   widget.AddedToManagerBase(mgr, sites.added_base);
   if (auto* yes = yes_button.get()) mgr->AddWidget(&yes->widget, sites.added_yes);
   if (auto* no = no_button.get()) mgr->AddWidget(&no->widget, sites.added_no);
+}
+
+// Xbox body 824A81A0; PC schema: Dialog::RemovedFromManager
+void Dialog::RemovedFromManager(WidgetManager* mgr) {
+  const auto& sites = detail::Sites();
+  widget.RemovedFromManagerBase(mgr, sites.removed_base);
+  if (auto* yes = yes_button.get()) mgr->RemoveWidget(&yes->widget, sites.removed_yes);
+  if (auto* no = no_button.get()) mgr->RemoveWidget(&no->widget, sites.removed_no);
 }
 
 // Xbox body 824A8200; PC schema: Dialog::OrderInManagerChanged
@@ -115,11 +115,9 @@ void Dialog::Resize(int32_t x_pos, int32_t y_pos, int32_t w, int32_t h) {
                         int32_t(background_insets.values[0]) + int32_t(content_insets.values[0]) +
                         int32_t(button_spacing);
   const int32_t btn_h = int32_t(button_height);
-  const int32_t btn_y = pair
-      ? int32_t(widget.y) + int32_t(widget.height) + int32_t(content_insets.values[3]) +
-            2 * btn_h - int32_t(background_insets.values[3]) - int32_t(button_spacing)
-      : int32_t(widget.y) + int32_t(content_insets.values[3]) - int32_t(widget.height) -
-            int32_t(background_insets.values[3]) - btn_h;
+  const int32_t btn_y = DialogButtonY(int32_t(widget.y), int32_t(widget.height),
+      int32_t(content_insets.values[3]), int32_t(background_insets.values[3]),
+      btn_h, int32_t(button_spacing), pair);
 
   yes->widget.ResizeVirtual(btn_x, btn_y, btn_width, btn_h,
                             pair ? sites.resize_yes_pair : sites.resize_yes_single);

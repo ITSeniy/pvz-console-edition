@@ -6,6 +6,7 @@ namespace pvz {
 struct GameEdition {
   bool full = false;
   std::string reason;
+  bool receipt_written = false;
 };
 // This validates content plus an ownership declaration, not an Xbox license.
 GameEdition EvaluateGameEdition(const std::filesystem::path& game_data_root, bool test_unlock = false);
@@ -20,6 +21,7 @@ struct PackageCheck {
   bool disc = false;
 };
 PackageCheck InspectGamePackage(const std::filesystem::path& package);
+bool GameFilesReady(const std::filesystem::path& game_data_root);
 // First-run import: checks the package, then extracts all of its files into
 // game_data_root. Nothing is written for an unsupported or damaged package.
 PackageCheck ImportGamePackage(const std::filesystem::path& package, const std::filesystem::path& game_data_root);

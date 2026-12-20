@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
     const auto recorded = pvz::RecordFullEdition(root, std::string(64, 'b'));
     if (!recorded.full) throw std::runtime_error("In-game unlock receipt: " + recorded.reason);
     std::cout << "In-game unlock receipt enables Full: passed\n";
-    if (argc == 3 && std::filesystem::exists(argv[2])) {
+    if (argc >= 3 && std::filesystem::exists(argv[2])) {
       const auto package = pvz::InspectGamePackage(argv[2]);
       if (!package.ok || package.package_sha256.size() != 64)
         throw std::runtime_error("Supported XBLA package rejected: " + package.error);
@@ -75,10 +75,21 @@ int main(int argc, char** argv) {
       } import_cleanup{imported};
       if (pvz::ImportGamePackage(root / "not-a-package.bin", imported).ok || std::filesystem::exists(imported / "default.xex"))
         throw std::runtime_error("Rejected package wrote game files");
+      std::filesystem::create_directories(imported / "main.pak");
+      if (pvz::ImportGamePackage(argv[2], imported).ok ||
+          std::filesystem::exists(imported / "default.xex") || pvz::GameFilesReady(imported))
+        throw std::runtime_error("Partial import was published");
+      std::filesystem::remove(imported / "main.pak");
       const auto extracted = pvz::ImportGamePackage(argv[2], imported);
       if (!extracted.ok || extracted.package_sha256 != package.package_sha256)
         throw std::runtime_error("First-run import failed: " + extracted.error);
-      if (pvz::RecordImport(imported, extracted.package_sha256, false).full ||
+      if (!pvz::GameFilesReady(imported)) throw std::runtime_error("Missing or damaged content");
+      std::filesystem::create_directory(imported / ".pvz-import.toml");
+      if (pvz::RecordImport(imported, extracted.package_sha256, false).receipt_written)
+        throw std::runtime_error("Failed Trial receipt reported as successful");
+      std::filesystem::remove(imported / ".pvz-import.toml");
+      const auto trial = pvz::RecordImport(imported, extracted.package_sha256, false);
+      if (trial.full || !trial.receipt_written ||
           pvz::ImportedPackageSha256(imported) != extracted.package_sha256)
         throw std::runtime_error("Trial answer did not record a trial import");
       if (!pvz::RecordImport(imported, pvz::ImportedPackageSha256(imported), true).full)

@@ -1,5 +1,6 @@
 #include "net_lobby_ui.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -38,11 +39,13 @@ NetLobbyDialog::~NetLobbyDialog() {
 }
 
 void NetLobbyDialog::Show() {
+  local_address_ = LocalAddressText(host_port_);
   visible_ = true;
   error_.clear();
 }
 
 void NetLobbyDialog::Hide() {
+  lookup_.Cancel();
   visible_ = false;
   if (discovery_) discovery_->Stop();
 }
@@ -54,11 +57,78 @@ void NetLobbyDialog::Toggle() {
 
 bool NetLobbyDialog::SessionActive() { return pvz::net::IsSessionActive(); }
 
+void NetLobbyDialog::BeginLookup(Operation operation) {
+  if (lookup_.Pending()) return;
+  error_.clear();
+  operation_ = operation;
+  if (operation == Operation::Stun) {
+    public_endpoint_.clear();
+    stun_result_text_.clear();
+  } else if (use_relay_ && !relay_room_buf_[0]) {
+    error_ = "Relay requires a room code";
+    return;
+  } else if (operation == Operation::Host && !use_relay_) {
+    StartUdp(true, {});
+    return;
+  }
+  try {
+    if (operation == Operation::Stun) lookup_.Start(stun_server_buf_, host_port_);
+    else lookup_.Start(use_relay_ ? relay_endpoint_buf_ : manual_endpoint_buf_);
+  } catch (const std::exception& e) {
+    error_ = e.what();
+  }
+}
+
+void NetLobbyDialog::PollLookup() {
+  const auto result = lookup_.Poll();
+  if (!result) return;
+  if (!result->error.empty()) {
+    error_ = result->error;
+  } else if (operation_ == Operation::Stun) {
+    public_endpoint_ = pvz::net::FormatEndpoint(result->endpoint);
+    stun_result_text_ = "Public endpoint: " + public_endpoint_;
+  } else {
+    StartUdp(operation_ == Operation::Host, result->endpoint);
+  }
+}
+
+void NetLobbyDialog::StartUdp(bool host, pvz::net::Endpoint endpoint) {
+  auto cfg = pvz::net::BuildSessionConfig(false);
+  cfg.role = host ? pvz::net::NetRole::Host : pvz::net::NetRole::Client;
+  if (host) {
+    cfg.host_port = host_port_;
+    cfg.input_delay = static_cast<uint8_t>(host_delay_);
+  } else {
+    cfg.local_bind_port = static_cast<uint16_t>(local_bind_port_);
+  }
+  if (use_relay_) {
+    cfg.relay_endpoint = endpoint;
+    cfg.relay_token = relay_room_buf_;
+  } else if (!host) {
+    cfg.remote_endpoint = endpoint;
+  }
+  if (!pvz::net::StartSessionAsync(cfg, &error_)) {
+    if (error_.empty()) error_ = "Session start failed, see log";
+    return;
+  }
+  if (host && !use_relay_) {
+    advertiser_ = std::make_unique<pvz::net::LanAdvertiser>();
+    std::string err;
+    if (!advertiser_->Start(host_port_, host_name_buf_, pvz::net::GetDiscoveryPort(), &err)) {
+      REXLOG_WARN("PvZ net lobby: LAN advertise failed: {}", err);
+      advertiser_.reset();
+    }
+  }
+}
+
 void NetLobbyDialog::OnDraw(ImGuiIO& io) {
   (void)io;
   if (ImGui::IsKeyPressed(ImGuiKey_F9, false)) {
     Toggle();
   }
+
+  if (!visible_) lookup_.Cancel();
+  PollLookup();
 
   // Always poll pending async handshake & LAN advertiser even if lobby window was closed.
   if (pvz::net::IsHandshakePending()) {
@@ -118,7 +188,7 @@ void NetLobbyDialog::OnDraw(ImGuiIO& io) {
     ImGui::Text("Session time: %.1f s", now - session_started_);
     ImGui::Separator();
     if (ImGui::Button("Disconnect")) {
-      pvz::net::Shutdown();
+      pvz::net::RequestDisconnect();
       was_active_ = false;
     }
     ImGui::SameLine();
@@ -155,7 +225,7 @@ void NetLobbyDialog::OnDraw(ImGuiIO& io) {
       ImGui::Text("%s", is_host ? "Hosting — waiting for peer to connect..."
                                 : "Connecting to host...");
       if (is_host) {
-        ImGui::Text("Local address: %s", LocalAddressText(host_port_).c_str());
+        ImGui::Text("Local address: %s", local_address_.c_str());
         if (!public_endpoint_.empty()) {
           ImGui::Text("Public STUN address: %s", public_endpoint_.c_str());
         }
@@ -179,6 +249,16 @@ void NetLobbyDialog::OnDraw(ImGuiIO& io) {
     return;
   }
 
+  if (lookup_.Pending()) {
+    if (lookup_.Cancelled()) ImGui::TextUnformatted("Cancelling lookup...");
+    else {
+      ImGui::TextUnformatted(operation_ == Operation::Stun ? "Querying STUN..." : "Resolving address...");
+      if (ImGui::Button("Cancel")) lookup_.Cancel();
+    }
+    ImGui::End();
+    return;
+  }
+
   // 3. Setup tabs (Host / Join).
   if (ImGui::BeginTabBar("net_lobby_tabs")) {
     if (ImGui::BeginTabItem("Host")) {
@@ -186,33 +266,25 @@ void NetLobbyDialog::OnDraw(ImGuiIO& io) {
       int port = host_port_;
       if (ImGui::InputInt("UDP port", &port) && port > 0 && port <= 65535) {
         host_port_ = static_cast<uint16_t>(port);
+        local_address_ = LocalAddressText(host_port_);
+        public_endpoint_.clear();
+        stun_result_text_.clear();
       }
       ImGui::SliderInt("Input delay (ticks)", &host_delay_, 1, 12);
-      ImGui::Text("Local address: %s", LocalAddressText(host_port_).c_str());
+      ImGui::Text("Local address: %s", local_address_.c_str());
 
       ImGui::Separator();
-      ImGui::Checkbox("Use STUN (show public IP)", &use_stun_);
+      if (ImGui::Checkbox("Use STUN (show public IP)", &use_stun_)) {
+        public_endpoint_.clear();
+        stun_result_text_.clear();
+      }
       if (use_stun_) {
-        ImGui::InputText("STUN server", stun_server_buf_, sizeof(stun_server_buf_));
+        if (ImGui::InputText("STUN server", stun_server_buf_, sizeof(stun_server_buf_))) {
+          public_endpoint_.clear();
+          stun_result_text_.clear();
+        }
         if (ImGui::Button("Query STUN")) {
-          const auto stun_ep = pvz::net::ResolveEndpoint(stun_server_buf_);
-          if (!stun_ep) {
-            stun_result_text_ = "Failed to resolve STUN server";
-          } else {
-            pvz::net::UdpSocket probe;
-            std::string bind_err;
-            if (!probe.Bind(host_port_, &bind_err)) {
-              stun_result_text_ = "Bind failed: " + bind_err;
-            } else {
-              const auto res = pvz::net::StunQuery(probe, *stun_ep);
-              if (res.ok) {
-                public_endpoint_ = pvz::net::FormatEndpoint(res.mapped);
-                stun_result_text_ = "Public endpoint: " + public_endpoint_;
-              } else {
-                stun_result_text_ = "STUN failed: " + res.error;
-              }
-            }
-          }
+          BeginLookup(Operation::Stun);
         }
         if (!stun_result_text_.empty()) {
           ImGui::TextWrapped("%s", stun_result_text_.c_str());
@@ -226,34 +298,7 @@ void NetLobbyDialog::OnDraw(ImGuiIO& io) {
       }
 
       if (ImGui::Button("Start hosting")) {
-        error_.clear();
-        auto cfg = pvz::net::BuildSessionConfig();
-        cfg.role = pvz::net::NetRole::Host;
-        cfg.host_port = host_port_;
-        cfg.input_delay = static_cast<uint8_t>(host_delay_);
-        if (use_relay_) {
-          const auto relay = pvz::net::ResolveEndpoint(relay_endpoint_buf_);
-          if (!relay || relay_room_buf_[0] == '\0') {
-            error_ = "Relay requires a valid host:port and a room code";
-          } else {
-            cfg.relay_endpoint = *relay;
-            cfg.relay_token = relay_room_buf_;
-          }
-        }
-        if (error_.empty()) {
-          std::string err;
-          if (pvz::net::StartSessionAsync(cfg, &err)) {
-            advertiser_ = std::make_unique<pvz::net::LanAdvertiser>();
-            std::string adv_err;
-            const uint16_t disc_port = pvz::net::GetDiscoveryPort();
-            if (!advertiser_->Start(host_port_, host_name_buf_, disc_port, &adv_err)) {
-              REXLOG_WARN("PvZ net lobby: LAN advertise failed: {}", adv_err);
-              advertiser_.reset();
-            }
-          } else {
-            error_ = err.empty() ? "Hosting failed, see log" : err;
-          }
-        }
+        BeginLookup(Operation::Host);
       }
       ImGui::EndTabItem();
     }
@@ -268,7 +313,7 @@ void NetLobbyDialog::OnDraw(ImGuiIO& io) {
           error_ = "LAN discovery bind failed: " + bind_err;
         }
         if (discovery_->IsRunning()) {
-          games_ = discovery_->Poll(50);
+          games_ = discovery_->Poll(0);
         }
       }
       if (discovery_ && discovery_->IsRunning()) {
@@ -295,14 +340,8 @@ void NetLobbyDialog::OnDraw(ImGuiIO& io) {
       }
 
       ImGui::InputText("Host (host:port)", manual_endpoint_buf_, sizeof(manual_endpoint_buf_));
-      ImGui::Checkbox("Use STUN + hole punching", &use_stun_);
-      if (use_stun_) {
-        ImGui::InputText("STUN server##join", stun_server_buf_, sizeof(stun_server_buf_));
-        ImGui::InputText("Peer public (ip:port)", punch_endpoint_buf_, sizeof(punch_endpoint_buf_));
-        ImGui::InputInt("Local bind port (0=auto)", &local_bind_port_);
-        if (local_bind_port_ < 0) local_bind_port_ = 0;
-        if (local_bind_port_ > 65535) local_bind_port_ = 65535;
-      }
+      ImGui::InputInt("Local bind port (0=auto)", &local_bind_port_);
+      local_bind_port_ = std::clamp(local_bind_port_, 0, 65535);
 
       ImGui::Checkbox("Play via UDP relay##join", &use_relay_);
       if (use_relay_) {
@@ -312,35 +351,7 @@ void NetLobbyDialog::OnDraw(ImGuiIO& io) {
       }
 
       if (ImGui::Button("Connect")) {
-        error_.clear();
-        auto cfg = pvz::net::BuildSessionConfig();
-        cfg.role = pvz::net::NetRole::Client;
-        cfg.local_bind_port = static_cast<uint16_t>(local_bind_port_);
-        if (use_relay_) {
-          const auto relay = pvz::net::ResolveEndpoint(relay_endpoint_buf_);
-          if (!relay || relay_room_buf_[0] == '\0') {
-            error_ = "Relay requires a valid host:port and a room code";
-          } else {
-            cfg.relay_endpoint = *relay;
-            cfg.relay_token = relay_room_buf_;
-          }
-        } else {
-          const char* target =
-              (use_stun_ && punch_endpoint_buf_[0] != '\0') ? punch_endpoint_buf_
-                                                            : manual_endpoint_buf_;
-          const auto ep = pvz::net::ResolveEndpoint(target);
-          if (!ep) {
-            error_ = "Invalid host endpoint (use ip:port or hostname:port)";
-          } else {
-            cfg.remote_endpoint = *ep;
-          }
-        }
-        if (error_.empty()) {
-          std::string err;
-          if (!pvz::net::StartSessionAsync(cfg, &err)) {
-            error_ = err.empty() ? "Connect failed, see log" : err;
-          }
-        }
+        BeginLookup(Operation::Join);
       }
       ImGui::EndTabItem();
     }

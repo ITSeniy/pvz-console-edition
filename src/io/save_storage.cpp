@@ -1,6 +1,7 @@
 #include "io/save_storage.h"
 
 #include "portable_hash.h"
+#include "io/file_batch.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -128,11 +129,19 @@ bool SaveStorage::ReadProfileSetting(uint32_t setting_id,
 
 bool SaveStorage::WriteProfileSetting(uint32_t setting_id,
                                       std::span<const uint8_t> bytes) const {
-  const std::string rel = "584109FF/profile/User/" + FormatSettingIdHex(setting_id);
-  auto existing = vfs_.ResolveCaseInsensitive(vfs_.UserDataRoot(), rel);
-  const auto target = existing ? *existing : ProfileSettingWritePath(setting_id);
-  const bool ok = AssetVfs::WriteHostFileAtomic(target, bytes.data(), bytes.size());
-  if (ok) const_cast<AssetVfs&>(vfs_).InvalidateDirectoryCache();
+  const ProfileBlock block{setting_id, bytes};
+  return WriteProfileSettings({&block, 1});
+}
+
+bool SaveStorage::WriteProfileSettings(std::span<const ProfileBlock> blocks) const {
+  FileBatch batch;
+  for (const auto& [id, bytes] : blocks) {
+    const auto rel = "584109FF/profile/User/" + FormatSettingIdHex(id);
+    auto existing = vfs_.ResolveCaseInsensitive(vfs_.UserDataRoot(), rel);
+    if (!batch.Stage(existing.value_or(ProfileSettingWritePath(id)), bytes.data(), bytes.size())) return false;
+  }
+  const bool ok = batch.Commit();
+  const_cast<AssetVfs&>(vfs_).InvalidateDirectoryCache();
   return ok;
 }
 
@@ -150,22 +159,12 @@ bool SaveStorage::WriteSaveGame(std::span<const uint8_t> payload,
   }
 
   const auto save_path = SaveFileWritePath(save_file_name);
-  if (!AssetVfs::WriteHostFileAtomic(save_path, save_file.data(), save_file.size())) {
-    return false;
-  }
-
-  if (!thumbnail_bytes.empty()) {
-    if (!AssetVfs::WriteHostFileAtomic(ThumbnailWritePath(),
-                                       thumbnail_bytes.data(),
-                                       thumbnail_bytes.size())) {
-      return false;
-    }
-  }
-
-  // Always write/preserve the 328-byte Xenia header for Xenia compatibility.
   const auto header = BuildContentHeader328(
       display_name, kSaveContainerName, device_id, kContentTypeSavedGame, kTitleId, 0u);
-  if (!AssetVfs::WriteHostFileAtomic(HeaderWritePath(), header.data(), header.size())) {
+  FileBatch batch;
+  if (!batch.Stage(HeaderWritePath(), header.data(), header.size()) ||
+      (!thumbnail_bytes.empty() && !batch.Stage(ThumbnailWritePath(), thumbnail_bytes.data(), thumbnail_bytes.size())) ||
+      !batch.Stage(save_path, save_file.data(), save_file.size()) || !batch.Commit()) {
     return false;
   }
 
@@ -219,26 +218,22 @@ bool SaveStorage::DeleteSaveGame(std::string_view save_file_name,
       std::string(kDefaultOfflineXuid) + "/584109FF/00000001/" + std::string(kSaveContainerName);
   const std::string fname = SanitizeSaveFileName(save_file_name);
 
-  if (auto p = vfs_.ResolveCaseInsensitive(vfs_.UserDataRoot(), base_rel + "/" + fname)) {
-    std::filesystem::remove(*p, ec);
-  }
-  if (delete_container) {
-    if (auto p = vfs_.ResolveCaseInsensitive(
-            vfs_.UserDataRoot(), base_rel + "/" + std::string(kThumbnailFileName))) {
-      std::filesystem::remove(*p, ec);
-    }
-    if (auto container = vfs_.ResolveCaseInsensitive(vfs_.UserDataRoot(), base_rel)) {
-      std::filesystem::remove(*container, ec);
-    }
-    const std::string hdr_rel = std::string(kDefaultOfflineXuid) +
-                                "/584109FF/Headers/00000001/" +
-                                std::string(kSaveContainerName) + ".header";
-    if (auto hdr = vfs_.ResolveCaseInsensitive(vfs_.UserDataRoot(), hdr_rel)) {
-      std::filesystem::remove(*hdr, ec);
-    }
+  auto remove = [&](const std::string& rel, bool directory = false) {
+    auto path = vfs_.ResolveCaseInsensitive(vfs_.UserDataRoot(), rel)
+                    .value_or(vfs_.UserDataRoot() / rel);
+    if (!directory && std::filesystem::is_directory(path, ec)) return false;
+    std::filesystem::remove(path, ec);
+    return !ec;
+  };
+  bool ok = remove(base_rel + "/" + fname);
+  if (ok && delete_container) {
+    ok = remove(base_rel + "/" + std::string(kThumbnailFileName)) &&
+         remove(base_rel, true) &&
+         remove(std::string(kDefaultOfflineXuid) + "/584109FF/Headers/00000001/" +
+                std::string(kSaveContainerName) + ".header");
   }
   const_cast<AssetVfs&>(vfs_).InvalidateDirectoryCache();
-  return true;
+  return ok;
 }
 
 }  // namespace pvz::io

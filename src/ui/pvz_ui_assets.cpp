@@ -1,4 +1,5 @@
 #include "ui/pvz_ui_assets.h"
+#include "ui/text_wrap.h"
 
 #include "io/asset_vfs.h"
 #include <rex/logging.h>
@@ -831,38 +832,11 @@ void PvzBitmapFont::DrawTextWrapped(ImDrawList* dl,
   if (!dl || layers_.empty() || utf8_text.empty() || max_lines <= 0) return;
   const float line_h = LineHeight(scale);
   float y = pos.y;
-  int line_count = 0;
-
-  // Split into whitespace-delimited words and wrap greedily.
-  size_t i = 0;
-  std::string current;
-  while (i < utf8_text.size() && line_count < max_lines) {
-    while (i < utf8_text.size() && utf8_text[i] == ' ') ++i;
-    if (i >= utf8_text.size()) break;
-    size_t start = i;
-    while (i < utf8_text.size() && utf8_text[i] != ' ' && utf8_text[i] != '\n') ++i;
-    const std::string word(utf8_text.substr(start, i - start));
-    const std::string candidate = current.empty() ? word : (current + " " + word);
-    if (!current.empty() && MeasureWidth(candidate, scale) > max_width) {
-      DrawText(dl, ImVec2(pos.x, y), current, color, scale);
-      y += line_h;
-      ++line_count;
-      current = word;
-    } else {
-      current = candidate;
-    }
-    if (i < utf8_text.size() && utf8_text[i] == '\n') {
-      if (line_count < max_lines) {
-        DrawText(dl, ImVec2(pos.x, y), current, color, scale);
-        y += line_h;
-        ++line_count;
-      }
-      current.clear();
-      ++i;
-    }
-  }
-  if (!current.empty() && line_count < max_lines) {
-    DrawText(dl, ImVec2(pos.x, y), current, color, scale);
+  for (int i = 0; i < max_lines && !utf8_text.empty(); ++i) {
+    const auto line = pvz::ui::NextWrappedLine(utf8_text, max_width,
+        [&](std::string_view part) { return MeasureWidth(part, scale); });
+    DrawText(dl, ImVec2(pos.x, y), line, color, scale);
+    y += line_h;
   }
 }
 

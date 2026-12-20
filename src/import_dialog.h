@@ -17,8 +17,8 @@
 
 // First launch without game data: import the player's own XBLA package
 // before the runtime loads default.xex (ReXApp::OnFinalizePaths).
-// Styled as an in-game PvZ `LawnDialog` stone tombstone dialog; automatically
-// upgrades to live `dialog_*.ptx` + PopCap bitmap fonts as soon as `main.pak`
+// Styled as an in-game PvZ `LawnDialog` stone tombstone dialog; uses available
+// resources such as `dialog_*.ptx` + PopCap bitmap fonts as soon as `main.pak`
 // is mounted (or already present).
 class ImportDialog final : public rex::ui::ImGuiDialog {
  public:
@@ -29,7 +29,6 @@ class ImportDialog final : public rex::ui::ImGuiDialog {
       : ImGuiDialog(drawer), ui_assets_(immediate), app_(app), root_(std::move(game_data_root)),
         choose_(std::move(choose)), finish_(std::move(finish)), quit_(std::move(quit)),
         auto_answer_(std::move(auto_answer)) {
-    TryMountExistingPak();
     imgui_drawer()->AddDialog(this);
   }
   ~ImportDialog() override { *alive_ = false; }
@@ -44,15 +43,6 @@ class ImportDialog final : public rex::ui::ImGuiDialog {
     bool disc = false;  // owning the disc implies the full game
   };
 
-  void TryMountExistingPak() {
-    auto& vfs = pvz::io::AssetVfs::Global();
-    if (vfs.Paks().ArchiveCount() > 0) return;
-    const auto pak = root_ / "main.pak";
-    if (std::filesystem::exists(pak)) {
-      vfs.Paks().Mount(pak);
-    }
-  }
-
   void Choose() {
     // The Win32 file dialog runs its own message loop; leave ImGui's frame first.
     app_.CallInUIThreadDeferred([this, alive = alive_] {
@@ -61,21 +51,15 @@ class ImportDialog final : public rex::ui::ImGuiDialog {
       if (package.empty()) return;
       { std::lock_guard lock(state_->mutex); state_->step = Step::Working; state_->error.clear(); }
       REXLOG_INFO("PvZ first-run import: checking game package");
-      std::thread([state = state_, package, root = root_] {
+      worker_ = std::jthread([state = state_, package, root = root_] {
         const auto result = pvz::ImportGamePackage(package, root);
         REXLOG_INFO("PvZ first-run import: {}", result.ok ? "game files extracted" : result.error);
-        if (result.ok) {
-          const auto pak = root / "main.pak";
-          if (std::filesystem::exists(pak)) {
-            pvz::io::AssetVfs::Global().Paks().Mount(pak);
-          }
-        }
         std::lock_guard lock(state->mutex);
         state->step = result.ok ? Step::Edition : Step::Intro;
         state->error = result.error;
         state->package_sha256 = result.package_sha256;
         state->disc = result.disc;
-      }).detach();
+      });
     });
   }
 
@@ -85,7 +69,7 @@ class ImportDialog final : public rex::ui::ImGuiDialog {
     const bool disc = [&] { std::lock_guard lock(state_->mutex); return state_->disc; }();
     const auto edition = pvz::RecordImport(root_, sha, full, disc);
     REXLOG_INFO("PvZ first-run import: {} ({})", edition.full ? "full" : "trial", edition.reason);
-    if (full != edition.full) {
+    if (!edition.receipt_written || full != edition.full) {
       std::lock_guard lock(state_->mutex);
       state_->step = Step::Edition;
       state_->error = "The import receipt cannot be written to the game folder.";
@@ -223,6 +207,7 @@ class ImportDialog final : public rex::ui::ImGuiDialog {
   std::function<void()> finish_, quit_;
   std::string auto_answer_;
   bool auto_started_ = false;
+  std::jthread worker_;
   std::shared_ptr<State> state_ = std::make_shared<State>();
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
