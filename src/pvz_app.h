@@ -7,6 +7,7 @@
 #include <rex/rex_app.h>
 #include <rex/filesystem.h>
 #include <rex/embedded_metadata.h>
+#include <rex/system/kernel_state.h>
 #include "mouse_bridge.h"
 #include "input_backend.h"
 #include "display_sync.h"
@@ -15,6 +16,7 @@
 #include "render_scale.h"
 #include "pc_menu_dialog.h"
 #include "achievement_toast.h"
+#include "achievement_catalog.h"
 #include "import_dialog.h"
 #include "game_edition.h"
 #include "pc_menus.h"
@@ -30,6 +32,7 @@
 #include <imgui.h>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 #ifdef _WIN32
@@ -236,17 +239,36 @@ class PvzApp : public rex::ReXApp {
     frame_capture_ = StartFrameCapture(runtime());
     input_replay_ = StartInputReplay();
     if (std::getenv("PVZ_TEST_ACHIEVEMENT_TOAST")) {
-      std::thread([this, alive = host_settings_alive_] {
-        std::this_thread::sleep_for(std::chrono::seconds(6));
-        if (!alive->load()) return;
-        const auto list = achievements().ListAchievements();
-        if (!list.empty()) {
-          achievements().ShowAchievementNotification(list.front().id);
+      achievement_preview_ = std::jthread([this](std::stop_token stop) {
+        std::mutex mutex;
+        std::unique_lock lock(mutex);
+        std::condition_variable_any delay;
+        delay.wait_for(lock, stop, std::chrono::seconds(6), [] { return false; });
+        if (stop.stop_requested()) return;
+        if (const auto zero = achievements().FindAchievement(0)) {
+          REXLOG_INFO("PvZ achievement preview: ID 0, {}G, unlocked={}, {}",
+                      zero->gamerscore, achievements().IsUnlocked(0), zero->label);
+          achievements().ShowAchievementNotification(0);
         }
-      }).detach();
+      });
     }
   }
   void OnPreLaunchModule() override {
+    const auto language =
+        static_cast<rex::system::XLanguage>(rex::cvar::Query<uint32_t>("user_language"));
+    pvz::RestoreAchievementZero(achievements(), runtime()->kernel_state()->title_xdbf(), language);
+    const auto catalog = achievements().ListAchievements();
+    uint32_t score = 0, ids = 0;
+    for (const auto& item : catalog) {
+      score += item.gamerscore;
+      if (item.id < 12) ids |= 1u << item.id;
+    }
+    if (catalog.size() != 12 || ids != 0xfff || score != 200) {
+      REXLOG_WARN("Unexpected PvZ achievement catalog: {} entries, {}G, ID mask {:#x}",
+                  catalog.size(), score, ids);
+    } else {
+      REXLOG_INFO("PvZ achievements: {} entries, {}G, IDs 0-11", catalog.size(), score);
+    }
     pvz::io::ConfigureIoSeamRoots(
         runtime()->game_data_root(),
         runtime()->user_data_root(),
@@ -258,6 +280,8 @@ class PvzApp : public rex::ReXApp {
     }
   }
   void OnShutdown() override {
+    achievement_preview_.request_stop();
+    if (achievement_preview_.joinable()) achievement_preview_.join();
     pvz::net::Shutdown();
     pvz::io::ShutdownIoSeam();
     pvz::StopHitchProfiler();
@@ -435,6 +459,7 @@ class PvzApp : public rex::ReXApp {
   }
   std::jthread frame_capture_;
   std::jthread input_replay_;
+  std::jthread achievement_preview_;
   std::optional<pvz::Point> CapturePointer(const rex::ui::MouseEvent& event) {
     // A replay owns the mouse snapshot, so physical clicks cannot alter the
     // diagnostic scenario while it runs. Keyboard/gamepad still work.

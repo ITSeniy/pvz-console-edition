@@ -91,6 +91,7 @@ set(PVZ_SOURCES
     src/windows_identity.cpp
     src/display_sync.cpp
     src/game_settings.cpp
+    src/achievement_catalog.cpp
     src/key_bindings.cpp
     src/render_scale.cpp
     src/pc_menus.cpp
@@ -107,6 +108,13 @@ set(PVZ_SOURCES
     src/seed_image_fixes.cpp
     src/startup_video.cpp
 )
+
+# Only this translation unit needs access to ReXGlue 0.10.0's catalog and its lock.
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set_source_files_properties(src/achievement_catalog.cpp PROPERTIES COMPILE_OPTIONS "/clang:-fno-access-control")
+else()
+    set_source_files_properties(src/achievement_catalog.cpp PROPERTIES COMPILE_OPTIONS "-fno-access-control")
+endif()
 
 # T21 composes with the existing hooks through private names in these TUs.
 # Their bodies and the T14 on-disk schema remain unchanged.
@@ -202,6 +210,11 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(achievement_catalog_test tests/achievement_catalog_test.cpp src/achievement_catalog.cpp)
+    target_include_directories(achievement_catalog_test PRIVATE src)
+    target_link_libraries(achievement_catalog_test PRIVATE rex::runtime)
+    rexglue_apply_target_settings(achievement_catalog_test)
+    add_test(NAME achievement_catalog COMMAND achievement_catalog_test)
     add_executable(render_resource_test tests/render_resource_test.cpp)
     target_include_directories(render_resource_test PRIVATE src)
     target_link_libraries(render_resource_test PRIVATE rex::runtime)
