@@ -1,5 +1,7 @@
 #include "mouse_bridge.h"
 #include "pc_text.h"
+#include "controller_assets.h"
+#include "native_dialog.h"
 #include "input_backend.h"
 #include "pc_text_runtime.h"
 #include "bonus_games.h"
@@ -93,6 +95,60 @@ std::u16string pvz::AdaptMouseMessage(std::u16string text, bool pc) {
   return PcGameText(key, std::move(text), true, pc, Bindings(), RunningLanguage());
 }
 
+// HelpTextScreen caches the entire book when it opens. Use the original
+// text to identify each row and adapt only the native draw call. Page
+// animation offsets are already included in the guest Graphics transform.
+static thread_local std::unordered_map<std::u16string, std::u16string> help_keys;
+REX_EXTERN(__imp__sub_822855B0);
+REX_HOOK_RAW(sub_822855B0) {
+  if (ctx.lr != 0x8219A574) { __imp__sub_822855B0(ctx, base); return; }
+  const auto original = Wide(base, ctx.r4.u32);
+  auto it = help_keys.find(original);
+  if (it == help_keys.end()) { __imp__sub_822855B0(ctx, base); return; }
+  const auto& key = it->second;
+  const bool mouse = pvz::MouseOwnsMenus();
+  const bool sony = !mouse && pvz::PlayStationLabels();
+  const bool pc = rex::cvar::Query<std::string>("pvz_cursor_mode") == "pc";
+  auto label = pvz::PcGameText(key, original, mouse, pc, mouse ? Bindings() : pvz::TextBindings{}, pvz::RunningLanguage());
+  if (sony) {
+    if (key == u"HELP_TEXT_2_TITLE") label = u"PlayStation";
+    if (label.starts_with(u"<l>")) label.replace(0, 3, u"LS  ");
+    if (label.starts_with(u"<L><R>")) label.replace(0, 6, u"L1 / R1  ");
+    if (label.starts_with(u"<S>")) label.replace(0, 3, u"Options  ");
+    label = pvz::PlayStationText(std::move(label));
+  }
+  if (label == original && !sony) { __imp__sub_822855B0(ctx, base); return; }
+  const auto text = ctx.r1.u32 - 0x60, box = ctx.r1.u32 - 0x80;
+  pvz::dialog::Init(ctx, base, text, label);
+  auto work = pvz::GuestFrame(ctx);
+  // Ninth parameter is the guest's word-wrap flag.
+  base[work.r1.u32 + 87] = base[ctx.r1.u32 + 87];
+  work.r4.u64 = text;
+  auto row = std::find(pvz::kControlRows.begin(), pvz::kControlRows.end(), key);
+  if (row != pvz::kControlRows.end()) {
+    // Use the six existing labels as a list on the Controls sheet.
+    Write(base, box, 1280 + 86);
+    Write(base, box + 4, 92 + uint32_t(row - pvz::kControlRows.begin()) * 29);
+    Write(base, box + 8, 460);
+    Write(base, box + 12, 50);
+    work.r5.u64 = box;
+  }
+  // WidgetManager has already translated Graphics to the original row.
+  // Offset it by the same delta as the rectangle, then restore it.
+  const auto graphics = ctx.r3.u32;
+  const auto gx = Read(base, graphics + 8), gy = Read(base, graphics + 12);
+  if (work.r5.u32 == box) {
+    for (uint32_t axis : {0u, 4u}) {
+      const auto delta = int32_t(Read(base, box + axis) - Read(base, ctx.r5.u32 + axis));
+      const auto pos = pvz::guest::Float(base, graphics + 8 + axis);
+      Write(base, graphics + 8 + axis, std::bit_cast<uint32_t>(pos + float(delta)));
+    }
+  }
+  __imp__sub_822855B0(work, base);
+  Write(base, graphics + 8, gx);
+  Write(base, graphics + 12, gy);
+  pvz::GuestCall(ctx, base, sub_821256C0, text);
+}
 REX_EXTERN(__imp__sub_82284C60);
 REX_EXTERN(sub_821258D8); // UTF-16 assign from pointer and length
 REX_HOOK_RAW(sub_82284C60) {
@@ -100,6 +156,10 @@ REX_HOOK_RAW(sub_82284C60) {
   const auto key = Wide(base, ctx.r4.u32);
   __imp__sub_82284C60(ctx, base);
   const auto original = Wide(base, result);
+  if (key.starts_with(u"HELP_TEXT_") && !original.empty()) {
+    help_keys[original] = key;
+    return;
+  }
   if (key.starts_with(u"ADVICE_")) {
     // These labels are copied into MessageWidget's fixed buffer. Keep their
     // controller text there and adapt at drawing, so live mode switches work.
@@ -113,6 +173,19 @@ REX_HOOK_RAW(sub_82284C60) {
   if (mouse) bindings = Bindings();
   auto adapted = pvz::PcGameText(key, original, mouse,
       rex::cvar::Query<std::string>("pvz_cursor_mode") == "pc", bindings, pvz::RunningLanguage());
+  if (key == u"2P_JOIN_TEXT" || key == u"2P_JOINED") {
+    // P1 owns Cancel and P2 owns Join. Their devices may differ.
+    if (const auto a = adapted.find(u"<A>"); a != adapted.npos) {
+      const auto pad = pvz::LocalPlayerPad(1);
+      if (pad == pvz::PadKind::Mouse) adapted.replace(a, 3, u"LMB");
+      else if (pvz::PlayStationLabels(1)) adapted.replace(a, 3, u"Cross");
+      else if (pad == pvz::PadKind::None) adapted.replace(a, 3, u"<A> / Cross");
+    }
+    if (const auto b = adapted.find(u"<B>"); b != adapted.npos && pvz::PlayStationLabels())
+      adapted.replace(b, 3, u"Circle");
+  } else if (!mouse && adapted.find(u'<') != adapted.npos && pvz::PlayStationLabels()) {
+    adapted = pvz::PlayStationText(std::move(adapted));
+  }
   if (key == u"PICK_CHALLENGE" && pvz::DrawingBonusPage()) adapted = pvz::PortText(pvz::kBonusGamesText);
   if (adapted == original || adapted.size() > 8192) return;
   // Assign the returned copy, never the localization table entry. A new lookup

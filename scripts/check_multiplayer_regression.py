@@ -40,7 +40,7 @@ checks['join_mouse_rmb_cancels'] = 'PvZ second player prompt mouse B user 0' in 
 checks['join_pad_mouse_lmb_joins'] = all(t in text('vs_join_pad') for t in
     ('PvZ local mouse joined player 2', 'PvZ second player prompt mouse A user 1'))
 sides = text('vs_pick_sides')
-checks['pick_sides_mouse_icon'] = 'PvZ VS mouse player icons loaded true true' in sides
+checks['pick_sides_mouse_label'] = 'PvZ native device label P1 mouse' in sides
 checks['pick_sides_click_moves'] = all(t in sides for t in (
     'pick side click user 0 target 1 side -1 -> 1', 'pick side click user 0 target -1 side 1 -> -1',
     'pick side click user 0 target 0 side -1 -> 0'))

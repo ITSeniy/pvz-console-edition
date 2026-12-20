@@ -12,6 +12,7 @@
 #include "net/net_lobby_ui.h"
 #include "key_bindings.h"
 #include "controller_assets.h"
+#include "native_dialog.h"
 #include "challenge_mouse.h"
 #include "service_mouse.h"
 #include "heavy_weapon_pointer.h"
@@ -2675,7 +2676,6 @@ REX_HOOK_RAW(sub_82188310) {
 
 REX_HOOK_RAW(sub_824A6140) {
   const auto manager = ctx.r3.u32;
-  pvz::UpdateControllerAssets(ctx, base);
   if (Read(base, manager) == kWidgetManager) {
     pvz::net::UpdateLobby(ctx, base, manager);
     pvz::achievements::Update(ctx, base, manager);
@@ -2698,7 +2698,6 @@ REX_HOOK_RAW(sub_824A6140) {
 }
 REX_HOOK_RAW(sub_824A6198) {
   const auto manager = ctx.r3.u32;
-  pvz::UpdateControllerAssets(ctx, base);
   DispatchWidgets(ctx, base);
   __imp__sub_824A6198(ctx, base);
   std::optional<pvz::Point> snapshot;
@@ -3505,6 +3504,7 @@ REX_HOOK_RAW(sub_82143880) {
   base[board + 0x5693] = hammer;
 }
 REX_HOOK_RAW(sub_8249D0E8) {
+  if (ctx.lr == 0x82593CCC && pvz::DrawPlayerDevice(ctx, base)) return;
   pvz::native::TraceGraphics(0x8249D0E8, ctx, base);
   if (ctx.lr == 0x82215B70 && ctx.r4.u32 && ctx.r4.u32 == Read(base, 0x82D0A0AC) && REXCVAR_GET(pvz_input_trace)) {
     static std::optional<bool> last_mouse;
@@ -3605,7 +3605,7 @@ REX_HOOK_RAW(sub_8249B408) {
 REX_EXTERN(__imp__sub_8249BC50);
 REX_HOOK_RAW(sub_8249BC50) {
   pvz::native::TraceGraphics(0x8249BC50, ctx, base);
-  ctx.r4.u64 = pvz::ResolvePromptGlyph(pvz::ResolveControllerImage(ctx.r4.u32, base), ctx.r7.u32, base);
+  ctx.r4.u64 = pvz::ResolveControllerImage(ctx.r4.u32, base);
   if (!ctx.r4.u32 || ConsoleCursorImage(ctx.r4.u32, base)) return;
   __imp__sub_8249BC50(ctx, base);
 }
@@ -3657,16 +3657,7 @@ REX_HOOK_RAW(sub_8249CFB8) {
 }
 REX_EXTERN(__imp__sub_8249DA90);
 REX_HOOK_RAW(sub_8249DA90) {
-  if (ctx.lr == 0x82143B6C && MouseActive() && !PcMouseMode() && pvz::MouseRmbImage()) {
-    // Native B occupies this exact shovel badge slot. Use a mouse drawing,
-    // keeping the tool tray, training tint and gamepad atlas unchanged.
-    ctx.r4.u32 = pvz::MouseRmbImage();
-    const auto graphics = ctx.r3.u32;
-    const auto tint = base[graphics + 0x48]; base[graphics + 0x48] = 0;
-    __imp__sub_8249D0E8(ctx, base);
-    base[graphics + 0x48] = tint;
-    return;
-  }
+  if (ctx.lr == 0x82143B6C && MouseActive()) return; // shovel badge
   ctx.r4.u64 = pvz::ResolveControllerImage(ctx.r4.u32, base);
   if (!ctx.r4.u32 || ConsoleCursorImage(ctx.r4.u32, base)) return;
   __imp__sub_8249DA90(ctx, base);
@@ -3712,7 +3703,16 @@ REX_HOOK_RAW(sub_82284D98) {
   const auto data = Read(base, key + 0x18) >= 8 ? Read(base, key + 4) : key + 4;
   for (size_t i = 0; hide && i < hint.size(); ++i)
     hide = ((unsigned(base[data + i * 2]) << 8) | base[data + i * 2 + 1]) == hint[i];
+  const bool strip = ctx.lr >= 0x82196600 && ctx.lr < 0x821971C0 && Read(base, key + 0x14) == 3;
   __imp__sub_82284D98(ctx, base);
+  if (strip && pvz::PlayStationLabels()) {
+    // HelpBarWidget draws the glyph and action separately. Keep the
+    // original action and fit the button name into its 42-pixel slot.
+    const std::u16string tag{char16_t(Read(base, data) >> 16), char16_t(Read(base, data)),
+                             char16_t(Read(base, data + 4) >> 16)};
+    const auto name = pvz::PlayStationText(tag, true);
+    if (name != tag) pvz::dialog::Assign(ctx, base, result, u" " + name);
+  }
   if (hide) {
     const auto text = Read(base, result + 0x18) >= 8 ? Read(base, result + 4) : result + 4;
     Write(base, result + 0x14, 0); base[text] = base[text + 1] = 0;
@@ -3816,7 +3816,7 @@ REX_HOOK_RAW(sub_821C6468) {
   const auto message = ctx.r3.u32;
   // MessageWidget has a fixed 128-code-unit UTF-16 label. Animated wave text
   // uses per-character reanimations and must retain its original layout.
-  if (pvz::MouseOwnsMenus() && int32_t(Read(base, message + 0x32C)) == -1) {
+  if (int32_t(Read(base, message + 0x32C)) == -1 && (pvz::MouseOwnsMenus() || pvz::PlayStationLabels())) {
     std::u16string label;
     for (int i = 0; i < 128; ++i) {
       const auto at = message + 0x20 + i * 2;
@@ -3824,7 +3824,7 @@ REX_HOOK_RAW(sub_821C6468) {
       if (!code) break;
       label += code;
     }
-    const auto adapted = pvz::AdaptMouseMessage(label, PcMouseMode());
+    const auto adapted = pvz::MouseOwnsMenus() ? pvz::AdaptMouseMessage(label, PcMouseMode()) : pvz::PlayStationText(label);
     if (adapted != label && adapted.size() < 128) {
       std::array<uint8_t, 256> original;
       std::copy_n(base + message + 0x20, original.size(), original.begin());

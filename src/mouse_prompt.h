@@ -4,6 +4,19 @@
 #include <string_view>
 
 namespace pvz {
+// The guest uses <...> for inline Xbox glyphs. Leave unrelated markup intact.
+inline std::u16string PlayStationText(std::u16string text, bool compact = false) {
+  constexpr std::array<std::u16string_view, 9> tags{u"<A>",u"<B>",u"<X>",u"<Y>",u"<L>",u"<R>",u"<l>",u"<r>",u"<S>"};
+  constexpr std::array<std::u16string_view, 9> names{u"Cross",u"Circle",u"Square",u"Triangle",u"L1",u"R1",u"LS",u"RS",u"Options"};
+  constexpr std::array<std::u16string_view, 9> short_names{u"X",u"O",u"Sq",u"Tri",u"L1",u"R1",u"LS",u"RS",u"Opt"};
+  for (size_t i = 0; i < tags.size(); ++i) {
+    const auto name = (compact ? short_names : names)[i];
+    for (size_t at = 0; (at = text.find(tags[i], at)) != text.npos; at += name.size())
+      text.replace(at, tags[i].size(), name);
+  }
+  return text;
+}
+
 // Adapt action markup, preserving localization and unrelated text. The caller
 // substitutes this label only while drawing; controller labels stay intact.
 // Each language words "press <A>" its own way; the phrases come from that

@@ -65,7 +65,21 @@ int main() {
       u"Left-click on the grass to plant your seed!");
   check(pvz::PcGameText(u"ADVICE_BEGHOULED_TWIST_TO_MATCH_3", u"<X>", true, false, {}, Language::It) ==
       u"Fai clic per ruotare le piante e abbinarne 3 dello stesso tipo.");
-  check(pvz::PcGameText(u"HELP_TEXT_2_B", u"<B> Graben", true, true, {}, Language::De).empty());
-  check(pvz::PcGameText(u"HELP_TEXT_2_B", u"<B> Graben", true, false, {}, Language::De) == u"Rechte Taste: Nebenaktion");
+  check(pvz::PcGameText(u"HELP_TEXT_2_B", u"<B> Graben", true, true, {}, Language::De).find(u"Schaufel") != std::u16string::npos);
+  check(pvz::PcGameText(u"HELP_TEXT_2_B", u"<B> Graben", true, false, {}, Language::De) == u"Zum Graben rechts halten");
+  check(pvz::PlayStationText(u"<A> <B> <X> <Y> <L>/<R> <S> {NO_SOUND}") ==
+        u"Cross Circle Square Triangle L1/R1 Options {NO_SOUND}");
+  check(pvz::PlayStationText(u"<A> <B> <D>", true) == u"X O <D>");
+  for (auto language : {Language::En, Language::De, Language::Es, Language::Fr, Language::It, Language::Jp}) {
+    for (auto key : pvz::kControlRows) {
+      for (bool pc : {false, true}) {
+        auto label = pvz::PcGameText(key, u"<A>", true, pc, custom, language);
+        check(!label.empty() && label.find(u'<') == label.npos);
+        if (key == u"HELP_TEXT_2_START") check(label.starts_with(u"Tab"));
+      }
+    }
+    check(pvz::PcGameText(u"HELP_TEXT_2_BUMPERS", {}, true, true, {}, language) !=
+          pvz::PcGameText(u"HELP_TEXT_2_BUMPERS", {}, true, false, {}, language));
+  }
   std::cout << "mouse prompt checks passed\n";
 }

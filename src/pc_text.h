@@ -4,8 +4,10 @@
 #include <array>
 
 namespace pvz {
-// Only Escape remains on the keyboard (Start); the mouse covers every other
-// action, so controller markup is explained in mouse terms.
+inline constexpr std::array<std::u16string_view, 6> kControlRows{
+    u"HELP_TEXT_2_LSTICK", u"HELP_TEXT_2_BUMPERS", u"HELP_TEXT_2_A",
+    u"HELP_TEXT_2_B", u"HELP_TEXT_2_X", u"HELP_TEXT_2_START"};
+
 struct TextBindings {
   std::u16string start = u"Escape";
 };
@@ -128,8 +130,7 @@ inline std::u16string PcGameText(std::u16string_view key, std::u16string text,
     }
     break;
   }
-  // Select Second Player: player 2 joins with A (or Cross; the glyph
-  // alternates while the window is open). Cancelling belongs to player 1:
+  // Select Second Player: cancelling belongs to player 1.
   // RMB on the mouse, B on a pad. A mouse can also join a pad's game by LMB.
   if (key == u"2P_JOIN_TEXT" || key == u"2P_JOINED") {
     const auto swap = [&](std::u16string_view from, std::u16string_view to) {
@@ -157,11 +158,14 @@ inline std::u16string PcGameText(std::u16string_view key, std::u16string text,
   if (!mouse || key.starts_with(u"2P_") || key == u"P2_JOIN" ||
       key == u"RECONNECT_SECOND_CONTROLLER_FMT") return text;
   if (key == u"CLICK_TO_CONTINUE") return {};
-  // How to Play "Controls" shows our mouse picture: its leader lines end at
-  // the LSTICK (left), B (right) and BUMPERS (top) labels; the rest is unused.
-  if (key == u"HELP_TEXT_2_B" && pc) return {};
-  if (key == u"HELP_TEXT_2_BUMPERS" && pc) return {};
-  if (key == u"HELP_TEXT_2_A" || key == u"HELP_TEXT_2_X" || key == u"HELP_TEXT_2_START") return {};
+  if (key == u"HELP_TEXT_2_TITLE") {
+    constexpr Localized mouse_name{u"Mouse", u"Maus", u"Ratón", u"Souris", u"Mouse", u"マウス"};
+    return std::u16string(mouse_name(language)) + (pc ? u" (PC)" : u" (Console)");
+  }
+  if (key == u"HELP_TEXT_2_START") {
+    constexpr Localized pause{u"Pause",u"Pause",u"Pausa",u"Pause",u"Pausa",u"ポーズ"};
+    return b.start + u" - " + std::u16string(pause(language));
+  }
   // Mouse hints and the actions the original console text gives to X/Y,
   // bumpers and sticks, worded after the PC version where it has the same
   // action. An empty console text is the same as the PC one.
@@ -201,14 +205,22 @@ inline std::u16string PcGameText(std::u16string_view key, std::u16string text,
          u"¡Haz clic en la hierba para plantar una semilla!", u"Cliquez sur votre pelouse pour planter une graine !",
          u"Fai clic sul prato per piantare un seme!", u"芝生をクリックして、プラントを植えよう!"}, {}},
     Action{u"HELP_TEXT_2_LSTICK",
-        {u"LMB: Main Action", u"Linke Taste: Hauptaktion", u"Botón izq.: acción principal",
-         u"Clic gauche : action principale", u"Tasto sinistro: azione principale", u"左クリック:メイン"}, {}},
-    Action{u"HELP_TEXT_2_B",
-        {u"RMB: Secondary Action", u"Rechte Taste: Nebenaktion", u"Botón der.: acción secundaria",
-         u"Clic droit : action secondaire", u"Tasto destro: azione secondaria", u"右クリック:サブ"}, {}},
+        {u"Click sun to collect it", u"Sonne anklicken", u"Haz clic en el sol", u"Cliquez sur le soleil", u"Fai clic sul sole", u"太陽をクリックして集めよう"},
+        {u"Move over sun to collect it", u"Über Sonne fahren", u"Pasa el cursor por el sol", u"Survolez le soleil", u"Passa sul sole", u"太陽にカーソルを合わせよう"}},
     Action{u"HELP_TEXT_2_BUMPERS",
-        {u"MMB: Third Action", u"Mittlere Taste: Dritte Aktion", u"Botón central: tercera acción",
-         u"Clic molette : troisième action", u"Tasto centrale: terza azione", u"ホイールクリック:サード"}, {}},
+        {u"Click a seed packet to select it", u"Samenpäckchen anklicken", u"Haz clic en un sobre de semillas", u"Cliquez sur un paquet de graines", u"Fai clic sui semi", u"プラントをクリックして選ぼう"},
+        {u"Wheel - Select seed packet", u"Mausrad - Samen wählen", u"Rueda - Elegir semillas", u"Molette - Choix des graines", u"Rotellina - Scegli semi", u"ホイールでプラントを選ぼう"}},
+    Action{u"HELP_TEXT_2_A",
+        {u"Left-click the lawn to plant", u"Zum Pflanzen links klicken", u"Clic izquierdo para plantar", u"Clic gauche pour planter", u"Clic sinistro per piantare", u"左クリックで植えよう"}, {}},
+    Action{u"HELP_TEXT_2_B",
+        {u"Click the shovel, then the plant", u"Schaufel und Pflanze anklicken", u"Haz clic en la pala y en la planta", u"Cliquez sur la pelle puis la plante", u"Clic sulla pala e poi sulla pianta", u"シャベルとプラントをクリック"},
+        {u"Hold right button to dig", u"Zum Graben rechts halten", u"Mantén el botón derecho para cavar", u"Maintenez le clic droit pour creuser", u"Tieni premuto il tasto destro per scavare", u"右クリックを押し続けて掘ろう"}},
+    Action{u"HELP_TEXT_2_X",
+        {u"Right-click to cancel", u"Rechtsklick zum Abbrechen", u"Clic derecho para cancelar", u"Clic droit pour annuler", u"Clic destro per annullare", u"右クリックでキャンセル"},
+        {u"Hold middle button for butter", u"Mittlere Taste für Butter halten", u"Mantén el botón central para la mantequilla", u"Maintenez la molette pour le beurre", u"Tieni premuto il tasto centrale per il burro", u"ホイールクリックでバター"}},
+    Action{u"HELP_TEXT_4_3",
+        {u"Click the butter, then a zombie.", u"Klicke auf die Butter, dann auf einen Zombie.", u"Haz clic en la mantequilla y en un zombi.", u"Cliquez sur le beurre puis sur un zombie.", u"Fai clic sul burro e poi su uno zombi.", u"バターとゾンビをクリックしよう。"},
+        {u"Point at a zombie and hold the middle mouse button to apply butter.", u"Zeige auf einen Zombie und halte die mittlere Maustaste für Butter.", u"Apunta a un zombi y mantén el botón central para usar mantequilla.", u"Visez un zombie et maintenez la molette pour le beurrer.", u"Punta uno zombi e tieni premuto il tasto centrale per il burro.", u"ゾンビにカーソルを合わせてホイールクリックでバター。"}},
     Action{u"ADVICE_HEAVY_WEAPON",
         {u"Move the mouse to drive and aim!\nHold LMB to fire. Click a seed packet to buy an upgrade!",
          u"Bewege die Maus zum Fahren und Zielen!\nHalte die linke Maustaste zum Schießen. Klicke auf ein Samenpäckchen, um ein Upgrade zu kaufen!",

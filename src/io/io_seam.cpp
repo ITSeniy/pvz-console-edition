@@ -425,7 +425,7 @@ REX_HOOK_RAW(sub_824B2500) {
 }
 
 // PakInterface::ReadFile chain: controller_assets.cpp runs first (`pvz_controller_readfile`),
-// then delegates unrecognized paths to `pvz_io_readfile_next`.
+// then forwards every path to `pvz_io_readfile_next` (optional read audit only).
 REX_HOOK_RAW(sub_824B2D20) {
   pvz_controller_readfile(ctx, base);
 }
