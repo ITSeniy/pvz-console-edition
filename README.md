@@ -51,7 +51,7 @@ package or a disc image. The program reads them on first launch.
 - **Local Versus and Co-op with a mouse and a gamepad.** One player takes the mouse, the
   other a controller. Menus belong to player 1's device, so nobody steals the pause menu.
 - **Gamepads work as on the console,** and switching between the mouse and the gamepad
-  happens on the fly. DualShock glyphs are supported (see below).
+  happens on the fly. The Controls page follows the active device.
 - **Bonus mini-games.** Finish every regular mini-game and a *Bonus Games* page opens with
   the hidden modes left in the game's data.
 - **Smooth frame pacing.** With VSync the game follows your display up to 100 Hz.
@@ -112,10 +112,11 @@ These are the problems we know about in 0.7.0:
   in-game unlock. Everything else the port adds follows the game language.
 - **I, Zombie:** very fast repeated clicks can occasionally miss a placement.
 - **Physical controllers** were tested less than the mouse. In particular, DualShock and
-  DualSense glyphs and two real gamepads in one match need more testing.
-- **DualShock glyphs** are drawn from the PS3 release's textures. The public archive does
-  not ship them, so Xbox glyphs are shown unless you extract them yourself
-  (`scripts/extract_ps3_controller_assets.py`).
+  DualSense detection and two real gamepads in one match need more testing.
+- **PlayStation controls** use text labels in the game's own font. If an adapter
+  reports an Xbox controller, set `pvz_controller_glyphs = "playstation"` in `pvz.toml`.
+  The default is `"auto"`. The Xbox layout keeps its original artwork.
+- **F4** opens PC Settings from the main menu. Use Help & Options during play.
 - **PS3 dumps cannot be used to play.** The port needs the Xbox executable; see
   [docs/distribution.md](docs/distribution.md).
 - **Some tester reports are still open:** a speed-up at 100 FPS that we could not

@@ -737,7 +737,6 @@ def regression_worker(args):
     for file in (ROOT / 'build').iterdir():
         if file.is_file() and (file.suffix.lower() in ('.dll', '.exe', '.toml')):
             shutil.copy2(file, dest / 'build' / file.name)
-    shutil.copytree(ROOT / 'build/mouse', dest / 'build/mouse')
     shutil.copytree(args.baseline, dest / 'runtime-data/zen-shop-probe-user')
     command = ['pwsh', '-NoProfile', '-File', str(dest / f'scripts/run_{suite}_regression.ps1')]
     if suite != 'multiplayer':

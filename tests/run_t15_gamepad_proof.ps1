@@ -13,7 +13,6 @@ foreach($dir in @('assets','.cache')){New-Item -ItemType Junction (Join-Path $wo
 Copy-Item CMakeLists.txt,smoke.ps1 $worker
 New-Item -ItemType Directory (Join-Path $worker 'build'),(Join-Path $worker 'runtime-data')|Out-Null
 Get-ChildItem build -File|Where-Object {$_.Extension -in '.exe','.dll','.toml'}|Copy-Item -Destination (Join-Path $worker 'build')
-Copy-Item build/mouse (Join-Path $worker 'build/mouse') -Recurse
 $entries=@(Import-Csv docs/native-port/data/native-replacements.csv|Where-Object {$_.batch -eq 'b002' -and $_.flag})
 $native=@('--pvz_native_b002=true')
 if($Discover){$native+=@($entries|ForEach-Object {"--pvz_native_$($_.flag)=true"})}

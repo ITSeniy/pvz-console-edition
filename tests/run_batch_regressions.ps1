@@ -37,7 +37,6 @@ foreach($suite in $Suites){
     Get-ChildItem (Join-Path $taskRoot 'build') -File |
         Where-Object {$_.Extension -in '.exe','.dll','.toml'} |
         Copy-Item -Destination (Join-Path $worker 'build')
-    Copy-Item -LiteralPath (Join-Path $taskRoot 'build/mouse') -Destination (Join-Path $worker 'build/mouse') -Recurse
     New-Item -ItemType Directory -Path (Join-Path $worker 'runtime-data') | Out-Null
     Copy-Item -LiteralPath (Join-Path $taskRoot 'runtime-data/zen-shop-probe-user') -Destination (Join-Path $worker 'runtime-data/zen-shop-probe-user') -Recurse
     $driver=@'

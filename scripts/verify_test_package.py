@@ -31,6 +31,7 @@ with zipfile.ZipFile(a.archive) as z:
         assert manifest.get("test_unlock_enabled"), "Historical reports need explicit test-unlock packaging"
     for f in files:
         path = f["path"]
+        assert not path.lower().startswith(("build/mouse/", "assets/pc/dualshock/")) and not path.lower().endswith(".ptx"), "External UI texture in package"
         assert not path.startswith("logs/"), "Runtime logs in package"
         if path.startswith("runtime-data/"):
             assert includes_test_profile and path.startswith(

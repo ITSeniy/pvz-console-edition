@@ -20,7 +20,7 @@ if ((Get-FileHash assets/default.xex -Algorithm SHA256).Hash -ne $gameLock.xex_s
 }
 $required = @('build/pvz-console-edition.exe','build/rexruntimerd.dll','build/rexgpu-xenosrd.dll',
     'build/TracyClientrd.dll','build/pc_defaults.toml',
-    'build/mouse/help_menu_image_mouse_pc.ptx','build/mouse/help_menu_image_mouse_console.ptx','build/mouse/vs_mouse_player1.ptx','build/mouse/vs_mouse_player2.ptx','assets/main.pak','assets/en.pak')
+    'assets/main.pak','assets/en.pak')
 foreach ($file in $required) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing package file: $file" }
 }
@@ -116,13 +116,15 @@ $crt = Get-ChildItem -LiteralPath $redistRoot -Directory -Recurse |
     Sort-Object FullName -Descending | Select-Object -First 1
 if (-not $crt) { throw 'Visual C++ x64 app-local redistributable was not found.' }
 New-Item -ItemType Directory -Path $packageRoot | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $packageRoot 'build'),(Join-Path $packageRoot 'build/mouse'),(Join-Path $packageRoot 'config') | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $packageRoot 'build'),(Join-Path $packageRoot 'assets'),(Join-Path $packageRoot 'config') | Out-Null
 foreach ($file in $required | Where-Object { $_.StartsWith('build/') }) {
     Copy-Item -LiteralPath $file -Destination (Join-Path $packageRoot $file)
 }
 Get-ChildItem -LiteralPath $crt.FullName -Filter '*.dll' -File |
     Copy-Item -Destination (Join-Path $packageRoot 'build')
-Copy-Item -LiteralPath assets -Destination (Join-Path $packageRoot 'assets') -Recurse
+# Imported Xbox files are flat. Exclude local overrides and the personal receipt.
+Get-ChildItem -LiteralPath assets -File | Where-Object { $_.Extension -in '.pak','.xex','.xml','.png','.wmv' } |
+    Copy-Item -Destination (Join-Path $packageRoot 'assets')
 Copy-Item -LiteralPath run.ps1,README.md -Destination $packageRoot
 Copy-Item -LiteralPath Import-Game.ps1 -Destination $packageRoot
 New-Item -ItemType Directory -Path (Join-Path $packageRoot 'scripts') | Out-Null
@@ -135,7 +137,6 @@ Copy-Item -LiteralPath docs/startup-performance-2026-10-11.md,docs/frame-pacing-
 # Ship a Trial import receipt instead, as after a first-run import answered
 # "trial": the in-game $ unlock then only asks the tester to confirm.
 $receipt = Join-Path $packageRoot 'assets/.pvz-import.toml'
-if (Test-Path -LiteralPath $receipt) { Remove-Item -LiteralPath $receipt }
 $receiptText = "schema_version = 1`ntitle_id = `"$($gameLock.title_id)`"`npackage_sha256 = `"$($gameLock.package_sha256)`"`n" +
     "owner_confirmed_full_copy = false`n`n[files]`n`"default.xex`" = `"$($gameLock.xex_sha256)`"`n" +
     "`"main.pak`" = `"$($gameLock.main_pak_sha256)`"`n`"en.pak`" = `"$($gameLock.en_pak_sha256)`"`n"
@@ -205,6 +206,9 @@ $inventory = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -File | ForEach-
     [ordered]@{ path = $_.FullName.Substring($packageRoot.Length + 1).Replace('\','/');
         bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
+if ($inventory.path -match '(^build/mouse/|^assets/pc/dualshock/|\.ptx$)') {
+    throw 'Unexpected external UI textures in package.'
+}
 [ordered]@{ build = $name; created_at = (Get-Date).ToString('o'); sdk_version = '0.10.0';
     architecture = 'x64'; includes_game_assets = $true; includes_user_profile = $false;
     includes_minigames_test_profile = [bool]$IncludeMinigamesProfile;

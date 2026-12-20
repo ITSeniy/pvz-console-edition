@@ -420,15 +420,7 @@ rexglue_setup_target(pvz GPU_PLUGINS xenos)
 add_custom_command(TARGET pvz POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         ${CMAKE_CURRENT_SOURCE_DIR}/config/pc_defaults.toml
-        $<TARGET_FILE_DIR:pvz>/pc_defaults.toml
-    # Our own mouse help illustrations (scripts/make_mouse_help_images.py).
-    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:pvz>/mouse
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        ${CMAKE_CURRENT_SOURCE_DIR}/resources/mouse/help_menu_image_mouse_pc.ptx
-        ${CMAKE_CURRENT_SOURCE_DIR}/resources/mouse/help_menu_image_mouse_console.ptx
-        ${CMAKE_CURRENT_SOURCE_DIR}/resources/mouse/vs_mouse_player1.ptx
-        ${CMAKE_CURRENT_SOURCE_DIR}/resources/mouse/vs_mouse_player2.ptx
-        $<TARGET_FILE_DIR:pvz>/mouse)
+        $<TARGET_FILE_DIR:pvz>/pc_defaults.toml)
 if(UNIX AND NOT APPLE)
     # The executable's $ORIGIN RPATH expects the SDK runtime beside it.
     add_custom_command(TARGET pvz POST_BUILD
