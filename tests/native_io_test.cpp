@@ -1,5 +1,8 @@
 #include "io/asset_vfs.h"
+#include "io/adventure_save.h"
+#include "guest_memory.h"
 #include "io/pak_reader.h"
+#include "io/guest_pak_slice.h"
 #include "io/save_storage.h"
 #include "portable_hash.h"
 
@@ -12,6 +15,13 @@
 #include <iostream>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #define CHECK(expr)                                                            \
   do {                                                                         \
@@ -37,6 +47,30 @@ std::string ToHexLower(std::span<const unsigned char> digest) {
 uint32_t ReadBe32(const uint8_t* p) {
   return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
          (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+}
+
+void TestGuestPakAllocation() {
+  for (uint32_t fail = 1; fail <= 4; ++fail) {
+    uint32_t calls = 0;
+    std::vector<uint32_t> live;
+    auto allocate = [&]() -> uint32_t {
+      if (++calls == fail) return 0;
+      live.push_back(calls);
+      return calls;
+    };
+    const auto slice = pvz::io::AllocateGuestPakSlice(0,
+        [&](uint32_t bytes) { CHECK(bytes == 1); return allocate(); }, allocate,
+        [&](uint32_t address) {
+          CHECK(!live.empty() && live.back() == address);
+          live.pop_back();
+        });
+    if (fail <= 3) {
+      CHECK(live.empty() && calls == fail && !slice.data_addr && !slice.pak_record_addr);
+    } else {
+      CHECK(live.size() == 3 && slice.data_addr == 1 && slice.size == 0 &&
+            slice.pak_collection_addr == 2 && slice.pak_record_addr == 3);
+    }
+  }
 }
 
 void TestNormalization() {
@@ -159,11 +193,48 @@ void TestSaveAndProfileStorage() {
   CHECK(storage.WriteProfileSetting(pvz::io::kProfileSettingSummary, {}));
   CHECK(storage.ReadProfileSetting(pvz::io::kProfileSettingSummary, out_f) && out_f.empty());
 
+  auto bad = storage.ProfileSettingWritePath(99);
+  std::filesystem::create_directory(bad);
+  const pvz::io::SaveStorage::ProfileBlock blocks[] = {
+      {pvz::io::kProfileSettingStats, prof_f}, {99, prof_e}};
+  CHECK(!storage.WriteProfileSettings(blocks));
+  CHECK(storage.ReadProfileSetting(pvz::io::kProfileSettingStats, out_e) && out_e == prof_e);
+  CHECK(std::filesystem::is_directory(bad));
   std::vector<uint8_t> save_payload(23000, 0x5A);
   for (size_t i = 0; i < save_payload.size(); ++i) save_payload[i] = uint8_t(i ^ 0xA5);
   const std::vector<uint8_t> thumb{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
 
   CHECK(storage.WriteSaveGame(save_payload, thumb));
+  const auto header = storage.HeaderWritePath();
+  std::filesystem::rename(header, header.string() + ".bak");
+  std::filesystem::create_directory(header);
+  auto changed = save_payload;
+  changed[0] ^= 1;
+  CHECK(!storage.WriteSaveGame(changed, thumb));
+  std::vector<uint8_t> original;
+  CHECK(storage.ReadSaveGame(original) && original == save_payload);
+  CHECK(std::filesystem::remove(header));
+  std::filesystem::rename(header.string() + ".bak", header);
+#ifdef _WIN32
+  // Allow the backup copy, then deny the last rename after the two metadata
+  // files have already been published. Both must be rolled back.
+  std::vector<uint8_t> header_before, recovered;
+  CHECK(pvz::io::AssetVfs::ReadHostFile(header, header_before));
+  HANDLE locked = CreateFileW(storage.SaveFileWritePath().c_str(), GENERIC_READ,
+                              FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+  CHECK(locked != INVALID_HANDLE_VALUE);
+  const std::vector<uint8_t> other_thumb{1, 2, 3};
+  CHECK(!storage.WriteSaveGame(changed, other_thumb, u"Changed"));
+  CHECK(!storage.DeleteSaveGame(pvz::io::kSaveGameFileName, false));
+  CHECK(CloseHandle(locked));
+  CHECK(storage.ReadSaveGame(original) && original == save_payload);
+  CHECK(pvz::io::AssetVfs::ReadHostFile(header, recovered) && recovered == header_before);
+  CHECK(pvz::io::AssetVfs::ReadHostFile(storage.ThumbnailWritePath(), recovered) && recovered == thumb);
+#endif
+  std::filesystem::create_directory(storage.SaveFileWritePath("blocked.dat"));
+  CHECK(!storage.DeleteSaveGame("blocked.dat", false));
+  CHECK(std::filesystem::remove(storage.SaveFileWritePath("blocked.dat")));
+  CHECK(storage.DeleteSaveGame("missing.dat", false));
   CHECK(std::filesystem::exists(storage.SaveFileWritePath()));
   CHECK(std::filesystem::exists(storage.ThumbnailWritePath()));
   CHECK(std::filesystem::exists(storage.HeaderWritePath()));
@@ -221,7 +292,33 @@ void TestSaveAndProfileStorage() {
 
 }  // namespace
 
+static void TestAdventureResume() {
+  using namespace pvz::io;
+  std::vector<uint8_t> data(22157);
+  pvz::guest::Write(data.data(), 0, 0x0C000000);
+  pvz::guest::Write(data.data(), 4, 0xFEEDDEAD);
+  pvz::guest::Write(data.data(), 8, 8);
+  pvz::guest::Write(data.data(), 16, 0x79560000);
+  pvz::guest::Write(data.data(), 21535, 45);
+  CHECK(SavedAdventureLevel(data) == 45);
+  CHECK(StaleAdventureBoard(1, 1, 45));
+  CHECK(StaleAdventureBoard(45, 0, 25));
+  CHECK(!StaleAdventureBoard(45, 1, 45));
+  CHECK(!StaleAdventureBoard(1, 0, 45));
+  CHECK(!StaleAdventureBoard(0, 1, 45));
+  CHECK(!StaleAdventureBoard(45, 1, 0));
+  CHECK(!StaleAdventureBoard(45, 1, 51));
+  CHECK(!SavedAdventureLevel(std::span(data).first(data.size() - 1)));
+  for (auto index : {0, 4, 8, 16}) {
+    data[index] ^= 1;
+    CHECK(!SavedAdventureLevel(data));
+    data[index] ^= 1;
+  }
+}
+
 int main(int argc, char** argv) {
+  TestAdventureResume();
+  TestGuestPakAllocation();
   TestNormalization();
   TestCaseInsensitiveResolver();
   const std::filesystem::path assets_dir =

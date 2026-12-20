@@ -178,7 +178,18 @@ class ObservedDriver final : public InputDriver {
       bool may_switch = true, may_rumble = false, accepted = true;
       {
         std::lock_guard players_lock(players_mutex);
-        if (activity) players.Observe(uint64_t(id));
+        const auto key = uint64_t(id);
+        if (players.WaitingPad(key)) {
+          // Other buttons and stick motion on a spare pad must not take
+          // control of the board or switch away from the solo mouse.
+          if (!activity || !(sample.buttons & 0x0010) || !players.JoinAdventure(key)) {
+            *out = {};
+            return X_ERROR_SUCCESS;
+          }
+          REXLOG_INFO("PvZ Adventure second pad joined: user 1 device {}", key);
+        } else if (activity) {
+          players.Observe(key);
+        }
         may_switch = !players.Active() || players.User(pvz::LocalPlayers::mouse) < 0;
         accepted = !players.Active() || players.User(uint64_t(id)) >= 0 || !players.Player(1);
         may_rumble = players.Active()
@@ -293,10 +304,18 @@ void pvz::PublishReplayPad(PadSample sample, uint32_t device) {
   ++replay_packet[device];
 }
 
+void pvz::PrepareAdventurePads() {
+  if (pvz::net::IsSessionActive()) return;
+  std::lock_guard lock(players_mutex);
+  if (sony_devices.size() >= 2 && sony_devices.contains(players.FirstDevice()))
+    players.PrepareAdventure(players.FirstDevice());
+}
+
 void pvz::BeginLocalPlayers(bool mouse_first) {
   std::lock_guard lock(players_mutex);
   if (players.Active()) return;
-  players.Begin(mouse_first ? LocalPlayers::mouse : players.FirstDevice());
+  const auto pad = pvz::net::IsSessionActive() ? LocalPlayers::NetworkPad(0) : players.FirstDevice();
+  players.Begin(mouse_first ? LocalPlayers::mouse : pad);
   REXLOG_INFO("PvZ local players started: player 1 device {}", players.Player(0));
 }
 
@@ -319,7 +338,7 @@ int pvz::MouseUserIndex() {
   std::lock_guard lock(players_mutex);
   if (!players.Active()) return 0;
   const auto user = players.User(LocalPlayers::mouse);
-  return user < 0 && !players.Player(1) ? 1 : user;
+  return user < 0 && !players.Player(1) && !pvz::net::IsSessionActive() ? 1 : user;
 }
 
 void pvz::ObserveLocalMouse() {
@@ -331,12 +350,9 @@ void pvz::ObserveLocalMouse() {
 }
 
 // T38 dual-mouse: registers player 2's mouse without taking the gamepad slot.
-void pvz::ObserveLocalMouse2() {
+bool pvz::ObserveNetworkMouse(unsigned slot) {
   std::lock_guard lock(players_mutex);
-  const auto user = players.ObserveMouse2();
-  if (user >= 0 && players.User(LocalPlayers::mouse2) == user) {
-    REXLOG_INFO("PvZ local mouse 2 joined player {}", user + 1);
-  }
+  return players.ObserveNetworkDevice(slot, true);
 }
 
 int pvz::MouseUserIndex2() {
@@ -350,18 +366,16 @@ pvz::PadKind pvz::LocalPlayerPad(int user) {
   if (!players.Active() || user < 0 || user > 1) return PadKind::None;
   const auto key = players.Player(user);
   if (!key) return PadKind::None;
-  if (key == LocalPlayers::mouse) return PadKind::Mouse;
+  if (LocalPlayers::IsMouse(key)) return PadKind::Mouse;
   const auto found = sony_devices.find(key);
   return found != sony_devices.end() && found->second ? PadKind::PlayStation : PadKind::Xbox;
 }
 
 void pvz::ObserveNetPadActivity(uint32_t slot, PadSample) {
-  constexpr LocalPlayers::Key kNetPadKeyBase = 0x4E45545041440000ULL;
-  const LocalPlayers::Key key = kNetPadKeyBase + (slot & 1u);
   bool may_switch = false;
   {
     std::lock_guard lock(players_mutex);
-    players.Observe(key);
+    players.ObserveNetworkDevice(slot, false);
     may_switch = !players.Active() || players.User(LocalPlayers::mouse) < 0;
   }
   if (may_switch) pvz::PublishControllerActivity();

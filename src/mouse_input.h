@@ -6,6 +6,18 @@
 #include <optional>
 
 namespace pvz {
+// Nested guest calls may dispatch another player's events before returning.
+class ScopedMouseSlot {
+ public:
+  ScopedMouseSlot(unsigned& slot, unsigned next) : slot_(slot), saved_(slot) { slot_ = next; }
+  ~ScopedMouseSlot() { slot_ = saved_; }
+  ScopedMouseSlot(const ScopedMouseSlot&) = delete;
+  ScopedMouseSlot& operator=(const ScopedMouseSlot&) = delete;
+ private:
+  unsigned& slot_;
+  unsigned saved_;
+};
+
 // Key: a keyboard seed packet (delta 0..9) or the shovel (kKeyShovel) of the
 // mouse player, acting at the pointer like a click (key_bindings.h).
 enum class MouseEventKind { Move, Button, Wheel, Cancel, Key };

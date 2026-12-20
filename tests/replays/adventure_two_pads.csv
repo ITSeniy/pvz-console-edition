@@ -1,0 +1,10 @@
+0,400,300,wait_title
+1,4096,0,controller
+1.15,0,0,controller
+4,2,0,fixture_level
+5,4096,0,controller
+5.15,0,0,controller
+21,16,0,controller2
+21.15,0,0,controller2
+26,16,0,controller
+26.15,0,0,controller

@@ -9,6 +9,8 @@ void PublishPointer(std::optional<Point> position);
 // T38 dual-mouse: true while a second independent mouse cursor is active
 // (LAN/internet player 2, or the second physical mouse on one PC).
 bool DualMouseActive();
+int DispatchMouseUser();
+void ResetNetworkMouse();
 // click_count follows Sexy's convention: 1 = left, -1 = right.
 void PublishButton(Point position, int click_count, bool down);
 void PublishWheel(Point position, int delta);

@@ -34,6 +34,20 @@ void drain(pvz::MouseInputStream& stream, Consumer& consumer) {
 
 int main() {
   using namespace pvz;
+  {
+    unsigned slot = 0;
+    MouseButtons buttons[2];
+    check(buttons[0].Accept(1, true));
+    {
+      ScopedMouseSlot second(slot, 1);
+      check(buttons[slot].Accept(1, true));
+      { ScopedMouseSlot nested(slot, 0); check(slot == 0); }
+      check(slot == 1);
+      buttons[slot].Cancel();
+      check(!buttons[slot].Accept(1, false));
+    }
+    check(slot == 0 && buttons[slot].Accept(1, false));
+  }
   // Every partition of the same event stream must produce the same path,
   // final pointer and release count, including movement AFTER release.
   for (unsigned partition = 0; partition < 32; ++partition) {

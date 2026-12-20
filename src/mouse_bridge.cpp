@@ -126,14 +126,15 @@ pvz::MouseInputStream mouse_events;
 // T38 dual-mouse: second cursor stream (network player 2).
 std::optional<pvz::Point> pointer_2;
 pvz::MouseInputStream mouse_events_2;
-pvz::MouseButtons mouse_buttons_2;
 std::atomic_bool dual_mouse_active{false};
-thread_local int active_dispatch_user = -1;
+thread_local unsigned mouse_slot = 0;
+using ScopeMouse = pvz::ScopedMouseSlot;
+std::atomic_bool reset_mouse_slots{false};
 int ActiveMouseUser() {
-  return active_dispatch_user >= 0 ? active_dispatch_user : pvz::MouseUserIndex();
+  if (mouse_slot == 1) return 1;
+  if (dual_mouse_active.load() && pvz::MouseUserIndex2() == 1 && !pvz::LocalMouseAssigned()) return -1;
+  return pvz::MouseUserIndex();
 }
-pvz::MouseButtons mouse_buttons;
-pvz::MouseWheel mouse_wheel;
 std::atomic_bool mouse_owner{true};
 std::atomic_bool mouse_item_cursor{false};
 std::atomic_bool menu_ready{false}, board_ready{false};
@@ -154,7 +155,7 @@ struct MouseSelection {
   // Native conveyor slot numbers survive a shift. Remember the prefix's
   // identities, not its animated positions; appending a card remains safe.
   std::vector<std::array<uint32_t, 4>> packets;
-} selection;
+};
 struct ItemDrag {
   uint32_t board = 0, controls = 0, bank = 0;
   int packet = -1;
@@ -164,13 +165,12 @@ struct ItemDrag {
     const auto dx = point.x - origin.x, dy = point.y - origin.y;
     moved |= dx * dx + dy * dy >= 36;
   }
-} item_drag;
-bool discard_item_release = false;
+};
 struct BeghouledMouse {
   uint32_t board = 0;
   std::optional<pvz::Point> selected;
   bool held = false;
-} beghouled_mouse;
+};
 std::vector<uint32_t> puzzle_highlights;
 // Console Beghouled: LMB holds the native grab button (8) on this Board.
 // The swap direction comes from the mouse movement since the press.
@@ -178,26 +178,21 @@ struct ConsoleBeghouled {
   uint32_t board = 0, controls = 0;
   pvz::Point press{};
   bool swapped = false;
-} console_beghouled;
-uint32_t captured_dialog = 0;
-int captured_dialog_id = -1;
-uint32_t captured_board = 0;
-uint32_t captured_menu = 0;
-int captured_button = -1;
+};
 struct ConsolePointer {
   uint32_t controls = 0;
   pvz::Point raw{};
-} console_pointer;
+};
 struct ConsoleShovel {
   uint32_t board = 0, controls = 0;
   bool held = false;
-} console_shovel;
+};
 thread_local std::optional<pvz::Point> console_draw_offset;
 thread_local std::optional<pvz::Point> heavy_weapon_aim;
-struct HeavyWeaponMouse { uint32_t board = 0; bool firing = false; } heavy_weapon_mouse;
+struct HeavyWeaponMouse { uint32_t board = 0; bool firing = false; };
 thread_local bool explicit_mouse_collect = false;
 struct LateCursor { uint32_t board = 0, controls = 0; std::array<uint32_t, 17> graphics{}; };
-thread_local LateCursor late_cursor;
+thread_local std::array<LateCursor, 2> late_cursors;
 // VS zombie-side currency (Coin type), collected like sun.
 constexpr uint32_t kCoinBrain = 30;
 // VS zombie card: a gravestone that produces brains.
@@ -215,7 +210,35 @@ uint32_t mouse_hovered_button = 0;
 // Co-op butter: X held on a highlighted zombie (GamepadControls::Update
 // asks for held X at 8218B944). The mouse holds it for its player's controls:
 // the middle button in Console, a click with the butter tool in PC.
-struct ButterMouse { uint32_t board = 0, controls = 0; } butter_mouse;
+struct ButterMouse { uint32_t board = 0, controls = 0; };
+struct MouseGestures {
+  pvz::MouseButtons mouse_buttons;
+  pvz::MouseWheel mouse_wheel;
+  MouseSelection selection;
+  ItemDrag item_drag;
+  BeghouledMouse beghouled_mouse;
+  ConsoleBeghouled console_beghouled;
+  ConsolePointer console_pointer;
+  ConsoleShovel console_shovel;
+  HeavyWeaponMouse heavy_weapon_mouse;
+  ButterMouse butter_mouse;
+  bool discard_item_release = false;
+  uint32_t captured_dialog = 0;
+  int captured_dialog_id = -1;
+  uint32_t captured_board = 0;
+  uint32_t captured_menu = 0;
+  int captured_button = -1;
+  bool previous_owner = true;
+  std::string active_mode;
+};
+std::array<MouseGestures, 2> gestures;
+MouseGestures& CurrentMouse() { return gestures[mouse_slot]; }
+unsigned ControlSlot(uint8_t* base, uint32_t controls) {
+  return dual_mouse_active.load() && controls && Read(base, controls + 0xA0) == 1 ? 1u : 0u;
+}
+unsigned BankSlot(uint32_t bank) {
+  return dual_mouse_active.load() && bank && gestures[1].selection.bank == bank ? 1u : mouse_slot;
+}
 constexpr uint32_t kButterImage = 0x82D0AA1C;
 struct NativePadButtonPress { uint32_t manager = 0, widget = 0, user = 0; } native_pad_button_press;
 
@@ -259,11 +282,13 @@ std::array<uint32_t, 4> PacketIdentity(uint8_t* base, uint32_t packet) {
       Read(base, packet + 0x54), Read(base, packet + 0x68)};
 }
 void RememberPackets(uint8_t* base) {
+  auto& selection = CurrentMouse().selection;
   selection.packets.clear();
   for (int i = 0; i <= selection.packet; ++i)
     selection.packets.push_back(PacketIdentity(base, selection.bank + 0x50 + uint32_t(i) * 0x7C));
 }
 bool SamePackets(uint8_t* base) {
+  auto& selection = CurrentMouse().selection;
   const auto count = Read(base, selection.bank + 0x40);
   if (count > 10 || count < selection.packets.size() || selection.packets.empty()) return false;
   for (size_t i = 0; i < selection.packets.size(); ++i)
@@ -298,7 +323,7 @@ bool InactiveSeedChooser(uint32_t widget, uint8_t* base) {
 bool MouseChooser(uint32_t chooser, uint8_t* base) {
   if (!chooser || Read(base, chooser) != kSeedChooser || !pvz::LocalPlayersActive() ||
       !VersusChooser(base, chooser)) return true;
-  return int32_t(Read(base, chooser + 0xEA8)) == pvz::MouseUserIndex();
+  return int32_t(Read(base, chooser + 0xEA8)) == ActiveMouseUser();
 }
 uint32_t VisibleMouseChooser(uint32_t container, uint8_t* base) {
   uint32_t found = 0;
@@ -494,7 +519,7 @@ bool PlayerScreen(uint32_t manager, uint8_t* base) {
 bool MenuLocked(int user, uint32_t manager, uint8_t* base) {
   return pvz::LocalPlayersActive() && user != 0 && !PlayerScreen(manager, base);
 }
-bool MouseMenuLocked(uint32_t manager, uint8_t* base) { return MenuLocked(pvz::MouseUserIndex(), manager, base); }
+bool MouseMenuLocked(uint32_t manager, uint8_t* base) { return MenuLocked(ActiveMouseUser(), manager, base); }
 
 bool SharedVersusFocus(uint32_t manager, uint8_t* base) {
   const auto root = pvz::LocalPlayersActive() ? TopRootWidget(manager, base) : 0;
@@ -503,6 +528,7 @@ bool SharedVersusFocus(uint32_t manager, uint8_t* base) {
 
 void SyncMouseHover(PPCContext& ctx, uint32_t manager, std::optional<pvz::Point> position,
     uint8_t* base) {
+  auto& selection = CurrentMouse().selection;
   if (!MouseActive() ||
       Read(base, manager) != kWidgetManager) return;
   // Achievements/Cheats own the mouse; nothing behind them lights up.
@@ -621,7 +647,12 @@ void RouteMouseGuestCall(PPCFunc* fn, PPCContext& work, uint8_t* base) {
   if (fn == sub_824AE388 || fn == sub_824AE488) work.r5.u32 = uint32_t(user);
   if (pvz::LocalPlayersActive() && (fn == sub_8220B1C0 || fn == sub_8220B440 || fn == sub_8220C280))
     work.r5.u32 = uint32_t(user);
-  if (fn == sub_82139AC0 || fn == sub_8216EF50 || fn == sub_8220F370 || fn == sub_8220F510) work.r4.u32 = uint32_t(user);
+  if (fn == sub_82139AC0 || fn == sub_8216EF50) {
+    const auto board = fn == sub_82139AC0 ? work.r3.u32 : Read(base, work.r3.u32 + 0x20);
+    const auto controls = MouseControls(board, base);
+    if (controls && Read(base, controls + 0x9C) < 2) work.r4.u32 = Read(base, controls + 0x9C);
+  }
+  if (fn == sub_8220F370 || fn == sub_8220F510) work.r4.u32 = uint32_t(user);
   if (fn == sub_82153300 || fn == sub_821388A0 || fn == sub_82139238) work.r7.u32 = uint32_t(user);
   if (fn == sub_82139808) work.r5.u32 = uint32_t(user);
 }
@@ -649,14 +680,15 @@ void DropMouseItem(PPCContext& ctx, uint8_t* base, uint32_t board) {
 
 // Releases the console Beghouled grab button, as the pad's own release would.
 void ReleaseConsoleBeghouled(PPCContext& ctx, uint8_t* base) {
-  const auto board = std::exchange(console_beghouled, {}).board;
+  const auto board = std::exchange(CurrentMouse().console_beghouled, {}).board;
   if (const auto challenge = board ? Read(base, board + 0x1D4) : 0)
     GuestCall(ctx, base, sub_82153CC8, challenge, 8, 0);
 }
 
 bool PlantMouse(uint32_t controls, uint8_t* base) {
+  auto& selection = CurrentMouse().selection;
   if (!MouseActive() || !controls ||
-      Read(base, controls) != kGamepadControls || int32_t(Read(base, controls + 0xA0)) != pvz::MouseUserIndex())
+      Read(base, controls) != kGamepadControls || int32_t(Read(base, controls + 0xA0)) != ActiveMouseUser())
     return false;
   const auto board = Read(base, controls + 0x44);
   const auto app = Read(base, controls + 0x20);
@@ -666,7 +698,7 @@ bool PlantMouse(uint32_t controls, uint8_t* base) {
   // bonus single-player boards at 37-50/90. They use the same native bank
   // and primary controls. Keep cinematic/service/multiplayer modes outside
   // this route, along with Heavy Weapon's separate input model.
-  const bool single_player = mode == kModeAdventure || mode == 90 ||
+  const bool single_player = mode == kModeAdventure || (mode == 1 && IsWhackAZombie(base, app)) || mode == 90 ||
       (mode >= 2 && mode <= 71 && mode != kModeHeavyWeapon && mode != kModeZenGarden && mode != kModeTreeOfWisdom);
   const bool izombie = (mode >= 53 && mode <= 69 && (mode & 1)) || mode == 71;
   const bool multiplayer = pvz::LocalPlayersActive() && (mode >= 73 && mode <= 89);
@@ -714,6 +746,7 @@ bool OverPlantingField(uint32_t bank, pvz::Point local, uint8_t* base) {
 }
 
 void HideUnselectedCursor(uint32_t controls, uint8_t* base) {
+  auto& selection = CurrentMouse().selection;
   if (!PcMouseMode() || !PlantMouse(controls, base) || selection.packet >= 0) return;
   const auto cursor = MouseCursor(selection.board, base);
   if (selection.usable_seed && cursor && Read(base, cursor + 0x4C) == 2) {
@@ -724,7 +757,7 @@ void HideUnselectedCursor(uint32_t controls, uint8_t* base) {
   // The console Update rebuilds this preview every frame. Mouse mode needs
   // an empty hand until a card is picked. Costs/cooldowns stay in guest code.
   const auto app = BoardApp(base, selection.board);
-  if (cursor) { Write(base, cursor + 0x44, uint32_t(-1)); Write(base, cursor + 0x4C, selection.shovel ? 6 : GameMode(base, app) == kModeWhackAZombie ? 7 : 0); }
+  if (cursor) { Write(base, cursor + 0x44, uint32_t(-1)); Write(base, cursor + 0x4C, selection.shovel ? 6 : IsWhackAZombie(base, app) ? 7 : 0); }
   Write(base, controls + 0xC0, uint32_t(-1));
   base[controls + 0xC5] = 0;
 }
@@ -734,20 +767,22 @@ void ApplyPointer(PPCContext& ctx, uint32_t controls, uint8_t* base,
     std::optional<pvz::Point> position = std::nullopt);
 
 void CancelMouseGestures(PPCContext& ctx, uint8_t* base, uint32_t manager) {
+  auto& selection = CurrentMouse().selection;
+  const auto old_butter = std::exchange(CurrentMouse().butter_mouse, {});
   const auto old_selection = selection;
-  const auto old_shovel = console_shovel;
-  const auto old_beghouled = beghouled_mouse;
-  const auto old_menu = captured_menu, old_dialog = captured_dialog;
-  const int old_button = captured_button, old_dialog_id = captured_dialog_id;
-  if (item_drag.board) {
-    discard_item_release = true;
+  const auto old_shovel = CurrentMouse().console_shovel;
+  const auto old_beghouled = CurrentMouse().beghouled_mouse;
+  const auto old_menu = CurrentMouse().captured_menu, old_dialog = CurrentMouse().captured_dialog;
+  const int old_button = CurrentMouse().captured_button, old_dialog_id = CurrentMouse().captured_dialog_id;
+  if (CurrentMouse().item_drag.board) {
+    CurrentMouse().discard_item_release = true;
     PVZ_TRACE("PvZ item drag cancelled input or screen changed");
   }
   // Withdraw all custom capture before callbacks can enter a nested modal loop.
-  selection = {}; item_drag = {}; console_shovel = {}; beghouled_mouse = {};
-  heavy_weapon_mouse = {}; captured_board = 0;
-  captured_menu = captured_dialog = 0; captured_button = captured_dialog_id = -1;
-  mouse_buttons.Cancel(); mouse_wheel.Cancel();
+  selection = {}; CurrentMouse().item_drag = {}; CurrentMouse().console_shovel = {}; CurrentMouse().beghouled_mouse = {};
+  CurrentMouse().heavy_weapon_mouse = {}; CurrentMouse().captured_board = 0;
+  CurrentMouse().captured_menu = CurrentMouse().captured_dialog = 0; CurrentMouse().captured_button = CurrentMouse().captured_dialog_id = -1;
+  CurrentMouse().mouse_buttons.Cancel(); CurrentMouse().mouse_wheel.Cancel();
   auto call = [&](PPCFunc* fn, uint32_t self, int a = 0, int b = 0, int c = 0) {
     MouseGuestCall(ctx, base, fn, self, a, b, c);
   };
@@ -756,8 +791,12 @@ void CancelMouseGestures(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   if (LiveWidget(manager, old_dialog, base))
     if (auto button = FindMenuButton(old_dialog, old_dialog_id, base, false)) base[button + 0x74] = 0;
   auto board = FindRootWidget(manager, kBoard, base, true);
-  if (console_beghouled.board == board && board) ReleaseConsoleBeghouled(ctx, base);
-  else console_beghouled = {};
+  if (board && board == old_butter.board && MouseControls(board, base) == old_butter.controls) {
+    call(sub_8214D1B8, board, 8);
+    board = FindRootWidget(manager, kBoard, base, true);
+  }
+  if (CurrentMouse().console_beghouled.board == board && board) ReleaseConsoleBeghouled(ctx, base);
+  else CurrentMouse().console_beghouled = {};
   if (board && board == old_beghouled.board)
     if (const auto challenge = Read(base, board + 0x1D4)) base[challenge + 0x28] = 0;
   if (board && board == old_shovel.board && MouseControls(board, base) == old_shovel.controls && old_shovel.held) {
@@ -769,6 +808,7 @@ void CancelMouseGestures(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   if (board && board == old_selection.board && MouseControls(board, base) == old_selection.controls &&
       MouseSeedBank(board, old_selection.controls, base) == old_selection.bank)
     DropMouseItem(ctx, base, board);
+  if (mouse_slot == 1) return;  // P2 must not release P1 widget capture.
   pvz::CancelServiceMouse(ctx, base, board);
   pvz::CancelChallengeMouse(base, TopRootWidget(manager, base));
   if (mouse_item_cursor.exchange(false)) pvz::RefreshHostSettings();
@@ -803,6 +843,23 @@ class MouseDispatch {
   }
 
  private:
+  pvz::MouseWheel& mouse_wheel = CurrentMouse().mouse_wheel;
+  MouseSelection& selection = CurrentMouse().selection;
+  ItemDrag& item_drag = CurrentMouse().item_drag;
+  BeghouledMouse& beghouled_mouse = CurrentMouse().beghouled_mouse;
+  ConsoleBeghouled& console_beghouled = CurrentMouse().console_beghouled;
+  ConsolePointer& console_pointer = CurrentMouse().console_pointer;
+  ConsoleShovel& console_shovel = CurrentMouse().console_shovel;
+  HeavyWeaponMouse& heavy_weapon_mouse = CurrentMouse().heavy_weapon_mouse;
+  ButterMouse& butter_mouse = CurrentMouse().butter_mouse;
+  bool& discard_item_release = CurrentMouse().discard_item_release;
+  uint32_t& captured_dialog = CurrentMouse().captured_dialog;
+  int& captured_dialog_id = CurrentMouse().captured_dialog_id;
+  uint32_t& captured_board = CurrentMouse().captured_board;
+  uint32_t& captured_menu = CurrentMouse().captured_menu;
+  int& captured_button = CurrentMouse().captured_button;
+  bool& previous_owner = CurrentMouse().previous_owner;
+  std::string& active_mode = CurrentMouse().active_mode;
   PPCContext& ctx;
   uint8_t* base;
   const pvz::MouseInputEvent* input;
@@ -864,7 +921,7 @@ class MouseDispatch {
     const auto uses = Read(base, packet + 0x68);
     Write(base, controls + 0xBC, uint32_t(selection.packet));
     const auto app = BoardApp(base, board);
-    const auto whack_cursor = GameMode(base, app) == kModeWhackAZombie ? MouseCursor(board, base) : 0;
+    const auto whack_cursor = IsWhackAZombie(base, app) ? MouseCursor(board, base) : 0;
     if (whack_cursor) {
       Write(base, whack_cursor + 0x44, Read(base, packet + 0x50));
       Write(base, whack_cursor + 0x4C, 1);
@@ -977,11 +1034,9 @@ class MouseDispatch {
       logged = true;
     }
     if (Read(base, manager) != kWidgetManager) return false;
-    static bool previous_owner = true;
     active_mouse = MouseActive();
     changed_owner = previous_owner != active_mouse;
     previous_owner = active_mouse;
-    static std::string active_mode;
     const auto mode = REXCVAR_GET(pvz_cursor_mode);
     if (active_mode != mode) {
       active_mode = mode;
@@ -991,7 +1046,7 @@ class MouseDispatch {
     cancel = input && input->kind == pvz::MouseEventKind::Cancel;
     {
       std::lock_guard lock(pointer_mutex);
-      snapshot = pointer; // Only the last consumed event, never future UI input.
+      snapshot = mouse_slot ? pointer_2 : pointer; // Only the last consumed event, never future UI input.
     }
     if (cancel) CancelMouseGestures(ctx, base, manager);
     focused_root = TopRootWidget(manager, base);
@@ -1042,16 +1097,15 @@ class MouseDispatch {
         Call(sub_8214CDC0, focused_root, 5, 0, 0);
     }
     if (REXCVAR_GET(pvz_mouse_cursor)) pvz::UpdateMouseNavigation(ctx, manager, base);
-    pvz::UpdatePcMenus(ctx, base, manager);
     if (pvz::HostMenuOpen()) {
       CancelMouseGestures(ctx, base, manager);
       return false;
     }
     const bool whack_hammer = focused_root && Read(base, focused_root) == kBoard &&
-        BoardMode(base, focused_root) == kModeWhackAZombie && MouseCursorType(focused_root, base) == 7;
+        IsWhackAZombie(base, BoardApp(base, focused_root)) && MouseCursorType(focused_root, base) == 7;
     if ((!focused_root || Read(base, focused_root) != kBoard ||
         (!selection.shovel && !selection.usable_seed && selection.packet < 0 && !whack_hammer)) &&
-        mouse_item_cursor.exchange(false))
+        !mouse_slot && mouse_item_cursor.exchange(false))
       pvz::RefreshHostSettings();
     if (changed_owner) {
       selection.packet = -1;
@@ -1154,7 +1208,7 @@ class MouseDispatch {
     if (!event.down && !ReleaseCapture()) return;
     if (input) {
       std::lock_guard lock(pointer_mutex);
-      if (!mouse_events.Current(*input)) return;
+      if (!(mouse_slot ? mouse_events_2 : mouse_events).Current(*input)) return;
     }
     if (event.click > 0 && event.down) discard_item_release = false;
     if (event.click > 0 && !event.down && discard_item_release) {
@@ -1249,7 +1303,7 @@ class MouseDispatch {
     // cancels the window when the mouse is player 1.
     if (event.click != 2 && pvz::LocalPlayersActive()) {
       if (const auto waiting = VisibleDescendant(manager, kWaitForSecondPlayer, base)) {
-        const auto user = pvz::MouseUserIndex();
+        const auto user = ActiveMouseUser();
         if (event.down && user >= 0) {
           Call(rex::runtime::ResolveIndirectFunction(Read(base, Read(base, waiting) + 0xC0)),
               waiting, event.click > 0 ? 6 : 7, user, 0);
@@ -1503,7 +1557,7 @@ class MouseDispatch {
                 (state == 1 && base[chosen + 0x3C])) PlaySample(app, 0x82D0AA24);
             else if (state == 1) Call(sub_8220B1C0, chooser, int(chosen), 0, 0);
             else if (index == 48 && state != 1) {
-              Write(base, chooser + 0xEAC + (pvz::LocalPlayersActive() ? uint32_t(pvz::MouseUserIndex()) * 4 : 0), 48);
+              Write(base, chooser + 0xEAC + (pvz::LocalPlayersActive() ? uint32_t(ActiveMouseUser()) * 4 : 0), 48);
               Call(sub_8220C280, chooser, 6, int(Read(base, chooser + 0xEA8)), 0);
             }
             else if (state == 3) Call(sub_8220B440, chooser, int(chosen), 0, 0);
@@ -1570,15 +1624,15 @@ class MouseDispatch {
         Read(base, primary + 0xA0) == uint32_t(-1)) {
       // Start joins/reconnects through Board's own two-player controller
       // binding; the following click belongs to that player's controls.
-      Call(sub_8214CDC0, widget, 5, pvz::MouseUserIndex(), 0);
+      Call(sub_8214CDC0, widget, 5, ActiveMouseUser(), 0);
       if (Read(base, primary + 0xA0) == uint32_t(-1)) {
-        Call(sub_8214CDC0, widget, 6, pvz::MouseUserIndex(), 0);
+        Call(sub_8214CDC0, widget, 6, ActiveMouseUser(), 0);
         return true;
       }
     }
     // Zen Garden has its own native mouse actions; avoid dispatching twice.
     if (!app || GameMode(base, app) == kModeZenGarden || !primary ||
-        Read(base, primary) != kGamepadControls || int32_t(Read(base, primary + 0xA0)) != pvz::MouseUserIndex())
+        Read(base, primary) != kGamepadControls || int32_t(Read(base, primary + 0xA0)) != ActiveMouseUser())
       return false;
     ApplyPointer(ctx, primary, base, event.point);
     tutorial = int32_t(Read(base, widget + 0x5620));
@@ -1677,12 +1731,12 @@ class MouseDispatch {
     return false;
   }
   bool ConsoleWhackClick() {
-    if (!PcMouseMode() && mini_mode == kModeWhackAZombie && PlantMouse(primary, base)) {
+    if (!PcMouseMode() && IsWhackAZombie(base, app) && PlantMouse(primary, base)) {
       const auto local = pvz::MapBoardPointer(event.point);
       if (!event.down || !local || BoardPaused(base, widget)) return true;
       const int packet = PacketAt(selection.bank, *local, base);
       if (packet >= 0 && event.click == 1) Write(base, primary + 0xBC, packet);
-      else if (event.click == 1) Call(sub_82153018, Read(base, widget + 0x1D4), int(local->x), int(local->y), 0);
+      else if (event.click == 1) Call(sub_82153018, Read(base, widget + 0x1D4), int(local->x), int(local->y), ActiveMouseUser());
       else {
         const auto cursor = MouseCursor(widget, base);
         const auto selected = Read(base, primary + 0xBC);
@@ -1932,7 +1986,7 @@ class MouseDispatch {
     const auto challenge = Read(base, widget + 0x1D4);
     if (mini_mode == kModeBeghouled || mini_mode == kModeZombiquarium || mini_mode == kModeBeghouledTwist ||
         (mini_mode == kModeSlotMachine && Read(base, hit + 4) == 22) ||
-        (mini_mode == kModeWhackAZombie && selection.packet < 0 && !selection.usable_seed)) {
+        (IsWhackAZombie(base, app) && selection.packet < 0 && !selection.usable_seed)) {
       if (mini_mode == kModeBeghouled && BeghouledSecondClick(hit, local)) return true;
       Call(sub_82153300, challenge, int(local.x), int(local.y), int(hit));
       if (mini_mode == kModeBeghouled && base[challenge + 0x28]) {
@@ -2074,11 +2128,23 @@ class MouseDispatch {
 
 void DispatchWidgetEvent(PPCContext& ctx, uint8_t* base,
     const pvz::MouseInputEvent* input, bool lost_focus) {
+  if (input && input->kind == pvz::MouseEventKind::Button && input->down &&
+      input->point && pvz::net::IsSessionActive()) {
+    PVZ_TRACE("PvZ net mouse dispatch slot {} user {} point {},{}", mouse_slot,
+              ActiveMouseUser(), input->point->x, input->point->y);
+  }
   MouseDispatch(ctx, base, input, lost_focus).Run();
 }
 
 void DispatchWidgets(PPCContext& ctx, uint8_t* base) {
   if (Read(base, ctx.r3.u32) != kWidgetManager) return;
+  ScopeMouse primary_slot(mouse_slot, 0);
+  if (reset_mouse_slots.exchange(false)) {
+    CancelMouseGestures(ctx, base, ctx.r3.u32);
+    ScopeMouse secondary_slot(mouse_slot, 1);
+    CancelMouseGestures(ctx, base, ctx.r3.u32);
+    gestures = {};
+  }
   static bool enabled_before = false;
   const bool enabled = REXCVAR_GET(pvz_mouse_cursor);
   {
@@ -2091,9 +2157,16 @@ void DispatchWidgets(PPCContext& ctx, uint8_t* base) {
   static uint32_t previous_root = 0;
   // A screen change ends every gesture that started on the previous screen.
   auto track_root = [&] {
+    ScopeMouse root_slot(mouse_slot, 0);
     const auto root = TopRootWidget(ctx.r3.u32, base);
-    if (previous_root && previous_root != root) CancelMouseGestures(ctx, base, ctx.r3.u32);
-    previous_root = root;
+    const auto previous = std::exchange(previous_root, root);
+    if (previous && previous != root) {
+      CancelMouseGestures(ctx, base, ctx.r3.u32);
+      if (dual_mouse_active.load()) {
+        ScopeMouse secondary_slot(mouse_slot, 1);
+        CancelMouseGestures(ctx, base, ctx.r3.u32);
+      }
+    }
   };
   bool dispatched = false;
   // Pop one at a time: a purchase callback can enter a nested modal loop.
@@ -2113,7 +2186,7 @@ void DispatchWidgets(PPCContext& ctx, uint8_t* base) {
     }
     track_root();
     if (event->kind == pvz::MouseEventKind::Button &&
-        !mouse_buttons.Accept(event->click, event->down)) {
+        !CurrentMouse().mouse_buttons.Accept(event->click, event->down)) {
       PVZ_TRACE("PvZ mouse unmatched button {} generation {} ignored", event->sequence, event->generation);
       continue;
     }
@@ -2130,11 +2203,7 @@ void DispatchWidgets(PPCContext& ctx, uint8_t* base) {
   }
   // T38 dual-mouse: drain remote P2 mouse stream when active in a network session.
   if (dual_mouse_active.load(std::memory_order_relaxed)) {
-    struct ScopeUser {
-      int prev;
-      explicit ScopeUser(int u) : prev(active_dispatch_user) { active_dispatch_user = u; }
-      ~ScopeUser() { active_dispatch_user = prev; }
-    } scope(1);
+    ScopeMouse secondary_slot(mouse_slot, 1);
     for (size_t i = 0; i < pvz::MouseInputStream::kCapacity; ++i) {
       std::optional<pvz::MouseInputEvent> event;
       bool lost_focus = false;
@@ -2147,8 +2216,9 @@ void DispatchWidgets(PPCContext& ctx, uint8_t* base) {
         lost_focus = mouse_events_2.TakeFocusLost();
         pointer_2 = event->point;
       }
+      track_root();
       if (event->kind == pvz::MouseEventKind::Button &&
-          !mouse_buttons_2.Accept(event->click, event->down)) {
+          !CurrentMouse().mouse_buttons.Accept(event->click, event->down)) {
         continue;
       }
       DispatchWidgetEvent(ctx, base, &*event, lost_focus);
@@ -2158,10 +2228,10 @@ void DispatchWidgets(PPCContext& ctx, uint8_t* base) {
   const auto ready_root = TopRootWidget(ctx.r3.u32, base);
   replay_screen.store(ready_root ? Read(base, ready_root) : 0, std::memory_order_relaxed);
   bool queue_empty;
-  { std::lock_guard lock(pointer_mutex); queue_empty = !mouse_events.Pending(); }
+  { std::lock_guard lock(pointer_mutex); queue_empty = !mouse_events.Pending() && !mouse_events_2.Pending(); }
   replay_input_idle.store(queue_empty && !Read(base, ctx.r3.u32 + 0x114) &&
-      !item_drag.board && !captured_menu && !captured_dialog && !console_shovel.held &&
-      !beghouled_mouse.held && !heavy_weapon_mouse.firing, std::memory_order_relaxed);
+      !CurrentMouse().item_drag.board && !CurrentMouse().captured_menu && !CurrentMouse().captured_dialog && !CurrentMouse().console_shovel.held &&
+      !CurrentMouse().beghouled_mouse.held && !CurrentMouse().heavy_weapon_mouse.firing, std::memory_order_relaxed);
 
 }
 
@@ -2182,7 +2252,7 @@ void ApplyPointer(PPCContext& ctx, uint32_t controls, uint8_t* base, std::option
   if (Read(base, controls) != kGamepadControls) return;
   const int32_t ctrl_user = int32_t(Read(base, controls + 0xA0));
   const bool is_p2_dual = (ctrl_user == 1 && dual_mouse_active.load(std::memory_order_relaxed));
-  if (!is_p2_dual && ctrl_user != pvz::MouseUserIndex()) return;
+  if (!is_p2_dual && ctrl_user != ActiveMouseUser()) return;
   std::optional<pvz::Point> snapshot;
   if (position) snapshot = position;
   else {
@@ -2193,8 +2263,8 @@ void ApplyPointer(PPCContext& ctx, uint32_t controls, uint8_t* base, std::option
   snapshot = pvz::MapBoardPointer(*snapshot);
   if (!snapshot) return;
   const bool pc = PcMouseMode();
-  if (!pc && console_pointer.controls == controls &&
-      console_pointer.raw.x == snapshot->x && console_pointer.raw.y == snapshot->y) return;
+  if (!pc && CurrentMouse().console_pointer.controls == controls &&
+      CurrentMouse().console_pointer.raw.x == snapshot->x && CurrentMouse().console_pointer.raw.y == snapshot->y) return;
   // Console RMB dig hold (state 6) keeps the plant it started on. The native
   // update holds the cursor on that cell; moving it would shake the dig icon.
   if (!pc && Read(base, controls + 0x68) == 6) return;
@@ -2210,9 +2280,9 @@ void ApplyPointer(PPCContext& ctx, uint32_t controls, uint8_t* base, std::option
     return;
   }
   if (pc) {
-    if (console_pointer.controls == controls) {
+    if (CurrentMouse().console_pointer.controls == controls) {
       state(1); // Stop the previous console attraction when changing modes.
-      console_pointer = {};
+      CurrentMouse().console_pointer = {};
     }
   }
   // StateEnter(1), when leaving state 4, copies the old snap target to
@@ -2222,7 +2292,7 @@ void ApplyPointer(PPCContext& ctx, uint32_t controls, uint8_t* base, std::option
   write_float(0x7C, 0);
   write_float(0x80, 0);
   if (!pc) {
-    console_pointer = {controls, *snapshot};
+    CurrentMouse().console_pointer = {controls, *snapshot};
     const auto board = Read(base, controls + 0x44);
     const auto app = Read(base, controls + 0x20);
     if (PlantMouse(controls, base) && app && GameScene(base, app) == kScenePlaying &&
@@ -2237,7 +2307,7 @@ void ApplyPointer(PPCContext& ctx, uint32_t controls, uint8_t* base, std::option
       // Whack-a-Zombie swings at the pointer itself; snapping its hammer to
       // a cell made it jump between the pointer and the cell.
       // Cob Cannon aiming (+D0) follows the pointer too, like the PC target.
-      if (lawn && GameMode(base, app) != kModeWhackAZombie && !base[controls + 0xD0]) state(4);
+      if (lawn && !IsWhackAZombie(base, app) && !base[controls + 0xD0]) state(4);
       else if (Read(base, controls + 0x68) != 1) state(1);
       if (REXCVAR_GET(pvz_input_trace) && lawn)
         REXLOG_INFO("PvZ console pointer {},{} target {},{}", snapshot->x, snapshot->y,
@@ -2257,7 +2327,7 @@ void pvz::PublishPointer(std::optional<Point> position) {
     pvz::net::CaptureLocalMouseEvent(ev);
     return;
   }
-  if (pvz::LocalPlayersActive() && pvz::MouseUserIndex() < 0) return;
+  if (pvz::LocalPlayersActive() && ActiveMouseUser() < 0) return;
   std::lock_guard lock(pointer_mutex);
   if (!REXCVAR_GET(pvz_mouse_cursor)) return;
   mouse_events.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
@@ -2273,7 +2343,7 @@ void pvz::PublishButton(Point position, int click_count, bool down) {
   if (!REXCVAR_GET(pvz_mouse_cursor)) return;
   if (down && click_count > 0 && RequestIntroSkip()) return;
   if (down) pvz::ObserveLocalMouse();
-  if (pvz::LocalPlayersActive() && pvz::MouseUserIndex() < 0) return;
+  if (pvz::LocalPlayersActive() && ActiveMouseUser() < 0) return;
   std::lock_guard lock(pointer_mutex);
   mouse_events.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
   if (down) mouse_owner.store(true, std::memory_order_relaxed);
@@ -2286,7 +2356,7 @@ void pvz::PublishWheel(Point position, int delta) {
     pvz::net::CaptureLocalMouseEvent(ev);
     return;
   }
-  if (pvz::LocalPlayersActive() && pvz::MouseUserIndex() < 0) return;
+  if (pvz::LocalPlayersActive() && ActiveMouseUser() < 0) return;
   std::lock_guard lock(pointer_mutex);
   if (!REXCVAR_GET(pvz_mouse_cursor)) return;
   mouse_events.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
@@ -2302,7 +2372,7 @@ void pvz::PublishKeyAction(int action, bool down) {
     return;
   }
   if (!REXCVAR_GET(pvz_mouse_cursor)) return;
-  if (pvz::LocalPlayersActive() && pvz::MouseUserIndex() < 0) return;
+  if (pvz::LocalPlayersActive() && ActiveMouseUser() < 0) return;
   // The Cheats/Keyboard windows cover the game; a key press there is theirs.
   // A release still passes, so a shovel held into the window is let go.
   if (down && pvz::HostMenuOpen()) return;
@@ -2316,25 +2386,26 @@ void pvz::NotifyMouseModeChanged() {
   std::lock_guard lock(pointer_mutex);
   mouse_events.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
 }
+void pvz::ResetNetworkMouse() {
+  std::lock_guard lock(pointer_mutex);
+  if (!dual_mouse_active.exchange(false)) return;
+  pointer_2.reset();
+  mouse_events_2 = {};
+  mouse_events.Cancel(MouseCancelReason::Disabled);
+  reset_mouse_slots = true;
+}
+
 void pvz::InjectNetMouseEvents(uint8_t player_slot, std::span<const MouseInputEvent> events) {
   if (!REXCVAR_GET(pvz_mouse_cursor)) return;
   const bool is_p2 = (player_slot == 1);
   auto& sink = is_p2 ? mouse_events_2 : mouse_events;
-  if (is_p2) {
-    dual_mouse_active.store(true, std::memory_order_relaxed);
-    if (std::any_of(events.begin(), events.end(), [](const auto& event) {
-          return event.kind == MouseEventKind::Button && event.down;
-        })) {
-      pvz::ObserveLocalMouse2();
-    }
-  } else {
-    if (std::any_of(events.begin(), events.end(), [](const auto& event) {
-          return event.kind == MouseEventKind::Button && event.down;
-        })) {
-      pvz::ObserveLocalMouse();
-    }
-    if (pvz::LocalPlayersActive() && pvz::MouseUserIndex() < 0) return;
-  }
+  const bool pressed = std::any_of(events.begin(), events.end(), [](const auto& event) {
+    return event.kind == MouseEventKind::Button && event.down;
+  });
+  if (pressed && !pvz::ObserveNetworkMouse(player_slot)) return;
+  if (pvz::LocalPlayersActive() &&
+      (is_p2 ? pvz::MouseUserIndex2() : pvz::MouseUserIndex()) != player_slot) return;
+  if (is_p2) dual_mouse_active.store(true, std::memory_order_relaxed);
   std::lock_guard lock(pointer_mutex);
   sink.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
   for (const auto& event : events) {
@@ -2371,7 +2442,7 @@ void pvz::PublishReplayMouseBatch(std::span<const MouseInputEvent> events) {
   if (std::any_of(events.begin(), events.end(), [](const auto& event) {
         return event.kind == MouseEventKind::Button && event.down;
       })) pvz::ObserveLocalMouse();
-  if (pvz::LocalPlayersActive() && pvz::MouseUserIndex() < 0) return;
+  if (pvz::LocalPlayersActive() && ActiveMouseUser() < 0) return;
   std::lock_guard lock(pointer_mutex);
   mouse_events.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
   for (const auto& event : events) {
@@ -2405,7 +2476,8 @@ bool pvz::ReplayInputIdle() {
   return !mouse_events.Pending() && replay_input_idle.load(std::memory_order_relaxed);
 }
 bool pvz::MouseOwnsInput() { return MouseActive(); }
-bool pvz::MouseOwnsMenus() { return MouseActive() && (!pvz::LocalPlayersActive() || pvz::MouseUserIndex() == 0); }
+bool pvz::MouseOwnsMenus() { return MouseActive() && (!pvz::LocalPlayersActive() || ActiveMouseUser() == 0); }
+int pvz::DispatchMouseUser() { return ActiveMouseUser(); }
 bool pvz::DualMouseActive() { return dual_mouse_active.load(std::memory_order_relaxed); }
 bool pvz::SecondPlayerPromptOpen() { return second_player_prompt.load(std::memory_order_relaxed); }
 bool pvz::HostCursorVisible() {
@@ -2446,6 +2518,7 @@ REX_HOOK_RAW(sub_824AE518) {
 }
 
 REX_HOOK_RAW(sub_824A5F48) {
+  auto& selection = CurrentMouse().selection;
   const auto manager = ctx.r3.u32;
   // VS mode selection uses one shared focus. Keep a pad's button press until
   // its matching release; another player's mouse hover must not cancel it.
@@ -2461,7 +2534,7 @@ REX_HOOK_RAW(sub_824A5F48) {
     if ((requested && IsGameButton(Read(base, requested))) ||
         (current && IsGameButton(Read(base, current)))) {
       std::optional<pvz::Point> snapshot;
-      { std::lock_guard lock(pointer_mutex); snapshot = pointer; }
+      { std::lock_guard lock(pointer_mutex); snapshot = mouse_slot ? pointer_2 : pointer; }
       ctx.r4.u32 = HoveredButton(manager, snapshot, base);
       const auto root = TopRootWidget(manager, base);
       if (root && Read(base, root) == kBoard) {
@@ -2485,13 +2558,13 @@ REX_HOOK_RAW(sub_8216EF50) {
   const auto primary = board ? MouseControls(board, base) : 0;
   const auto type = Read(base, ctx.r3.u32 + 0x80);
   const bool mouse_player = PlantMouse(primary, base) || (primary && Read(base, primary) == kZenControls &&
-      int32_t(Read(base, primary + 0xA0)) == pvz::MouseUserIndex() && MouseActive());
+      int32_t(Read(base, primary + 0xA0)) == ActiveMouseUser() && MouseActive());
   const bool proximity = ctx.lr == 0x8218C1C4 || ctx.lr == 0x821922F8;
   // A dropped seed packet is taken only by a click in both mouse modes, so a
   // right-click cancel is not undone by the cursor still resting on it.
   const bool seed = type == 16 && !explicit_mouse_collect;
-  // The collector is the signed-in user; in VS/Co-op the mouse can be user 1.
-  const bool mouse_collector = int32_t(ctx.r4.u32) == std::max(0, pvz::MouseUserIndex());
+  // Coin::Collect takes the board side, including after a VS side swap.
+  const bool mouse_collector = primary && ctx.r4.u32 == Read(base, primary + 0x9C);
   if (MouseActive() && mouse_collector && mouse_player && ((type >= 1 && type <= 7) || type == 16 || type == kCoinBrain) &&
       (seed || (PcMouseMode() && proximity))) {
     static uint32_t traced_coin = 0;
@@ -2606,21 +2679,28 @@ REX_HOOK_RAW(sub_82188310) {
 REX_HOOK_RAW(sub_824A6140) {
   const auto manager = ctx.r3.u32;
   pvz::UpdateControllerAssets(ctx, base);
-  if (Read(base, manager) == kWidgetManager) pvz::RestoreMenuPanel(ctx, base, manager);
+  if (Read(base, manager) == kWidgetManager) {
+    pvz::RestoreMenuPanel(ctx, base, manager);
+    static thread_local bool updating = false;
+    if (!updating) {
+      updating = true;
+      pvz::UpdatePcMenus(ctx, base, manager);
+      updating = false;
+    }
+  }
   DispatchWidgets(ctx, base);
   __imp__sub_824A6140(ctx, base);
   std::optional<pvz::Point> snapshot;
-  { std::lock_guard lock(pointer_mutex); snapshot = pointer; }
+  { std::lock_guard lock(pointer_mutex); snapshot = mouse_slot ? pointer_2 : pointer; }
   SyncMouseHover(ctx, manager, snapshot, base);
 }
 REX_HOOK_RAW(sub_824A6198) {
   const auto manager = ctx.r3.u32;
   pvz::UpdateControllerAssets(ctx, base);
-  if (Read(base, manager) == kWidgetManager) pvz::RestoreMenuPanel(ctx, base, manager);
   DispatchWidgets(ctx, base);
   __imp__sub_824A6198(ctx, base);
   std::optional<pvz::Point> snapshot;
-  { std::lock_guard lock(pointer_mutex); snapshot = pointer; }
+  { std::lock_guard lock(pointer_mutex); snapshot = mouse_slot ? pointer_2 : pointer; }
   SyncMouseHover(ctx, manager, snapshot, base);
 }
 
@@ -2671,6 +2751,7 @@ REX_HOOK_RAW(sub_8216ED60) {
 }
 REX_EXTERN(__imp__sub_8216F3D0);
 REX_HOOK_RAW(sub_8216F3D0) {
+  auto& selection = CurrentMouse().selection;
   const auto coin = ctx.r3.u32, board = Read(base, coin + 0x20);
   const auto type = Read(base, coin + 0x80);
   if (!PcMouseMode() || !((type >= 1 && type <= 7) || type == 16 || type == kCoinBrain) || !board ||
@@ -2686,11 +2767,11 @@ REX_HOOK_RAW(sub_8216F3D0) {
   // cell, stealing clicks from nearby plants. Use PC image bounds, with a
   // small margin for sun and the original PC hammer collection allowance.
   const pvz::Point point{float(ctx.r4.s32), float(ctx.r5.s32)};
-  const auto mode = BoardMode(base, board);
-  const int margin = type == 4 || mode == kModeWhackAZombie ? 15 : 0;
-  const int extra_height = mode == kModeWhackAZombie ? 30 : 0;
+  const bool whack = IsWhackAZombie(base, BoardApp(base, board));
+  const int margin = type == 4 || whack ? 15 : 0;
+  const int extra_height = whack ? 30 : 0;
   const auto cursor = MouseCursor(board, base);
-  const bool hand_free = type != 16 || mode == kModeWhackAZombie ||
+  const bool hand_free = type != 16 || whack ||
       (cursor && (Read(base, cursor + 0x4C) == 0 || Read(base, cursor + 0x4C) == 7) && selection.packet < 0 && !selection.shovel);
   const bool hit = !base[coin + 0x5C] && !base[coin + 0x74] && Read(base, coin + 0x84) != 7 &&
       hand_free && pvz::InRect(point, Float(base, coin + 0x40) - margin,
@@ -2713,8 +2794,8 @@ REX_HOOK_RAW(sub_821516D8) {
   const auto x = ctx.r4.s32, y = ctx.r5.s32;
   // The Beghouled update's own drag check and Challenge::MouseMove's
   // capture path (see ConsoleBeghouledDrag).
-  if ((ctx.lr == 0x82154AA8 || ctx.lr == 0x82152F94) && MouseActive() && !PcMouseMode() && console_beghouled.board &&
-      Read(base, challenge + 0x20) == console_beghouled.board) return;
+  if ((ctx.lr == 0x82154AA8 || ctx.lr == 0x82152F94) && MouseActive() && !PcMouseMode() && CurrentMouse().console_beghouled.board &&
+      Read(base, challenge + 0x20) == CurrentMouse().console_beghouled.board) return;
   const auto from_x = Read(base, challenge + 0x2C), from_y = Read(base, challenge + 0x30);
   __imp__sub_821516D8(ctx, base);
   if (MouseActive() && REXCVAR_GET(pvz_input_trace) && !base[challenge + 0x28] &&
@@ -2768,7 +2849,7 @@ REX_HOOK_RAW(sub_8227C240) {
   if (DrawAquariumPacketCell(ctx, base)) return;
   if (ctx.lr == 0x82158C0C && MouseTwistOverlay(ctx.r24.u32, base)) {
     std::optional<pvz::Point> position;
-    { std::lock_guard lock(pointer_mutex); position = pointer; }
+    { std::lock_guard lock(pointer_mutex); position = mouse_slot ? pointer_2 : pointer; }
     if (!position || !pvz::MapBoardPointer(*position) ||
         int32_t(Read(base, ctx.r24.u32 + 0xCC)) < 0 || int32_t(Read(base, ctx.r24.u32 + 0xD0)) < 0) return;
   }
@@ -2790,7 +2871,7 @@ REX_HOOK_RAW(sub_82165B58) {
   const bool mouse = MouseActive() && app && GameMode(base, app) == kModeHeavyWeapon &&
       GameScene(base, app) == kScenePlaying && board && Read(base, board) == kBoard &&
       !BoardPaused(base, board) && controls && Read(base, controls) == kGamepadControls &&
-      Read(base, controls + 0x9C) == 0 && int32_t(Read(base, controls + 0xA0)) == pvz::MouseUserIndex();
+      Read(base, controls + 0x9C) == 0 && int32_t(Read(base, controls + 0xA0)) == ActiveMouseUser();
   if (!mouse) {
     __imp__sub_82165B58(ctx, base);
     static int native_traced = 0;
@@ -2802,7 +2883,7 @@ REX_HOOK_RAW(sub_82165B58) {
     return;
   }
   std::optional<pvz::Point> position;
-  { std::lock_guard lock(pointer_mutex); position = pointer; }
+  { std::lock_guard lock(pointer_mutex); position = mouse_slot ? pointer_2 : pointer; }
   position = position ? pvz::MapUiPointer(*position) : std::nullopt;
   // Over the side bars the tank keeps steering towards the nearest field
   // edge; outside the window it keeps the last target instead of stopping.
@@ -2817,7 +2898,7 @@ REX_HOOK_RAW(sub_82165B58) {
   const auto bank = Read(base, board + 0x1A4);
   const bool in_bank = position && bank && pvz::InRect(*position, int32_t(Read(base, bank + 0x24)),
       int32_t(Read(base, bank + 0x28)), Read(base, bank + 0x2C), Read(base, bank + 0x30));
-  const bool firing = position && heavy_weapon_mouse.board == board && heavy_weapon_mouse.firing && !in_bank;
+  const bool firing = position && CurrentMouse().heavy_weapon_mouse.board == board && CurrentMouse().heavy_weapon_mouse.firing && !in_bank;
   // A neutral right stick gates every native weapon, including the auxiliary
   // missiles. Preserve aim visually without repeatedly resetting the cooldown.
   if (position && !firing)
@@ -2846,7 +2927,14 @@ REX_HOOK_RAW(sub_82165B58) {
 // UI thread only publishes a snapshot. Guest memory is touched on the guest
 // thread, before hit testing / button actions and again before cursor drawing.
 REX_HOOK_RAW(sub_8218B8A0) {
+  ScopeMouse scope(mouse_slot, ControlSlot(base, ctx.r3.u32));
+  auto& selection = CurrentMouse().selection;
   const uint32_t controls = ctx.r3.u32;
+  if (Read(base, controls) == kGamepadControls && Read(base, controls + 0xA0) == 0) {
+    const auto app = Read(base, controls + 0x20);
+    if (app && GameMode(base, app) == kModeAdventure && GameScene(base, app) == kScenePlaying)
+      pvz::PrepareAdventurePads();
+  }
   if (REXCVAR_GET(pvz_input_trace) && pvz::LocalPlayersActive() && Read(base, controls) == kGamepadControls) {
     const auto board = Read(base, controls + 0x44), app = Read(base, controls + 0x20);
     static std::array<uint32_t, 6> previous{};
@@ -2859,9 +2947,9 @@ REX_HOOK_RAW(sub_8218B8A0) {
       previous = state;
     }
   }
-  if (selection.controls == controls && int32_t(Read(base, controls + 0xA0)) != pvz::MouseUserIndex()) selection = {};
+  if (selection.controls == controls && int32_t(Read(base, controls + 0xA0)) != ActiveMouseUser()) selection = {};
   if (REXCVAR_GET(pvz_mouse_cursor) && Read(base, controls) == kGamepadControls &&
-      int32_t(Read(base, controls + 0xA0)) == pvz::MouseUserIndex()) {
+      int32_t(Read(base, controls + 0xA0)) == ActiveMouseUser()) {
     const auto board = Read(base, controls + 0x44);
     const auto app = Read(base, controls + 0x20);
     board_ready.store(board && app && int32_t(Read(base, board + 0x56A0)) < 0 &&
@@ -2869,7 +2957,7 @@ REX_HOOK_RAW(sub_8218B8A0) {
   }
   static int traced_controls = 0;
   if (REXCVAR_GET(pvz_input_trace) && Read(base, controls) == kGamepadControls &&
-      int32_t(Read(base, controls + 0xA0)) == pvz::MouseUserIndex() && traced_controls++ % 100 == 0) {
+      int32_t(Read(base, controls + 0xA0)) == ActiveMouseUser() && traced_controls++ % 100 == 0) {
     const auto board = Read(base, controls + 0x44);
     const auto bank = Read(base, board + 0x1A4);
     static bool layout_logged = false;
@@ -2921,7 +3009,7 @@ REX_HOOK_RAW(sub_8218B8A0) {
         }
       }
       std::optional<pvz::Point> position;
-      { std::lock_guard lock(pointer_mutex); position = pointer; }
+      { std::lock_guard lock(pointer_mutex); position = mouse_slot ? pointer_2 : pointer; }
       const auto local = position ? pvz::MapBoardPointer(*position) : std::nullopt;
       auto highlight = [&](pvz::Point p) {
         const int col = int32_t(GuestCall<0x180>(ctx, base, sub_82149538, selection.board, int(p.x), int(p.y)));
@@ -2950,19 +3038,19 @@ REX_HOOK_RAW(sub_8218B8A0) {
           }
         }
       }
-      if (game_mode == kModeBeghouled && beghouled_mouse.board == selection.board && beghouled_mouse.selected) highlight(*beghouled_mouse.selected);
+      if (game_mode == kModeBeghouled && CurrentMouse().beghouled_mouse.board == selection.board && CurrentMouse().beghouled_mouse.selected) highlight(*CurrentMouse().beghouled_mouse.selected);
     }
   }
-  if (int32_t(Read(base, controls + 0xA0)) == pvz::MouseUserIndex()) {
+  if (int32_t(Read(base, controls + 0xA0)) == ActiveMouseUser()) {
     const auto board = Read(base, controls + 0x44), app = Read(base, controls + 0x20);
     bool inside = false;
     { std::lock_guard lock(pointer_mutex); inside = pointer && pvz::MapUiPointer(*pointer).has_value(); }
     // Whack-a-Zombie's hammer replaces the system cursor, as on PC.
-    const bool hammer = app && GameMode(base, app) == kModeWhackAZombie && MouseCursorType(board, base) == 7;
+    const bool hammer = IsWhackAZombie(base, app) && MouseCursorType(board, base) == 7;
     const bool holding = inside && PcMouseMode() && selection.controls == controls &&
         (selection.shovel || selection.usable_seed || selection.packet >= 0 || selection.butter || hammer) && board && app &&
         (GameScene(base, app) == kScenePlaying || InShovelLesson(base, board)) && !BoardPaused(base, board);
-    if (mouse_item_cursor.exchange(holding) != holding) pvz::RefreshHostSettings();
+    if (!mouse_slot && mouse_item_cursor.exchange(holding) != holding) pvz::RefreshHostSettings();
   }
   if (selection.controls == controls) selection.shovel_plant = 0;
   if (PcMouseMode() && PlantMouse(controls, base) && selection.shovel) {
@@ -2984,6 +3072,7 @@ REX_HOOK_RAW(sub_8218B8A0) {
 
 REX_EXTERN(__imp__sub_821D22C0);
 REX_HOOK_RAW(sub_821D22C0) {
+  auto& selection = CurrentMouse().selection;
   const auto plant = ctx.r3.u32;
   const auto old = base[plant + 0x161]; // Verified native additive-highlight flag.
   if (PcMouseMode() && selection.shovel && Read(base, plant + 0x20) == selection.board)
@@ -3000,12 +3089,15 @@ REX_HOOK_RAW(sub_821D22C0) {
 REX_EXTERN(__imp__sub_8218D0F8);
 REX_EXTERN(sub_8218D0F8);
 REX_HOOK_RAW(sub_8218D0F8) {
+  ScopeMouse scope(mouse_slot, ControlSlot(base, ctx.r3.u32));
+  auto& selection = CurrentMouse().selection;
   const auto controls = ctx.r3.u32;
   struct Drawing {
     uint32_t saved;
     explicit Drawing(uint32_t controls) : saved(std::exchange(drawing_controls, controls)) {}
     ~Drawing() { drawing_controls = saved; }
   } drawing(controls);
+  auto& late_cursor = late_cursors[mouse_slot];
   if (!drawing_late_cursor && late_cursor.board && PcMouseMode() && PlantMouse(controls, base) &&
       late_cursor.board == Read(base, controls + 0x44)) {
     late_cursor.controls = controls;
@@ -3015,7 +3107,7 @@ REX_HOOK_RAW(sub_8218D0F8) {
   }
   if (REXCVAR_GET(pvz_input_trace)) {
     static int drawn = 0;
-    if (int32_t(Read(base, controls + 0xA0)) == pvz::MouseUserIndex() && drawn++ < 3)
+    if (int32_t(Read(base, controls + 0xA0)) == ActiveMouseUser() && drawn++ < 3)
       REXLOG_INFO("PvZ PC cursor draw hook pc {} adventure {} board {:08X}", PcMouseMode(), PlantMouse(controls, base), Read(base, controls + 0x44));
   }
   if (!PcMouseMode() || !PlantMouse(controls, base)) {
@@ -3026,7 +3118,7 @@ REX_HOOK_RAW(sub_8218D0F8) {
     const auto saved = console_draw_offset;
     if (MouseActive() && !PcMouseMode() && PlantMouse(controls, base) && Read(base, controls + 0x68) != 6) {
       std::optional<pvz::Point> position;
-      { std::lock_guard lock(pointer_mutex); position = pointer; }
+      { std::lock_guard lock(pointer_mutex); position = mouse_slot ? pointer_2 : pointer; }
       if (auto local = position ? pvz::MapBoardPointer(*position) : std::nullopt)
         console_draw_offset = pvz::Point{local->x - Float(base, controls + 0x74),
             local->y - Float(base, controls + 0x78)};
@@ -3042,7 +3134,7 @@ REX_HOOK_RAW(sub_8218D0F8) {
   const auto graphics = ctx.r4.u32;
   if (selection.butter && selection.controls == controls) {
     std::optional<pvz::Point> position;
-    { std::lock_guard lock(pointer_mutex); position = pointer; }
+    { std::lock_guard lock(pointer_mutex); position = mouse_slot ? pointer_2 : pointer; }
     const auto at = position ? pvz::MapUiPointer(*position) : std::nullopt;
     if (at && Read(base, kButterImage)) GuestCall(ctx, base, sub_8249D0E8, graphics, Read(base, kButterImage), int(at->x) - 35, int(at->y) - 36);
     return;
@@ -3053,7 +3145,7 @@ REX_HOOK_RAW(sub_8218D0F8) {
   if (BoardPaused(base, selection.board) || (GameScene(base, app) != kScenePlaying &&
       !InShovelLesson(base, selection.board))) return;
   std::optional<pvz::Point> position;
-  { std::lock_guard lock(pointer_mutex); position = pointer; }
+  { std::lock_guard lock(pointer_mutex); position = mouse_slot ? pointer_2 : pointer; }
   const auto item_position = position ? pvz::MapUiPointer(*position) : std::nullopt;
   if (!item_position) return;
   if (Read(base, cursor + 0x4C) == 7 && selection.packet < 0 && !selection.usable_seed && !selection.shovel) {
@@ -3169,7 +3261,7 @@ REX_HOOK_RAW(sub_8212A658) {
   }
   if (PcMouseMode() && button) {
     std::optional<pvz::Point> position;
-    { std::lock_guard lock(pointer_mutex); position = pointer; }
+    { std::lock_guard lock(pointer_mutex); position = mouse_slot ? pointer_2 : pointer; }
     const auto local = position ? pvz::MapBoardPointer(*position) : std::nullopt;
     const bool over = local && AwardButtonAt(ctx.r3.u32, *local, base);
     base[button + 0x75] = over; // AwardScreen::Update (hooked below) forces this true.
@@ -3188,13 +3280,14 @@ REX_HOOK_RAW(sub_8212BFE0) {
   const auto button = Read(base, award + 0xD8);
   if (!PcMouseMode() || !button) return;
   std::optional<pvz::Point> position;
-  { std::lock_guard lock(pointer_mutex); position = pointer; }
+  { std::lock_guard lock(pointer_mutex); position = mouse_slot ? pointer_2 : pointer; }
   const auto local = position ? pvz::MapBoardPointer(*position) : std::nullopt;
   const bool over = local && AwardButtonAt(award, *local, base);
   base[button + 0x75] = over; base[button + 0xA2] = over;
 }
 
 REX_HOOK_RAW(sub_8218A140) {
+  ScopeMouse scope(mouse_slot, ControlSlot(base, ctx.r3.u32));
   ApplyPointer(ctx, ctx.r3.u32, base);
   __imp__sub_8218A140(ctx, base);
 }
@@ -3216,6 +3309,8 @@ REX_HOOK_RAW(sub_82196600) {
 REX_EXTERN(__imp__sub_82210768);
 REX_EXTERN(__imp__sub_82210308);
 REX_HOOK_RAW(sub_82210308) {
+  ScopeMouse scope(mouse_slot, BankSlot(Read(base, ctx.r3.u32 + 0x6C)));
+  auto& selection = CurrentMouse().selection;
   const auto packet = ctx.r3.u32;
   const bool picked = PcMouseMode() && selection.packet >= 0 &&
       packet == selection.bank + 0x50 + uint32_t(selection.packet) * 0x7C;
@@ -3282,7 +3377,7 @@ REX_HOOK_RAW(sub_82206A18) {
   const auto dialog = ctx.r3.u32;
   if (!PcMouseMode()) { __imp__sub_82206A18(ctx, base); return; }
   std::optional<pvz::Point> position;
-  { std::lock_guard lock(pointer_mutex); position = pointer; }
+  { std::lock_guard lock(pointer_mutex); position = mouse_slot ? pointer_2 : pointer; }
   const auto local = position ? pvz::MapBoardPointer(*position) : std::nullopt;
   int seed = -1;
   if (local) {
@@ -3300,7 +3395,7 @@ REX_HOOK_RAW(sub_82206A18) {
 }
 int HoveredChooserSeed(PPCContext& ctx, uint8_t* base, uint32_t chooser) {
   std::optional<pvz::Point> position;
-  { std::lock_guard lock(pointer_mutex); position = pointer; }
+  { std::lock_guard lock(pointer_mutex); position = mouse_slot ? pointer_2 : pointer; }
   const auto local = position ? pvz::MapBoardPointer(*position) : std::nullopt;
   if (!local) return -1;
   return int32_t(GuestCall(ctx, base, sub_8220AFA8, chooser,
@@ -3309,7 +3404,7 @@ int HoveredChooserSeed(PPCContext& ctx, uint8_t* base, uint32_t chooser) {
 REX_EXTERN(__imp__sub_8220B7B0);
 REX_HOOK_RAW(sub_8220B7B0) {
   const auto chooser = ctx.r3.u32;
-  const auto user = pvz::LocalPlayersActive() ? uint32_t(std::max(0, pvz::MouseUserIndex())) : 0u;
+  const auto user = pvz::LocalPlayersActive() ? uint32_t(std::max(0, ActiveMouseUser())) : 0u;
   const auto offset = user * 4;
   if (MouseActive() && ctx.r4.u32 == user && MouseChooser(chooser, base)) {
     const int hover = HoveredChooserSeed(ctx, base, chooser);
@@ -3323,7 +3418,7 @@ REX_HOOK_RAW(sub_8220B7B0) {
     const auto saved = Read(base, chooser + 0xEAC + offset);
     const auto old_x = Read(base, chooser + 0xE8C + offset), old_y = Read(base, chooser + 0xE94 + offset);
     std::optional<pvz::Point> position;
-    { std::lock_guard lock(pointer_mutex); position = pointer; }
+    { std::lock_guard lock(pointer_mutex); position = mouse_slot ? pointer_2 : pointer; }
     const auto local = position ? pvz::MapBoardPointer(*position) : std::nullopt;
     if (local) {
       Write(base, chooser + 0xE8C + offset, uint32_t(int(local->x) - int32_t(Read(base, chooser + 0x40))));
@@ -3346,7 +3441,7 @@ REX_HOOK_RAW(sub_82208B18) {
   } drawing(chooser);
   // The other VS player's panel keeps its native label, cursor and tooltip.
   if (!MouseChooser(chooser, base)) { __imp__sub_82208B18(ctx, base); return; }
-  const auto offset = pvz::LocalPlayersActive() ? uint32_t(std::max(0, pvz::MouseUserIndex())) * 4 : 0u;
+  const auto offset = pvz::LocalPlayersActive() ? uint32_t(std::max(0, ActiveMouseUser())) * 4 : 0u;
   const auto saved = Read(base, chooser + 0xEAC + offset);
   const auto tooltip = Read(base, chooser + 0xE7C + offset);
   const auto visible = tooltip ? base[tooltip + 0x64] : 0;
@@ -3383,6 +3478,7 @@ REX_HOOK_RAW(sub_82208B18) {
   Write(base, chooser + 0xEAC + offset, saved);
 }
 bool ConsoleCursorImage(uint32_t image, uint8_t* base) {
+  auto& selection = CurrentMouse().selection;
   if (!PcMouseMode() || !image) return false;
   if (drawing_controls && !PlantMouse(drawing_controls, base)) return false;
   const auto board = selection.board;
@@ -3423,7 +3519,7 @@ REX_HOOK_RAW(sub_8249D0E8) {
   // DrawTools paints SHOVELBANK and then SHOVEL separately. Keep the native
   // empty tray while the shovel is carried; cursor/coin uses of this image
   // retain their rendering. No replacement asset is required.
-  if (PcMouseMode() && selection.shovel && ctx.lr == 0x82143B28) return;
+  if (PcMouseMode() && CurrentMouse().selection.shovel && ctx.lr == 0x82143B28) return;
   ctx.r4.u64 = pvz::ResolveControllerImage(ctx.r4.u32, base);
   if (!ctx.r4.u32) return;
   if (!ConsoleCursorImage(ctx.r4.u32, base)) {
@@ -3460,16 +3556,16 @@ REX_HOOK_RAW(sub_82580A78) {
   // Only the native primary-player shovel update sees mouse RMB as held B.
   // Other pad queries and the physical controller remain unchanged.
   if (ctx.lr == 0x8218B8EC && ctx.r4.u32 == 7 && MouseActive() && !PcMouseMode() &&
-      console_shovel.held && ctx.r31.u32 == console_shovel.controls) {
+      CurrentMouse().console_shovel.held && ctx.r31.u32 == CurrentMouse().console_shovel.controls) {
     ctx.r3.u64 = 1; return;
   }
-  if (ctx.lr == 0x8218B944 && ctx.r4.u32 == 8 && MouseActive() && butter_mouse.controls &&
-      ctx.r31.u32 == butter_mouse.controls) {
+  if (ctx.lr == 0x8218B944 && ctx.r4.u32 == 8 && MouseActive() && CurrentMouse().butter_mouse.controls &&
+      ctx.r31.u32 == CurrentMouse().butter_mouse.controls) {
     ctx.r3.u64 = 1; return;
   }
   // Console Beghouled: LMB stands in for the held grab button (8).
   if (ctx.lr == 0x8218B944 && ctx.r4.u32 == 8 && MouseActive() && !PcMouseMode() &&
-      console_beghouled.controls && ctx.r31.u32 == console_beghouled.controls) {
+      CurrentMouse().console_beghouled.controls && ctx.r31.u32 == CurrentMouse().console_beghouled.controls) {
     ctx.r3.u64 = 1; return;
   }
   __imp__sub_82580A78(ctx, base);
@@ -3490,7 +3586,7 @@ REX_HOOK_RAW(sub_8249D388) {
       int user = int(ctx.r25.u32 & 1);
       if (const auto board = drawing_chooser ? Read(base, drawing_chooser + 0xE64) : 0)
         if (const auto controls = Read(base, board + 0x1B0 + uint32_t(user) * 4)) user = int32_t(Read(base, controls + 0xA0));
-      if (!pvz::LocalPlayersActive() || pvz::MouseUserIndex() == user) return;
+      if (!pvz::LocalPlayersActive() || ActiveMouseUser() == user) return;
     }
     __imp__sub_8249D388(ctx, base); return;
   }
@@ -3532,7 +3628,7 @@ REX_HOOK_RAW(sub_8249C058) {
   const auto outline_controls = outline_board && (ctx.r28.u32 == 0x1B0 || ctx.r28.u32 == 0x1B4) ?
       Read(base, outline_board + ctx.r28.u32) : 0;
   const bool pad_outline = pvz::LocalPlayersActive() && outline_controls &&
-      int32_t(Read(base, outline_controls + 0xA0)) != pvz::MouseUserIndex();
+      int32_t(Read(base, outline_controls + 0xA0)) != ActiveMouseUser();
   // The mouse player's outline follows the pointer (PC; Console in single
   // player, whose labelled VS/Co-op frame is placed by the draw hook).
   if ((PcMouseMode() || (MouseActive() && !pvz::LocalPlayersActive())) && ctx.lr == 0x82209480 &&
@@ -3576,6 +3672,8 @@ REX_HOOK_RAW(sub_8249DA90) {
 
 REX_EXTERN(__imp__sub_8220E5D0);
 REX_HOOK_RAW(sub_8220E5D0) {
+  ScopeMouse scope(mouse_slot, BankSlot(Read(base, ctx.r3.u32 + 0x6C)));
+  auto& selection = CurrentMouse().selection;
   const auto packet = ctx.r3.u32, bank = Read(base, packet + 0x6C);
   if (PcMouseMode() && pvz::LocalPlayersActive() && (!selection.controls || bank != selection.bank)) {
     // VS/Co-op before the lawn (seed selection): the mouse player's bank
@@ -3620,6 +3718,8 @@ REX_HOOK_RAW(sub_82284D98) {
 }
 
 REX_HOOK_RAW(sub_82210768) {
+  ScopeMouse scope(mouse_slot, BankSlot(ctx.r3.u32));
+  auto& selection = CurrentMouse().selection;
   const auto bank = ctx.r3.u32;
   const auto board = Read(base, bank + 0x20);
   const auto controls = board ? MouseControls(board, base) : 0;
@@ -3663,12 +3763,12 @@ REX_HOOK_RAW(sub_82492A48) {
   PPCContext cursor_draw = ctx;
   cursor_draw.r4.u32 = ctx.r5.u32;
   const bool board = Read(base, widget) == kBoard;
-  const auto previous = late_cursor;
-  if (board) late_cursor = {widget};
+  const auto previous = late_cursors;
+  if (board) late_cursors.fill(LateCursor{widget});
   __imp__sub_82492A48(ctx, base);
   if (board) {
     pvz::DrawServiceCursor(cursor_draw, base, widget);
-    if (late_cursor.controls && PcMouseMode()) {
+    for (const auto& late_cursor : late_cursors) if (late_cursor.controls && PcMouseMode()) {
       const auto graphics = cursor_draw.r4.u32;
       std::array<uint32_t, 17> saved{};
       for (size_t i = 0; i < saved.size(); ++i) {
@@ -3680,7 +3780,7 @@ REX_HOOK_RAW(sub_82492A48) {
       drawing_late_cursor = false;
       for (size_t i = 0; i < saved.size(); ++i) Write(base, graphics + 8 + uint32_t(i * 4), saved[i]);
     }
-    late_cursor = previous;
+    late_cursors = previous;
   }
 }
 REX_HOOK_RAW(sub_82146678) {
@@ -3792,7 +3892,7 @@ REX_HOOK_RAW(sub_824A6890) {
     }
   }
   // Player 1's mouse owns the menus; player 2's pad keeps its own screens.
-  if (pvz::MouseUserIndex() == 0 && MenuLocked(int32_t(ctx.r5.u32), ctx.r3.u32, base)) {
+  if (ActiveMouseUser() == 0 && MenuLocked(int32_t(ctx.r5.u32), ctx.r3.u32, base)) {
     PVZ_TRACE("PvZ pad button {} user {} ignored: menu belongs to player 1", ctx.r4.u32, ctx.r5.u32);
     return;
   }

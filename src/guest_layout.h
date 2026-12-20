@@ -55,6 +55,15 @@ inline uint32_t BoardApp(uint8_t* base, uint32_t board) { return guest::Read(bas
 inline uint32_t GameMode(uint8_t* base, uint32_t app) { return guest::Read(base, app + 0x9CC); }
 inline uint32_t GameScene(uint8_t* base, uint32_t app) { return guest::Read(base, app + 0x9D0); }
 inline uint32_t BoardMode(uint8_t* base, uint32_t board) { return GameMode(base, BoardApp(base, board)); }
+// LawnApp::IsWhackAZombie (821A86B0). Adventure 2-5 keeps its own mode.
+inline bool IsWhackAZombie(uint8_t* base, uint32_t app) {
+  if (!app || !guest::Read(base, app + 0x900)) return false;
+  const auto mode = GameMode(base, app);
+  if (mode == kModeWhackAZombie) return true;
+  if (mode != kModeAdventure && mode != 1) return false;
+  const auto profile = guest::Read(base, app + 0x9FC);
+  return profile && guest::Read(base, profile + 0x21C) == 15;
+}
 // VS shows one SeedChooser per side; +EA8 is the signed-in user that owns it
 // (the zombie panel is user 0 when player 1 took the zombies).
 inline bool VersusChooser(uint8_t* base, uint32_t chooser) {

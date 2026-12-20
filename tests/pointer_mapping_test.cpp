@@ -1,6 +1,7 @@
 #include "pointer_mapping.h"
 #include "menu_mapping.h"
 #include "board_mapping.h"
+#include "guest_layout.h"
 #include "heavy_weapon_pointer.h"
 #include <cmath>
 #include <cstdlib>
@@ -14,6 +15,26 @@ void check(bool condition, std::source_location location = std::source_location:
 bool near(float actual, float expected) { return std::abs(actual - expected) < 0.01f; }
 
 int main() {
+  {
+    uint8_t memory[0x2000]{};
+    constexpr uint32_t app = 0x100, profile = 0x1000;
+    using pvz::guest::Write;
+    using pvz::layout::IsWhackAZombie;
+    Write(memory, app + 0x9CC, 31);
+    check(!IsWhackAZombie(memory, app));
+    Write(memory, app + 0x900, 0x1800);
+    check(IsWhackAZombie(memory, app));
+    Write(memory, app + 0x9CC, 0);
+    check(!IsWhackAZombie(memory, app));
+    Write(memory, app + 0x9FC, profile);
+    for (auto mode : {0, 1, 19, 31, 76}) {
+      Write(memory, app + 0x9CC, mode);
+      for (auto level : {14, 15, 16, 45}) {
+        Write(memory, profile + 0x21C, level);
+        check(IsWhackAZombie(memory, app) == (mode == 31 || (mode <= 1 && level == 15)));
+      }
+    }
+  }
   // Heavy Weapon (Deluxe steering). Carriage origin 300, Y 500: turret at 322,540.
   auto heavy = pvz::MapHeavyWeaponPointer({322, 100}, 300, 500); // Straight above.
   check(near(heavy.carriage_x, 300) && near(heavy.aim.x, 0) && near(heavy.aim.y, 1));

@@ -1,0 +1,11 @@
+# pvz-frame-locked-v1
+335,400,300,wait_title
+437,400,500,left_down
+452,400,500,left_up
+560,400,300,wait_menu
+753,31,0,fixture_mode
+1250,400,300,wait_board
+1545,528,296,move
+1550,528,296,left_down
+1560,528,296,left_up
+1675,400,300,move
