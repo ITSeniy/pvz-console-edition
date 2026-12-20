@@ -36,6 +36,6 @@ std::optional<KeyAction> HandleGameKey(rex::ui::VirtualKey key, bool down);
 void BeginKeyCapture();
 void CancelKeyCapture();
 bool KeyCaptureActive();
-bool CaptureKey(rex::ui::VirtualKey key);
+void ResetKeyboardInput();
 std::optional<rex::ui::VirtualKey> TakeCapturedKey();
 }

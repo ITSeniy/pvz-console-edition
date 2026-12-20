@@ -6,7 +6,7 @@
 #include <rex/ppc/context.h>
 
 namespace pvz {
-enum class HostMenu { Achievements, Quit, Unlock, Keyboard };
+enum class HostMenu { Achievements, Quit, Unlock };
 void SetHostMenuCallback(std::function<void(HostMenu)> callback);
 void RequestHostMenu(HostMenu menu);
 // Outcome of HostMenu::Unlock; the next WidgetManager update applies it.

@@ -64,6 +64,37 @@ int main() {
   pvz::ResetKeyBindings();
   check(pvz::KeyBinding(pvz::KeyAction::Shovel) == "X" && pvz::KeyBinding(pvz::KeyAction::Seed1) == "1");
   check(pvz::KeyName(rex::ui::VirtualKey::kReturn) == "Return");
+  // The dialog can poll a capture before Windows finishes repeating the key.
+  published_keys.clear();
+  auto enter = key_event(rex::ui::VirtualKey::kReturn);
+  pvz::BeginKeyCapture();
+  driver.OnKeyDown(enter);
+  check(pvz::TakeCapturedKey() == rex::ui::VirtualKey::kReturn);
+  pvz::BindKey(pvz::KeyAction::Pause, "Return");
+  driver.OnKeyDown(enter);
+  check(!(state() & X_INPUT_GAMEPAD_START));
+  driver.OnKeyUp(enter);
+  driver.OnKeyDown(enter);
+  check(state() & X_INPUT_GAMEPAD_START);
+  driver.OnKeyUp(enter);
+  pvz::BeginKeyCapture();
+  driver.OnKeyDown(escape);
+  check(pvz::TakeCapturedKey() == rex::ui::VirtualKey::kEscape);
+  driver.OnKeyUp(escape);
+  check(!(state() & X_INPUT_GAMEPAD_START));
+  pvz::BeginKeyCapture();
+  driver.OnKeyDown(key);
+  pvz::CancelKeyCapture();
+  driver.OnKeyUp(key);
+  check(!pvz::TakeCapturedKey() && published_keys.empty());
+  pvz::BeginKeyCapture();
+  driver.OnKeyDown(one);
+  pvz::ResetKeyboardInput();
+  check(!pvz::TakeCapturedKey() && !pvz::KeyCaptureActive());
+  driver.OnKeyDown(one); driver.OnKeyUp(one);
+  check(published_keys == std::vector<std::pair<int, bool>>{{0, true}});
+  check(pvz::ReservedKey(rex::ui::VirtualKey::kF9));
+  pvz::ResetKeyBindings();
   // Render scale: auto renders at least as tall as the output.
   check(pvz::ResolveRenderScale("auto", 720) == 1 && pvz::ResolveRenderScale("auto", 768) == 1);
   check(pvz::ResolveRenderScale("auto", 1080) == 2 && pvz::ResolveRenderScale("auto", 1440) == 2);

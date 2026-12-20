@@ -13,6 +13,7 @@
 #include "display_sync.h"
 #include "hitch_profiler.h"
 #include "game_settings.h"
+#include "key_bindings.h"
 #include "render_scale.h"
 #include "pc_menu_dialog.h"
 #include "achievement_toast.h"
@@ -201,9 +202,8 @@ class PvzApp : public rex::ReXApp {
         if (menu == pvz::HostMenu::Quit) { window()->RequestClose(); return; }
         if (menu == pvz::HostMenu::Unlock) { ChooseGamePackage(); return; }
         if (!pc_menu_) pc_menu_ = std::make_unique<PcMenuDialog>(imgui_drawer(), immediate_drawer(), runtime(), &achievements());
-        pc_menu_->Show(menu);
-        REXLOG_INFO("PvZ host menu opened: {}", menu == pvz::HostMenu::Achievements ? "Achievements" :
-            "Keyboard");
+        pc_menu_->Show();
+        REXLOG_INFO("PvZ host menu opened: Achievements");
       };
       // A frame replay must finish opening the host overlay (including its
       // pointer cancellation) before the current logical update continues.
@@ -225,7 +225,10 @@ class PvzApp : public rex::ReXApp {
     if (auto point = CapturePointer(event)) pvz::PublishWheel(*point, event.scroll_y());
   }
   void OnWindowFocusChanged(bool focused) override {
-    if (pvz::net::IsSessionActive()) return;
+    if (pvz::net::IsSessionActive()) {
+      if (!focused) pvz::ResetKeyboardInput();
+      return;
+    }
     if (!focused && rex::cvar::Query<std::string>("pvz_input_replay").empty()) {
       pvz::PublishPointer(std::nullopt);
       pvz::PublishFocusLost();
@@ -465,7 +468,7 @@ class PvzApp : public rex::ReXApp {
     // diagnostic scenario while it runs. Keyboard/gamepad still work.
     if (!rex::cvar::Query<std::string>("pvz_input_replay").empty()) return std::nullopt;
     // ImGui updates WantCaptureMouse only while it draws a dialog. A closed
-    // Keyboard/Achievements menu would otherwise leave it set and block the game.
+    // Achievements menu would otherwise leave it set and block the game.
     if (!window()->HasFocus() || (imgui_drawer() && imgui_drawer()->HasDialogs() &&
         imgui_drawer()->GetIO().WantCaptureMouse)) {
       pvz::PublishPointer(std::nullopt);

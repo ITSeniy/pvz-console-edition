@@ -8,6 +8,7 @@
 #include "pc_text_runtime.h"
 #include "game_settings.h"
 #include "pc_menus.h"
+#include "key_bindings.h"
 #include "controller_assets.h"
 #include "challenge_mouse.h"
 #include "service_mouse.h"
@@ -2373,7 +2374,7 @@ void pvz::PublishKeyAction(int action, bool down) {
   }
   if (!REXCVAR_GET(pvz_mouse_cursor)) return;
   if (pvz::LocalPlayersActive() && ActiveMouseUser() < 0) return;
-  // The Cheats/Keyboard windows cover the game; a key press there is theirs.
+  // The host achievement window consumes key presses while open.
   // A release still passes, so a shovel held into the window is let go.
   if (down && pvz::HostMenuOpen()) return;
   std::lock_guard lock(pointer_mutex);
@@ -2484,6 +2485,7 @@ bool pvz::HostCursorVisible() {
   return !REXCVAR_GET(pvz_mouse_cursor) || (MouseActive() && !mouse_item_cursor.load() && !ServiceItemCursor());
 }
 void pvz::PublishFocusLost() {
+  ResetKeyboardInput();
   if (pvz::net::IsSessionActive()) return;
   std::lock_guard lock(pointer_mutex);
   mouse_events.Cancel(MouseCancelReason::FocusLost);

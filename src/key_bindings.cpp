@@ -28,7 +28,7 @@ constexpr std::array<pvz::KeyActionInfo, pvz::kKeyActionCount> kActions{{
     {"pvz_key_seed5", "5"}, {"pvz_key_seed6", "6"}, {"pvz_key_seed7", "7"}, {"pvz_key_seed8", "8"},
     {"pvz_key_seed9", "9"}, {"pvz_key_seed10", "0"}}};
 std::mutex key_mutex;
-std::bitset<256> held;
+std::bitset<256> held, consumed;
 bool capturing = false;
 std::optional<VirtualKey> captured;
 
@@ -99,6 +99,20 @@ std::optional<pvz::KeyAction> pvz::HandleGameKey(VirtualKey key, bool down) {
     if (down && held[code]) return std::nullopt;
     if (!down && !held[code]) return std::nullopt;
     held[code] = down;
+    // The window and replays must consume the same press, repeats and release.
+    if (!down && consumed[code]) {
+      consumed.reset(code);
+      return std::nullopt;
+    }
+    if (down && (capturing || captured)) {
+      consumed.set(code);
+      if (capturing && key != VirtualKey::kShift && key != VirtualKey::kControl &&
+          key != VirtualKey::kMenu && key != VirtualKey::kNone) {
+        captured = key;
+        capturing = false;
+      }
+      return std::nullopt;
+    }
   }
   const auto action = BoundAction(key);
   if (!action) return std::nullopt;
@@ -108,16 +122,21 @@ std::optional<pvz::KeyAction> pvz::HandleGameKey(VirtualKey key, bool down) {
 }
 
 void pvz::BeginKeyCapture() { std::lock_guard lock(key_mutex); capturing = true; captured.reset(); }
-void pvz::CancelKeyCapture() { std::lock_guard lock(key_mutex); capturing = false; }
-bool pvz::KeyCaptureActive() { std::lock_guard lock(key_mutex); return capturing; }
-bool pvz::CaptureKey(VirtualKey key) {
+void pvz::CancelKeyCapture() {
   std::lock_guard lock(key_mutex);
-  if (!capturing) return false;
-  // Modifiers alone cannot be bound: the SDK matches modifier masks exactly.
-  if (key == VirtualKey::kShift || key == VirtualKey::kControl || key == VirtualKey::kMenu) return true;
   capturing = false;
-  captured = key;
-  return true;
+  captured.reset();
+}
+void pvz::ResetKeyboardInput() {
+  std::lock_guard lock(key_mutex);
+  capturing = false;
+  captured.reset();
+  held.reset();
+  consumed.reset();
+}
+bool pvz::KeyCaptureActive() {
+  std::lock_guard lock(key_mutex);
+  return capturing || captured.has_value();
 }
 std::optional<rex::ui::VirtualKey> pvz::TakeCapturedKey() {
   std::lock_guard lock(key_mutex);

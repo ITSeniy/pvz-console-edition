@@ -2,7 +2,6 @@
 #include "pc_menus.h"
 #include "mouse_bridge.h"
 #include "pc_text_runtime.h"
-#include "key_bindings.h"
 #include "audio/audio_seam.h"
 #include "audio/native_audio.h"
 #include "ui/pvz_ui_assets.h"
@@ -23,8 +22,8 @@ class PcMenuDialog final : public rex::ui::ImGuiDialog {
       : ImGuiDialog(drawer), achievements_(achievements), icons_(immediate, runtime),
         ui_assets_(immediate) {}
   ~PcMenuDialog() override { pvz::SetHostMenuOpen(false); }
-  void Show(pvz::HostMenu menu) {
-    menu_ = menu; active_ = true; selection_ = 0; capturing_ = -1; message_.clear();
+  void Show() {
+    active_ = true; selection_ = 0;
     ach_scroll_ = 0.0f; ach_scroll_target_ = 0.0f;
     if (text_.back.empty()) text_ = Texts();
     imgui_drawer()->AddDialog(this);
@@ -36,9 +35,7 @@ class PcMenuDialog final : public rex::ui::ImGuiDialog {
   // The menus' words in the game's language, read once the game has loaded
   // its LawnStrings. ImGui's font has Latin-1 and Japanese.
   struct MenuTexts {
-    std::string achievements, unlocked, back, help;
-    std::string keyboard, keys_help, press_key, unbound, reserved, reset, clear;
-    std::array<std::string, 4> actions; // Pause, Screenshot, Shovel, "Seed packet %d"
+    std::string achievements, unlocked, back;
   };
   static MenuTexts Texts() {
     using pvz::PortText;
@@ -46,51 +43,18 @@ class PcMenuDialog final : public rex::ui::ImGuiDialog {
     return {
         Utf8(PortText({u"Achievements"}, u"ACHIEVEMENTS")),
         Utf8(PortText({u"unlocked", u"freigeschaltet", u"desbloqueados", u"débloqués", u"sbloccati", u"解除"})),
-        Utf8(PortText({u"Back"}, u"BACK")),
-        Utf8(PortText({u"Esc / B: Back    D-pad: Navigate    A: Toggle",
-            u"Esc / B: Zurück    Steuerkreuz: Auswählen    A: Umschalten",
-            u"Esc / B: Atrás    Cruceta: Navegar    A: Cambiar",
-            u"Échap / B : Retour    Croix : Naviguer    A : Activer",
-            u"Esc / B: Indietro    Croce: Naviga    A: Attiva",
-            u"Esc / B:戻る    十字ボタン:選択    A:切り替え"})),
-        Utf8(PortText({u"Keyboard", u"Tastatur", u"Teclado", u"Clavier", u"Tastiera", u"キーボード"})),
-        Utf8(PortText({u"Click a key, then press the new key. Click it again to keep the old one.",
-            u"Taste anklicken, dann die neue Taste drücken. Erneut klicken behält die alte.",
-            u"Haz clic en una tecla y pulsa la nueva. Otro clic conserva la anterior.",
-            u"Cliquez sur une touche, puis appuyez sur la nouvelle. Recliquez pour garder l'ancienne.",
-            u"Fai clic su un tasto, poi premi quello nuovo. Un altro clic mantiene il vecchio.",
-            u"キーをクリックして、新しいキーを押してください。もう一度クリックで元のまま。"})),
-        Utf8(PortText({u"Press a key...", u"Taste drücken...", u"Pulsa una tecla...", u"Appuyez sur une touche...",
-            u"Premi un tasto...", u"キーを押してください"})),
-        Utf8(PortText({u"(none)", u"(keine)", u"(ninguna)", u"(aucune)", u"(nessuno)", u"(なし)"})),
-        Utf8(PortText({u"%s opens an overlay and cannot be used.", u"%s öffnet ein Overlay und ist nicht belegbar.",
-            u"%s abre una superposición y no se puede usar.", u"%s ouvre une superposition et ne peut pas servir.",
-            u"%s apre un overlay e non si può usare.", u"%sはオーバーレイ用のため使えません。"})),
-        Utf8(PortText({u"Reset to defaults", u"Standard wiederherstellen", u"Restablecer", u"Valeurs par défaut",
-            u"Ripristina predefiniti", u"初期設定に戻す"})),
-        Utf8(PortText({u"Clear", u"Löschen", u"Borrar", u"Effacer", u"Cancella", u"消去"})),
-        {Utf8(PortText({u"Pause / Back", u"Pause / Zurück", u"Pausa / Atrás", u"Pause / Retour", u"Pausa / Indietro",
-             u"ポーズ / 戻る"})),
-         Utf8(PortText({u"Screenshot", u"Screenshot", u"Captura de pantalla", u"Capture d'écran", u"Screenshot",
-             u"スクリーンショット"})),
-         Utf8(PortText({u"Shovel", u"Schaufel", u"Pala", u"Pelle", u"Pala", u"シャベル"})),
-         Utf8(PortText({u"Seed packet %d", u"Samentüte %d", u"Sobre de semillas %d", u"Sachet de graines %d",
-             u"Bustina di semi %d", u"タネ袋 %d"}))}};
+        Utf8(PortText({u"Back"}, u"BACK"))};
   }
   // A registered dialog keeps the presenter painting from the UI thread on
   // every refresh, so the closed menu leaves the drawer (see achievement_toast.h).
   void Hide() {
-    pvz::CancelKeyCapture(); capturing_ = -1;
     active_ = false; pvz::SetHostMenuOpen(false); pvz::RefreshHostSettings();
     imgui_drawer()->RemoveDialog(this);
   }
   void OnDraw(ImGuiIO& io) override {
     if (!active_) return;
     const auto pad = pvz::TakeHostMenuButtons();
-    // Escape can be the key being bound; ImGui sees that press as well.
-    if (const auto key = pvz::TakeCapturedKey()) { Bind(*key); escape_guard_ = 3; }
-    if (escape_guard_) --escape_guard_;
-    const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape) && !escape_guard_ && capturing_ < 0;
+    const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape);
     if ((pad & ((1u << 7) | (1u << 5))) || escape) {
       if (pvz::audio::IsNativeAudioEnabled()) {
         pvz::audio::NativeAudioEngine::Instance().PlaySoundByName("buttonclick", 0.9);
@@ -98,21 +62,7 @@ class PcMenuDialog final : public rex::ui::ImGuiDialog {
       Hide();
       return;
     }
-    if (menu_ == pvz::HostMenu::Achievements) {
-      DrawAchievementsUnderground(io, pad);
-      return;
-    }
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x / 2, io.DisplaySize.y / 2), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(650, 560), ImGuiCond_Appearing);
-    bool keep = true;
-    const auto title = text_.keyboard + "###pvz_menu";
-    if (ImGui::Begin(title.c_str(), &keep, ImGuiWindowFlags_NoCollapse)) {
-      DrawKeyboard(pad);
-      if (ImGui::Button(text_.back.c_str(), ImVec2(120, 30))) keep = false;
-      ImGui::SameLine(); ImGui::TextDisabled("%s", text_.help.c_str());
-    }
-    ImGui::End();
-    if (!keep) Hide();
+    DrawAchievementsUnderground(io, pad);
   }
 
   // Full-screen underground hole Achievements screen ("Acheesements" / Console
@@ -362,67 +312,11 @@ class PcMenuDialog final : public rex::ui::ImGuiDialog {
       return;
     }
   }
-  // One row per action: its name and its key. A click (or A on the selected
-  // row) waits for the next key; a second click keeps the old key.
-  void DrawKeyboard(uint32_t pad) {
-    constexpr int count = pvz::kKeyActionCount;
-    ImGui::TextWrapped("%s", text_.keys_help.c_str());
-    if (!message_.empty()) ImGui::TextColored(ImVec4(1.f, .6f, .3f, 1.f), "%s", message_.c_str());
-    if (pad & 1u) selection_ = (selection_ + count - 1) % count;
-    if (pad & 2u) selection_ = (selection_ + 1) % count;
-    ImGui::BeginChild("keys", ImVec2(0, -76));
-    for (int i = 0; i < count; ++i) {
-      ImGui::PushID(i);
-      const auto action = pvz::KeyAction(i);
-      char name[96];
-      if (action >= pvz::KeyAction::Seed1)
-        std::snprintf(name, sizeof(name), text_.actions[3].c_str(), i - int(pvz::KeyAction::Seed1) + 1);
-      else std::snprintf(name, sizeof(name), "%s", text_.actions[size_t(i)].c_str());
-      ImGui::AlignTextToFramePadding();
-      ImGui::TextUnformatted(name);
-      ImGui::SameLine(300);
-      const auto bound = pvz::KeyBinding(action);
-      const auto label = (capturing_ == i ? text_.press_key : bound.empty() ? text_.unbound : bound);
-      if (ImGui::Button(label.c_str(), ImVec2(200, 0)) || (selection_ == size_t(i) && (pad & (1u << 6)))) {
-        message_.clear();
-        if (capturing_ == i) { pvz::CancelKeyCapture(); capturing_ = -1; }
-        else { capturing_ = i; pvz::BeginKeyCapture(); }
-      }
-      ImGui::SameLine();
-      ImGui::BeginDisabled(bound.empty());
-      if (ImGui::SmallButton(text_.clear.c_str())) pvz::BindKey(action, "");
-      ImGui::EndDisabled();
-      if (selection_ == size_t(i)) { ImGui::SameLine(); ImGui::TextUnformatted("<"); }
-      ImGui::PopID();
-    }
-    ImGui::EndChild();
-    if (ImGui::Button(text_.reset.c_str(), ImVec2(240, 30))) {
-      pvz::CancelKeyCapture(); capturing_ = -1; message_.clear();
-      pvz::ResetKeyBindings();
-    }
-  }
-  void Bind(rex::ui::VirtualKey key) {
-    const int action = std::exchange(capturing_, -1);
-    if (action < 0 || menu_ != pvz::HostMenu::Keyboard) return;
-    const auto name = pvz::KeyName(key);
-    if (name.empty()) return;
-    if (pvz::ReservedKey(key)) {
-      char text[160];
-      std::snprintf(text, sizeof(text), text_.reserved.c_str(), name.c_str());
-      message_ = text;
-      return;
-    }
-    pvz::BindKey(pvz::KeyAction(action), name);
-  }
   rex::system::AchievementManager* achievements_;
   rex::ui::AchievementIconCache icons_;
   pvz::ui::GameUiTextureCache ui_assets_;
   float ach_scroll_ = 0.0f;
   float ach_scroll_target_ = 0.0f;
-  int capturing_ = -1;
-  int escape_guard_ = 0;
-  std::string message_;
-  pvz::HostMenu menu_ = pvz::HostMenu::Achievements;
   MenuTexts text_;
   bool active_ = false;
   size_t selection_ = 0;

@@ -53,7 +53,6 @@ class BridgeMnkDriver final : public InputDriver,
   // never reach the game as controller buttons. Key releases always pass, so
   // a key held across a settings change cannot stay pressed.
   void OnKeyDown(rex::ui::KeyEvent& e) override {
-    if (pvz::CaptureKey(e.virtual_key())) return; // Rebinding in the Keyboard menu.
     const auto action = pvz::HandleGameKey(e.virtual_key(), true);
     if (action == pvz::KeyAction::Pause) { KeyboardStart().store(true); inner_.OnKeyDown(e); }
     if (action == pvz::KeyAction::Screenshot) ScreenshotRequested().store(true);

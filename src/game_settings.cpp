@@ -5,6 +5,7 @@
 #include "input_backend.h"
 #include "pc_menus.h"
 #include "cheats.h"
+#include "key_bindings.h"
 #include "bonus_games.h"
 #include "widget_tree.h"
 #include "guest_layout.h"
@@ -118,9 +119,9 @@ constexpr std::array kExtraRows{
     kVsyncRow, kPauseRow, kDisplayRow, kResolutionRow, kIntroRow, kLanguageRow, kKeyboardRow,
     kFpsCapRow, kCatVideo, kCatControls, kCatGame};
 uint32_t ExtraRowId(size_t i) { return kExtraRows[i]; }
-enum class PcPage : uint8_t { Main, Categories, Video, Controls, Game, Cheats, TreeCodes };
-// Reuse Video's four native buttons. The Game page's Cheats button changes pages.
-constexpr std::array kCodeRows{kDisplayRow, kResolutionRow, kVsyncRow, kFpsCapRow};
+enum class PcPage : uint8_t { Main, Categories, Video, Controls, Game, Cheats, TreeCodes, Keyboard };
+// Cheats and Keyboard reuse Video's four buttons and the Game page's Cheats button.
+constexpr std::array kPageRows{kDisplayRow, kResolutionRow, kVsyncRow, kFpsCapRow};
 constexpr std::array<size_t, 4> kStandardCodes{0, 1, 2, 6};
 constexpr std::array<size_t, 3> kTreeCodes{3, 4, 5};
 std::span<const size_t> Codes(PcPage page) {
@@ -169,8 +170,11 @@ struct SettingButton {
   std::array<std::array<uint32_t, 4>, 5> navigation{};
   uint32_t cheats = 0;
   uint32_t return_focus = 0;
-  std::array<pvz::CheatState, kCodeRows.size()> codes{};
+  std::array<pvz::CheatState, kPageRows.size()> codes{};
   PcPage labeled_page = PcPage::Main;
+  int key_page = 0;
+  std::optional<pvz::KeyAction> capturing;
+  std::optional<pvz::KeyAction> reserved;
 };
 uint32_t FindExtraWidget(const SettingButton& setting, uint32_t id) {
   for (size_t i = 0; i < kExtraRows.size(); ++i)
@@ -336,7 +340,7 @@ bool UpdateCodes(PPCContext& ctx, uint8_t* base, uint32_t dialog, SettingButton&
       label.append(required.begin(), required.end());
       label += units(ui);
     }
-    SetLabel(ctx, base, FindExtraWidget(setting, kCodeRows[i]), label);
+    SetLabel(ctx, base, FindExtraWidget(setting, kPageRows[i]), label);
   }
   if (entering) {
     if (rex::cvar::Query<bool>("pvz_input_trace"))
@@ -350,6 +354,85 @@ bool UpdateCodes(PPCContext& ctx, uint8_t* base, uint32_t dialog, SettingButton&
     setting.mode.clear(); // Restore all borrowed labels on returning to Game.
   }
   return navigation_changed;
+}
+
+constexpr int kKeysPerPage = int(kPageRows.size());
+// Treat Reset as one additional row after the last action.
+constexpr int kKeyPages = pvz::kKeyActionCount / kKeysPerPage + 1;
+
+int KeyCount(const SettingButton& setting) {
+  return std::min(kKeysPerPage, pvz::kKeyActionCount - setting.key_page * kKeysPerPage);
+}
+
+std::u16string KeyLabel(pvz::KeyAction action, const SettingButton& setting) {
+  using pvz::Localized;
+  const auto ui = pvz::RunningLanguage();
+  constexpr std::array names{
+      Localized{u"Pause", u"Pause", u"Pausa", u"Pause", u"Pausa", u"ポーズ"},
+      Localized{u"Screenshot", u"Screenshot", u"Captura", u"Capture", u"Screenshot", u"スクリーンショット"},
+      Localized{u"Shovel", u"Schaufel", u"Pala", u"Pelle", u"Pala", u"シャベル"},
+      Localized{u"Seed ", u"Samen ", u"Semilla ", u"Graine ", u"Seme ", u"タネ "}};
+  constexpr Localized press{u"Press a key", u"Taste drücken", u"Pulsa una tecla",
+      u"Appuyez sur une touche", u"Premi un tasto", u"キーを押してください"};
+  constexpr Localized reserved{u"Reserved key", u"Taste reserviert", u"Tecla reservada",
+      u"Touche réservée", u"Tasto riservato", u"このキーは使えません"};
+  if (setting.capturing == action) return std::u16string(press(ui));
+  if (setting.reserved == action) return std::u16string(reserved(ui));
+  const int seed = int(action) - int(pvz::KeyAction::Seed1);
+  std::u16string label(names[seed < 0 ? int(action) : 3](ui));
+  if (seed >= 0) {
+    const auto number = std::to_string(seed + 1);
+    label.append(number.begin(), number.end());
+  }
+  auto key = pvz::KeyBinding(action);
+  if (key == "Return") key = "Enter";
+  if (key.empty()) key = "-";
+  label += u": ";
+  label.append(key.begin(), key.end());
+  return label;
+}
+
+void KeyboardLabels(PPCContext& ctx, uint8_t* base, SettingButton& setting) {
+  const auto ui = pvz::RunningLanguage();
+  constexpr pvz::Localized clear{u"Clear key", u"Taste löschen", u"Borrar tecla",
+      u"Effacer la touche", u"Cancella tasto", u"キーを消去"};
+  constexpr pvz::Localized reset{u"Reset keys", u"Tasten zurücksetzen", u"Restablecer teclas",
+      u"Réinitialiser", u"Ripristina tasti", u"初期設定に戻す"};
+  constexpr pvz::Localized next{u"Next ", u"Weiter ", u"Siguiente ", u"Suite ", u"Avanti ", u"次へ "};
+  for (int i = 0; i < KeyCount(setting); ++i) {
+    const auto action = pvz::KeyAction(setting.key_page * kKeysPerPage + i);
+    SetLabel(ctx, base, FindExtraWidget(setting, kPageRows[i]), KeyLabel(action, setting));
+  }
+  if (setting.key_page == kKeyPages - 1)
+    SetLabel(ctx, base, FindExtraWidget(setting, kPageRows[KeyCount(setting)]), reset(ui));
+  const auto page = std::to_string((setting.key_page + 1) % kKeyPages + 1) + "/" + std::to_string(kKeyPages);
+  const auto next_label = std::u16string(next(ui)) + u"(" + std::u16string(page.begin(), page.end()) + u")";
+  SetLabel(ctx, base, setting.cheats, setting.capturing ? clear(ui) : std::u16string_view(next_label));
+  setting.mode.clear();
+  setting.labeled_page = setting.page;
+}
+
+void PollKeyboard(PPCContext& ctx, uint8_t* base, SettingButton& setting) {
+  if (!setting.capturing) return;
+  if (auto key = pvz::TakeCapturedKey()) {
+    const auto name = pvz::KeyName(*key);
+    if (name.empty() || pvz::ReservedKey(*key)) {
+      setting.reserved = setting.capturing;
+      REXLOG_INFO("PvZ keyboard rejected reserved key {}", name);
+    } else {
+      pvz::BindKey(*setting.capturing, name);
+    }
+  } else if (pvz::KeyCaptureActive()) {
+    return;
+  }
+  setting.capturing.reset();
+  KeyboardLabels(ctx, base, setting);
+}
+
+void CancelCapture(SettingButton& setting) {
+  if (setting.capturing) pvz::CancelKeyCapture();
+  setting.capturing.reset();
+  setting.reserved.reset();
 }
 
 void UpdateLabel(PPCContext& ctx, uint8_t* base, SettingButton& button) {
@@ -429,6 +512,12 @@ void UpdateLabel(PPCContext& ctx, uint8_t* base, SettingButton& button) {
   button.mode = signature;
   button.labeled_page = button.page;
 }
+void RefreshPage(PPCContext& ctx, uint8_t* base, uint32_t dialog, SettingButton& setting) {
+  if (setting.page == PcPage::Keyboard) KeyboardLabels(ctx, base, setting);
+  else if (!Codes(setting.page).empty()) UpdateCodes(ctx, base, dialog, setting);
+  else UpdateLabel(ctx, base, setting);
+}
+
 void Layout(PPCContext& ctx, uint8_t* base, uint32_t dialog, uint32_t button) {
   auto& setting = buttons.at(dialog);
   // Each page starts from the native graph, including Back's wrap to Help.
@@ -486,10 +575,12 @@ void Layout(PPCContext& ctx, uint8_t* base, uint32_t dialog, uint32_t button) {
     top = 122; step = 56;
     row = {FindExtraWidget(setting, kPauseRow), FindExtraWidget(setting, kIntroRow),
            FindExtraWidget(setting, kLanguageRow), setting.cheats};
-  } else if (const auto codes = Codes(setting.page); !codes.empty()) {
-    if (codes.size() == 4) step = 50;
-    for (size_t i = 0; i < codes.size(); ++i)
-      row.push_back(FindExtraWidget(setting, kCodeRows[i]));
+  } else if (setting.page == PcPage::Keyboard || !Codes(setting.page).empty()) {
+    const size_t count = setting.page == PcPage::Keyboard
+        ? KeyCount(setting) + (setting.key_page == kKeyPages - 1) : Codes(setting.page).size();
+    if (count == 4) step = 50;
+    for (size_t i = 0; i < count; ++i)
+      row.push_back(FindExtraWidget(setting, kPageRows[i]));
     row.push_back(setting.cheats);
   }
   for (size_t i = 0; i < row.size(); ++i) {
@@ -1122,8 +1213,7 @@ REX_HOOK_RAW(sub_82198850) {
     REXLOG_INFO("PvZ in-game mouse setting added to dialog {:08X}", dialog);
   }
   auto& button = found->second;
-  if (Codes(button.page).empty()) UpdateLabel(ctx, base, button);
-  else UpdateCodes(ctx, base, dialog, button);
+  RefreshPage(ctx, base, dialog, button);
   Layout(ctx, base, dialog, button.widget);
   for (auto widget : AddedWidgets(button))
     if (Read(base, widget + 0x24) != dialog) Call(ctx, base, sub_82493E10, {dialog, widget});
@@ -1132,6 +1222,7 @@ REX_HOOK_RAW(sub_821988D0) {
   const auto dialog = ctx.r3.u32;
   const auto manager = Read(base, dialog + 0x20);
   const auto entry = buttons.find(dialog);
+  if (entry != buttons.end()) CancelCapture(entry->second);
   const auto return_focus = entry != buttons.end() ? entry->second.return_focus : 0;
   if (const auto found = buttons.find(dialog); found != buttons.end())
     for (auto widget : AddedWidgets(found->second))
@@ -1157,6 +1248,7 @@ REX_HOOK_RAW(sub_82198938) {
 REX_HOOK_RAW(sub_82198720) {
   const auto dialog = ctx.r3.u32;
   if (const auto found = buttons.find(dialog); found != buttons.end()) {
+    CancelCapture(found->second);
     for (auto widget : AddedWidgets(found->second)) {
       if (Read(base, widget + 0x24) == dialog) Call(ctx, base, sub_824930D0, {dialog, widget});
       Call(ctx, base, sub_82187918, {widget, 1});
@@ -1169,7 +1261,8 @@ REX_HOOK_RAW(sub_82198720) {
 REX_HOOK_RAW(sub_82198B08) {
   if (const auto found = buttons.find(ctx.r3.u32); found != buttons.end()) {
     auto& setting = found->second;
-    if (Codes(setting.page).empty()) UpdateLabel(ctx, base, setting);
+    if (setting.page == PcPage::Keyboard) PollKeyboard(ctx, base, setting);
+    else if (Codes(setting.page).empty()) UpdateLabel(ctx, base, setting);
     else if (UpdateCodes(ctx, base, ctx.r3.u32, setting))
       Layout(ctx, base, ctx.r3.u32, setting.widget);
   }
@@ -1186,15 +1279,37 @@ REX_HOOK_RAW(sub_82198B30) {
     const auto previous_page = setting.page;
     const bool back_pressed = (id == 4 || id == 1000) && in_pc;
     const auto codes = Codes(setting.page);
-    if (id == kKeyboardRow && setting.page == PcPage::Controls) { pvz::RequestHostMenu(pvz::HostMenu::Keyboard); return; }
-    if (id == kCheatsRow && (setting.page == PcPage::Game || !codes.empty())) {
+    const int previous_keys = setting.key_page;
+    if (id == kKeyboardRow && setting.page == PcPage::Controls) {
+      setting.page = PcPage::Keyboard;
+      setting.key_page = 0;
+    } else if (setting.page == PcPage::Keyboard) {
+      const auto capture = setting.capturing;
+      CancelCapture(setting);
+      if (back_pressed) {
+        if (!capture) setting.page = PcPage::Controls;
+      } else if (id == kCheatsRow) {
+        if (capture) pvz::BindKey(*capture, "");
+        else setting.key_page = (setting.key_page + 1) % kKeyPages;
+      } else {
+        const auto row = std::find(kPageRows.begin(), kPageRows.end(), id);
+        if (row == kPageRows.end()) return;
+        const int index = setting.key_page * kKeysPerPage + int(row - kPageRows.begin());
+        if (index == pvz::kKeyActionCount) {
+          pvz::ResetKeyBindings();
+        } else if (index < pvz::kKeyActionCount && capture != pvz::KeyAction(index)) {
+          setting.capturing = pvz::KeyAction(index);
+          pvz::BeginKeyCapture();
+        }
+      }
+    } else if (id == kCheatsRow && (setting.page == PcPage::Game || !codes.empty())) {
       setting.page = setting.page == PcPage::Cheats ? PcPage::TreeCodes : PcPage::Cheats;
     } else if (!codes.empty()) {
       if (back_pressed) {
         setting.page = PcPage::Game;
       } else {
         for (size_t i = 0; i < codes.size(); ++i) {
-          if (id != kCodeRows[i]) continue;
+          if (id != kPageRows[i]) continue;
           pvz::ActivateCheat(ctx, base, Read(base, dialog + 0x20), Read(base, dialog + 0x1A4), codes[i]);
           break;
         }
@@ -1243,14 +1358,18 @@ REX_HOOK_RAW(sub_82198B30) {
       pvz::RefreshHostSettings();
       REXLOG_INFO("PvZ in-game setting {} = {} (saved {})", key, value, saved);
     } else { __imp__sub_82198B30(ctx, base); return; }
-    if (Codes(setting.page).empty()) UpdateLabel(ctx, base, setting);
-    else UpdateCodes(ctx, base, dialog, setting);
+    RefreshPage(ctx, base, dialog, setting);
+    if (setting.page == PcPage::Keyboard && rex::cvar::Query<bool>("pvz_input_trace"))
+      REXLOG_INFO("PvZ keyboard page {} capture {}", setting.key_page + 1,
+                  setting.capturing ? int(*setting.capturing) : -1);
     Layout(ctx, base, dialog, setting.widget);
-    if (!pvz::MouseOwnsInput() && setting.page != previous_page) {
+    if (!pvz::MouseOwnsInput() && (setting.page != previous_page || setting.key_page != previous_keys)) {
       uint32_t focus = Read(base, dialog + 0x1D4);
       if (setting.page == PcPage::Categories) focus = FindExtraWidget(setting, kCatVideo);
       else if (setting.page == PcPage::Video) focus = FindExtraWidget(setting, kDisplayRow);
-      else if (setting.page == PcPage::Controls) focus = setting.widget;
+      else if (setting.page == PcPage::Controls)
+        focus = previous_page == PcPage::Keyboard ? FindExtraWidget(setting, kKeyboardRow) : setting.widget;
+      else if (setting.page == PcPage::Keyboard) focus = FindExtraWidget(setting, kPageRows.front());
       else if (setting.page == PcPage::Game)
         focus = codes.empty() ? FindExtraWidget(setting, kPauseRow) : setting.cheats;
       else if (!Codes(setting.page).empty()) focus = Read(base, focus + 0xB4);
