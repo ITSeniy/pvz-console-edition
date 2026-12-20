@@ -1,0 +1,16 @@
+0,400,300,wait_title
+1,400,500,left_down
+1.15,400,500,left_up
+2,400,300,wait_menu
+5,115,0,key_down
+5.15,115,0,key_up
+7,115,0,key_down
+7.15,115,0,key_up
+8,1,0,capture
+9,8192,0,controller
+9.15,0,0,controller
+11,1,0,capture
+12,8192,0,controller
+12.15,0,0,controller
+15,400,300,move
+16,1,0,capture

@@ -6,6 +6,7 @@
 
 namespace pvz {
 bool RequestIntroSkip();
+void OpenPcSettings(PPCContext& ctx, uint8_t* base, uint32_t menu);
 // True when the game data came from a checked package import (first launch
 // or Import-Game.ps1): the in-game unlock then only confirms ownership.
 bool HasImportedPackage();

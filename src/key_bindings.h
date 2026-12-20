@@ -1,5 +1,6 @@
 #pragma once
 #include <rex/ui/keybinds.h>
+#include <atomic>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -21,7 +22,9 @@ const KeyActionInfo& KeyActionDefinition(KeyAction action);
 std::string KeyBinding(KeyAction action);
 // The SDK's name for a key; Enter is "Return", not its numpad alias.
 std::string KeyName(rex::ui::VirtualKey key);
-// Keys the SDK overlays keep for themselves (F3, F4, F7, Backtick).
+// Consumed once by WidgetManager, including while a modal blocks the shortcut.
+inline std::atomic_bool settings_requested{false};
+// Keys reserved for SDK tools and native menus.
 bool ReservedKey(rex::ui::VirtualKey key);
 // Binds a key name ("" clears) and saves it. An action already on that key
 // loses it, so one key never does two things.

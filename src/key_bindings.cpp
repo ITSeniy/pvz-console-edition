@@ -124,6 +124,11 @@ std::optional<pvz::KeyAction> pvz::HandleGameKey(VirtualKey key, bool down) {
       consumed.set(code);
       return std::nullopt;
     }
+    if (down && Bound(rex::cvar::GetFlagByName("bind_settings"), key)) {
+      consumed.set(code);
+      if (!achievements::visible) settings_requested = true;
+      return std::nullopt;
+    }
   }
   const auto action = BoundAction(key);
   if (!action) return std::nullopt;

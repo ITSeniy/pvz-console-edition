@@ -111,6 +111,14 @@ int main() {
   pvz::net::stop_requested = false;
   pvz::net::session_active = false;
   pvz::ResetKeyBindings();
+  rex::ui::RegisterBind("bind_settings", "F4", "Settings", [] {});
+  rex::ui::UnregisterBind("bind_settings");
+  auto settings = key_event(rex::ui::VirtualKey::kF4);
+  driver.OnKeyDown(settings);
+  check(pvz::settings_requested.exchange(false));
+  driver.OnKeyDown(settings);
+  driver.OnKeyUp(settings);
+  check(!pvz::settings_requested.load() && state() == 0);
   // The configurable achievement shortcut toggles once, even on auto-repeat.
   rex::ui::RegisterBind("bind_achievements", "F7", "Achievements", [] {});
   rex::ui::UnregisterBind("bind_achievements");
@@ -119,6 +127,9 @@ int main() {
   driver.OnKeyDown(shortcut);
   check(pvz::achievements::requested.exchange(false));
   pvz::achievements::visible = true;
+  driver.OnKeyDown(settings);
+  driver.OnKeyUp(settings);
+  check(!pvz::settings_requested.load());
   driver.OnKeyDown(shortcut);
   check(!pvz::achievements::close_requested.load());
   driver.OnKeyUp(shortcut);

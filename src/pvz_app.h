@@ -204,7 +204,8 @@ class PvzApp : public rex::ReXApp {
     }
   }
   void OnPreLaunchModule() override {
-    // Keep the SDK cvar, route its key through the same input path as replays.
+    // Keep the SDK bindings configurable. Route both keys through the replay input path.
+    rex::ui::UnregisterBind("bind_settings");
     rex::ui::UnregisterBind("bind_achievements");
     REXLOG_INFO("PvZ achievement shortcut {}", rex::cvar::GetFlagByName("bind_achievements"));
     const auto language =

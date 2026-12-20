@@ -59,6 +59,8 @@ REX_EXTERN(__imp__sub_82198938);
 REX_EXTERN(__imp__sub_82198720);
 REX_EXTERN(__imp__sub_82198B08);
 REX_EXTERN(__imp__sub_82198B30);
+REX_EXTERN(sub_82198B30);
+REX_EXTERN(sub_821C0630);
 REX_EXTERN(__imp__sub_821AFCA0);
 REX_EXTERN(__imp__sub_821993F8);
 REX_EXTERN(__imp__sub_8219B8A0);
@@ -1262,7 +1264,19 @@ REX_HOOK_RAW(sub_82198720) {
   }
   __imp__sub_82198720(ctx, base);
 }
+// MainMenu::ButtonDepress runs a nested modal loop. Press the native PC
+// Settings button on the first update, after the dialog has built its focus graph.
+static thread_local bool open_pc_page = false;
+void pvz::OpenPcSettings(PPCContext& ctx, uint8_t* base, uint32_t menu) {
+  open_pc_page = true;
+  Call(ctx, base, sub_821C0630, {menu + 0xD4, 5u});
+  open_pc_page = false;
+}
 REX_HOOK_RAW(sub_82198B08) {
+  if (open_pc_page && buttons.contains(ctx.r3.u32)) {
+    open_pc_page = false;
+    Call(ctx, base, sub_82198B30, {ctx.r3.u32 + 0xD4, kMouseMode});
+  }
   if (const auto found = buttons.find(ctx.r3.u32); found != buttons.end()) {
     auto& setting = found->second;
     if (setting.page == PcPage::Keyboard) PollKeyboard(ctx, base, setting);

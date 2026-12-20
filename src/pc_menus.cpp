@@ -122,7 +122,7 @@ void pvz::ActivateCheat(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32
     REXLOG_INFO("PvZ native cheat {} enabled {} board {}", index, ReadCheat(base, app, index).enabled,
                 guest::Read(base, app + 0x900) != 0);
 }
-void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager) {
+void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager, uint32_t settings_root) {
   uint32_t app = 0;
   guest::VisitWidgets(b, manager, [&](uint32_t widget) {
     const auto vt = Read(b, widget);
@@ -134,6 +134,11 @@ void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager) {
   if (app && net::ShowLobby(ctx, b, app, manager)) return;
   if (app && achievements::requested.exchange(false)) {
     achievements::Show(ctx, b, app, manager);
+    return;
+  }
+  if (app && settings_root && Read(b, settings_root) == 0x820C2784 &&
+      !b[settings_root + 0x72] && StableMenuPanel(b, settings_root) && !net::IsSessionActive()) {
+    OpenPcSettings(ctx, b, settings_root);
     return;
   }
   if (app && !net::IsSessionActive() && net::TakeProfileRestartNotice()) {

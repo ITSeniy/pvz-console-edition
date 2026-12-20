@@ -2681,9 +2681,10 @@ REX_HOOK_RAW(sub_824A6140) {
     pvz::achievements::Update(ctx, base, manager);
     pvz::RestoreMenuPanel(ctx, base, manager);
     static thread_local bool updating = false;
+    const bool settings = pvz::settings_requested.exchange(false);
     if (!updating) {
       updating = true;
-      pvz::UpdatePcMenus(ctx, base, manager);
+      pvz::UpdatePcMenus(ctx, base, manager, settings ? TopRootWidget(manager, base) : 0);
       updating = false;
     }
   }
