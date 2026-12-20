@@ -52,52 +52,6 @@
 std::jthread StartFrameCapture(rex::Runtime* runtime);
 std::jthread StartInputReplay();
 
-// Subtle black fade-in overlay to mask the initial intro/loading seam without
-// blocking input or affecting automated replays/frame captures.
-class StartupFadeOverlay : public rex::ui::ImGuiDialog {
- public:
-  explicit StartupFadeOverlay(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) {}
-
-  void Trigger(uint32_t duration_ms) {
-    if (duration_ms == 0) return;
-    if (!rex::cvar::Query<std::string>("pvz_input_replay").empty() ||
-        !rex::cvar::Query<std::string>("pvz_capture_frame").empty()) {
-      return;
-    }
-    std::lock_guard lock(mutex_);
-    start_ = std::chrono::steady_clock::now();
-    duration_ms_ = duration_ms;
-    active_ = true;
-  }
-
-  void OnDraw(ImGuiIO& io) override {
-    float alpha = 0.0f;
-    {
-      std::lock_guard lock(mutex_);
-      if (!active_) return;
-      const double elapsed_ms = std::chrono::duration<double, std::milli>(
-          std::chrono::steady_clock::now() - start_).count();
-      if (elapsed_ms >= static_cast<double>(duration_ms_)) {
-        active_ = false;
-        return;
-      }
-      const float t = static_cast<float>(elapsed_ms / static_cast<double>(duration_ms_));
-      alpha = (1.0f - t) * (1.0f - t);  // smooth ease-out from black
-    }
-    if (alpha <= 0.001f) return;
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
-    if (!dl) return;
-    const ImU32 col = IM_COL32(0, 0, 0, static_cast<int>(alpha * 255.0f));
-    dl->AddRectFilled(ImVec2(0.0f, 0.0f), io.DisplaySize, col);
-  }
-
- private:
-  std::mutex mutex_;
-  std::chrono::steady_clock::time_point start_{};
-  uint32_t duration_ms_ = 0;
-  bool active_ = false;
-};
-
 class PvzApp : public rex::ReXApp {
  public:
   using rex::ReXApp::ReXApp;
@@ -209,12 +163,6 @@ class PvzApp : public rex::ReXApp {
         app_context().CallInUIThreadSynchronous(show);
       else app_context().CallInUIThreadDeferred(show);
     });
-    if (imgui_drawer()) {
-      startup_fade_ = std::make_unique<StartupFadeOverlay>(imgui_drawer());
-      pvz::SetStartupFadeCallback([this, alive = host_settings_alive_](uint32_t duration_ms) {
-        if (alive->load() && startup_fade_) startup_fade_->Trigger(duration_ms);
-      });
-    }
   }
   void OnMouseDown(rex::ui::MouseEvent& event) override { CaptureButton(event, true); }
   void OnMouseUp(rex::ui::MouseEvent& event) override { CaptureButton(event, false); }
@@ -300,8 +248,6 @@ class PvzApp : public rex::ReXApp {
     pvz::StopHitchProfiler();
     pvz::SetHostSettingsCallback({});
     pvz::SetHostMenuCallback({});
-    pvz::SetStartupFadeCallback({});
-    startup_fade_.reset();
 #ifdef _WIN32
     if (!display_device_.empty()) ChangeDisplaySettingsExW(display_device_.c_str(), nullptr, nullptr, 0, nullptr);
 #endif
@@ -328,7 +274,6 @@ class PvzApp : public rex::ReXApp {
   std::wstring display_device_;
   std::optional<bool> applied_vsync_;
   bool icon_applied_ = false;
-  std::unique_ptr<StartupFadeOverlay> startup_fade_;
   std::jthread package_worker_;
   std::filesystem::path import_root_;
   std::function<void()> resume_import_;

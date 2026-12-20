@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <mutex>
 #include <thread>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -27,16 +26,6 @@ REX_EXTERN(__imp__sub_822B2138); // D3DDevice swap, the sole VdSwap caller
 REX_EXTERN(__imp__sub_822B5E20); // D3DDevice_InsertCallback (used by XMV triple-buffer retirement)
 namespace {
 std::atomic_bool skip_requested{false}, intro_active{false};
-std::mutex fade_cb_mutex;
-std::function<void(uint32_t)> fade_cb;
-void TriggerStartupFade(uint32_t duration_ms) {
-  std::function<void(uint32_t)> cb;
-  {
-    std::lock_guard lock(fade_cb_mutex);
-    cb = fade_cb;
-  }
-  if (cb) cb(duration_ms);
-}
 struct FrameClock {
   using Clock = std::chrono::steady_clock;
   Clock::time_point next{}, report = Clock::now(), previous{};
@@ -94,28 +83,36 @@ bool pvz::RequestIntroSkip() {
   if (!intro_active.load()) return false;
   skip_requested.store(true); return true;
 }
-void pvz::SetStartupFadeCallback(std::function<void(uint32_t duration_ms)> callback) {
-  std::lock_guard lock(fade_cb_mutex);
-  fade_cb = std::move(callback);
-}
 REX_HOOK_RAW(sub_822DB228) {
-  // Keep player/device initialization; skip through the end-of-movie path.
-  if (ctx.lr == 0x8219FE2C) {
-    skip_requested.store(false); intro_active.store(true);
-    if (!rex::cvar::Query<bool>("pvz_skip_intro")) TriggerStartupFade(280);
-  }
+  const bool startup = ctx.lr == 0x8219FE2C;
+  if (startup) skip_requested.store(false);
   __imp__sub_822DB228(ctx, base);
+  if (!startup) return;
+  // The guest skips its playback loop on a failed creation. Never leave
+  // the frame limiter disabled or consume title-screen clicks in that case.
+  intro_active.store(ctx.r3.s32 >= 0);
+  if (ctx.r3.s32 < 0) REXLOG_WARN("PvZ startup intro initialization failed: {:08X}", ctx.r3.u32);
+  else REXLOG_INFO("PvZ startup intro initialized");
 }
 REX_HOOK_RAW(sub_822DAC58) {
-  if (ctx.lr == 0x8219FEF0 && (rex::cvar::Query<bool>("pvz_skip_intro") || skip_requested.exchange(false))) {
+  constexpr uint32_t kEndOfMovie = 0x16660026;
+  if (ctx.lr != 0x8219FEF0) {
+    __imp__sub_822DAC58(ctx, base);
+    return;
+  }
+  const bool skip = rex::cvar::Query<bool>("pvz_skip_intro");
+  if (skip || skip_requested.exchange(false)) {
     intro_active.store(false);
-    ctx.r3.u64 = 0x16660026; // The native end-of-movie status, with normal cleanup.
-    REXLOG_INFO("PvZ startup intro skipped ({})", rex::cvar::Query<bool>("pvz_skip_intro") ? "setting" : "click"); return;
+    ctx.r3.u64 = kEndOfMovie;  // Return through the guest's normal cleanup.
+    REXLOG_INFO("PvZ startup intro skipped ({})", skip ? "setting" : "click");
+    return;
   }
   __imp__sub_822DAC58(ctx, base);
-  if (ctx.lr == 0x8219FEF0 && ctx.r3.u32 == 0x16660026) {
+  // 8219FF14 releases the player on end-of-movie and negative status.
+  if (ctx.r3.s32 < 0 || ctx.r3.u32 == kEndOfMovie) {
     intro_active.store(false);
-    TriggerStartupFade(250);
+    if (ctx.r3.s32 < 0) REXLOG_WARN("PvZ startup intro playback failed: {:08X}", ctx.r3.u32);
+    else REXLOG_INFO("PvZ startup intro completed");
   }
 }
 REX_HOOK_RAW(sub_822B2138) {
