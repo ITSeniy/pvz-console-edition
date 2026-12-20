@@ -1,3 +1,4 @@
+#include "net/lobby.h"
 #include <rex/hook.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -168,6 +169,7 @@ REX_HOOK_RAW(sub_824943A0) {
 REX_HOOK_RAW(sub_8247FFC0) {
   static const bool locked = REXCVAR_GET(pvz_replay_frame_locked);
   static const bool record = REXCVAR_GET(pvz_replay_record_steps);
+  pvz::net::PumpLobby();
   const bool net = pvz::net::IsSessionActive();
   const auto app = ctx.r3.u32;
   const bool updates = base[app + 0x5A7] == 0;

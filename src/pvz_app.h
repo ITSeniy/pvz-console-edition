@@ -26,6 +26,7 @@
 #include "io/io_seam.h"
 #include "net/net_input_bridge.h"
 #include "net/net_lobby_ui.h"
+#include "net/lobby.h"
 #include "render/native_renderer.h"
 #include <rex/ui/graphics_provider.h>
 #include <rex/ui/imgui_dialog.h>
@@ -290,6 +291,7 @@ class PvzApp : public rex::ReXApp {
     if (achievement_preview_.joinable()) achievement_preview_.join();
     if (runtime() && runtime()->kernel_state())
       pvz::achievements::notices.Unsubscribe(achievements());
+    pvz::net::StopLobby();
     pvz::net::Shutdown();
     pvz::io::ShutdownIoSeam();
     pvz::StopHitchProfiler();

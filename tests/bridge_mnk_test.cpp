@@ -1,5 +1,6 @@
 #include "bridge_mnk_driver.h"
 #include "achievement_ui.h"
+#include "net/lobby_input.h"
 #include "render_scale.h"
 #include "mouse_input.h"
 #include <cstdlib>
@@ -95,6 +96,11 @@ int main() {
   driver.OnKeyDown(one); driver.OnKeyUp(one);
   check(published_keys == std::vector<std::pair<int, bool>>{{0, true}});
   check(pvz::ReservedKey(rex::ui::VirtualKey::kF9));
+  auto lobby = key_event(rex::ui::VirtualKey::kF9);
+  driver.OnKeyDown(lobby); driver.OnKeyDown(lobby); driver.OnKeyUp(lobby);
+  check(pvz::net::lobby_visible.load());
+  driver.OnKeyDown(lobby); driver.OnKeyUp(lobby);
+  check(!pvz::net::lobby_visible.load());
   pvz::ResetKeyBindings();
   // The configurable achievement shortcut toggles once, even on auto-repeat.
   rex::ui::RegisterBind("bind_achievements", "F7", "Achievements", [] {});

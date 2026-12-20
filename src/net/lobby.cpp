@@ -1,0 +1,195 @@
+#include "net/lobby.h"
+#include "net/lobby_input.h"
+#include "net/lobby_lookup.h"
+#include "net/net_input_bridge.h"
+#include "net/steam_loader.h"
+#include <rex/logging.h>
+#include <charconv>
+#include <chrono>
+#include <vector>
+#include <mutex>
+
+namespace pvz::net {
+namespace {
+using Clock = std::chrono::steady_clock;
+using A = LobbyAction;
+struct Request { A action; LobbySettings settings; };
+std::mutex inbox;
+std::vector<Request> requests;
+LobbyView snapshot;
+
+// Only the logical update thread touches sockets, lookup results and Steam.
+// A lookup retains its own settings even if the user hides the menu.
+struct Lobby {
+  LobbyView view;
+  LobbyLookup lookup;
+  Request operation{};
+  LanAdvertiser advertiser;
+  LanDiscovery discovery;
+  Clock::time_point started;
+  bool waiting = false, visible = false;
+
+  void StartUdp(Endpoint endpoint) {
+    const auto& s = operation.settings;
+    const bool host = operation.action == A::Host;
+    auto cfg = BuildSessionConfig(false);
+    cfg.role = host ? NetRole::Host : NetRole::Client;
+    if (host) {
+      cfg.host_port = s.port;
+      cfg.input_delay = uint8_t(s.delay);
+    } else cfg.local_bind_port = s.bind;
+    if (s.use_relay) {
+      cfg.relay_endpoint = endpoint;
+      cfg.relay_token = s.room;
+    } else if (!host) cfg.remote_endpoint = endpoint;
+    waiting = StartSessionAsync(cfg, &view.error);
+    if (!waiting) {
+      if (view.error.empty()) view.error = "Session start failed";
+      return;
+    }
+    REXLOG_INFO("PvZ lobby {} waiting relay {}", host ? "host" : "client", s.use_relay);
+    if (host && !s.use_relay) {
+      std::string error;
+      if (!advertiser.Start(s.port, s.name, GetDiscoveryPort(), &error))
+        view.error = "LAN advertisement failed: " + error;
+    }
+  }
+
+  void Execute(Request request) {
+    const auto action = request.action;
+    if (action == A::StopDiscovery) { discovery.Stop(); return; }
+    if (action == A::Cancel) {
+      lookup.Cancel();
+      if (waiting) CancelPendingHandshake();
+      waiting = false;
+      advertiser.Stop();
+      view.error.clear();
+      REXLOG_INFO("PvZ lobby cancelled");
+      return;
+    }
+    if (action == A::Invite) { InviteSteamFriend(); return; }
+    if (IsSessionActive() || IsHandshakePending() || lookup.Pending()) return;
+    view.error.clear();
+    discovery.Stop();
+    if (action == A::Discover) {
+      view.games.clear();
+      discovery.Start(GetDiscoveryPort(), &view.error);
+      return;
+    }
+    if (action == A::SteamInit) {
+      SteamLoader::Init(GetSteamAppIdCvar());
+      auto* steam = SteamLoader::Api();
+      view.steam_ready = steam != nullptr;
+      if (steam) view.persona = steam->GetPersonaName() + " " + std::to_string(steam->GetSteamID());
+      else view.steam_error = SteamLoader::LastError();
+      return;
+    }
+    operation = std::move(request);
+    const auto& s = operation.settings;
+    if (action == A::SteamHost || action == A::SteamJoin) {
+      uint64_t id = 0;
+      if (action == A::SteamJoin) {
+        const auto end = s.steam_id.data() + s.steam_id.size();
+        const auto [ptr, ec] = std::from_chars(s.steam_id.data(), end, id);
+        if (!id || ec != std::errc{} || ptr != end) {
+          view.error = "Enter a numeric Steam lobby or host ID";
+          return;
+        }
+      }
+      waiting = StartSteamSessionAsync(action == A::SteamHost, id, uint8_t(s.steam_delay), &view.error);
+      return;
+    }
+    view.probing = action == A::Stun;
+    try {
+      if (view.probing) {
+        view.mapped.clear();
+        lookup.Start(s.stun, s.port);
+      } else if (s.use_relay && s.room.empty()) {
+        view.error = "Relay requires a room code";
+      } else if (action == A::Host && !s.use_relay) {
+        StartUdp({});
+      } else {
+        lookup.Start(s.use_relay ? s.relay : s.address);
+      }
+    } catch (const std::exception& e) { view.error = e.what(); }
+  }
+
+  void Update() {
+    if (const auto result = lookup.Poll()) {
+      if (!result->error.empty()) view.error = result->error;
+      else if (view.probing) view.mapped = FormatEndpoint(result->endpoint);
+      else StartUdp(result->endpoint);
+    }
+    if (waiting) {
+      PollPendingHandshake();
+      if (IsHandshakePending()) {
+        if (advertiser.IsRunning()) advertiser.Tick();
+      } else {
+        waiting = false;
+        advertiser.Stop();
+        if (!IsSessionActive()) view.error = LastSessionError();
+      }
+    }
+    if (discovery.IsRunning()) view.games = discovery.Poll(0);
+    const bool active = IsSessionActive();
+    if (active && !view.active) started = Clock::now();
+    view.active = active;
+    if (!visible) return;
+    view.resolving = lookup.Pending();
+    view.cancelling = view.resolving && lookup.Cancelled();
+    view.pending = IsHandshakePending();
+    view.advertising = advertiser.IsRunning() ? advertiser.AnnouncePort() : 0;
+    view.host = GetSessionRole() == NetRole::Host;
+    view.steam = GetSessionTransportLabel() == "steam-sdr";
+    view.relayed = GetSessionRelayed();
+    view.lobby_id = view.pending && view.steam ? GetPendingSteamLobbyId() : 0;
+    view.steam_status = view.pending && view.steam ? GetPendingSteamStatus() : "";
+    if (active) {
+      view.stats = GetSessionStats();
+      view.guest = IsClientProfileOverridden();
+      view.delay = GetSessionInputDelay();
+      view.seconds = std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - started).count();
+    }
+  }
+};
+Lobby lobby;
+}  // namespace
+
+void PostLobbyAction(LobbyAction action, const LobbySettings& settings) {
+  std::lock_guard lock(inbox);
+  requests.push_back({action, settings});
+}
+
+LobbyView ReadLobby() {
+  std::lock_guard lock(inbox);
+  return snapshot;
+}
+
+void PumpLobby() {
+  const bool showing = lobby_visible.load();
+  if (showing != lobby.visible) {
+    lobby.visible = showing;
+    REXLOG_INFO("PvZ lobby visible {}", showing);
+    if (!showing) lobby.discovery.Stop();
+    else {
+      auto local = LocalIpv4();
+      lobby.view.local = local ? FormatEndpoint(*local) : "unknown";
+      if (local) lobby.view.local.resize(lobby.view.local.rfind(':'));
+    }
+  }
+  std::vector<Request> work;
+  { std::lock_guard lock(inbox); work.swap(requests); }
+  for (auto& command : work) lobby.Execute(std::move(command));
+  lobby.Update();
+  if (showing) {
+    std::lock_guard lock(inbox);
+    snapshot = lobby.view;
+  }
+}
+
+void StopLobby() {
+  lobby.lookup.Cancel();
+  lobby.advertiser.Stop();
+  lobby.discovery.Stop();
+}
+}  // namespace pvz::net

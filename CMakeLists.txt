@@ -86,6 +86,7 @@ set(PVZ_SOURCES
     src/net/net_input_bridge.cpp
     src/net/lan_discovery.cpp
     src/net/nat_traversal.cpp
+    src/net/lobby.cpp
     src/net/net_lobby_ui.cpp
     src/ui/pvz_ui_assets.cpp
     src/windows_identity.cpp

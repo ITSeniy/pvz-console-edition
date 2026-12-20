@@ -1,5 +1,6 @@
 #include "key_bindings.h"
 #include "achievement_ui.h"
+#include "net/lobby_input.h"
 #include "game_settings.h"
 #include "mouse_bridge.h"
 #include <rex/cvar.h>
@@ -112,6 +113,11 @@ std::optional<pvz::KeyAction> pvz::HandleGameKey(VirtualKey key, bool down) {
         captured = key;
         capturing = false;
       }
+      return std::nullopt;
+    }
+    if (down && key == VirtualKey::kF9 && !achievements::visible) {
+      net::ToggleLobby();
+      consumed.set(code);
       return std::nullopt;
     }
     if (down && achievements::Key(key, Bound(rex::cvar::GetFlagByName("bind_achievements"), key))) {

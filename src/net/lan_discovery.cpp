@@ -165,6 +165,7 @@ LanDiscovery::~LanDiscovery() { Stop(); }
 
 bool LanDiscovery::Start(uint16_t announce_port, std::string* error) {
   Stop();
+  games_.clear();
   return socket_.Bind(announce_port, error);
 }
 
@@ -182,7 +183,7 @@ std::vector<LanGameInfo> LanDiscovery::Poll(int listen_ms) {
   if (!socket_.IsOpen()) return games_;
   std::array<uint8_t, 256> buf{};
   Endpoint from{};
-  while (socket_.PollReadable(listen_ms)) {
+  for (int i = 0; i < 32 && socket_.PollReadable(listen_ms); ++i) {
     const int n = socket_.RecvFrom(buf, &from);
     if (n <= 0) break;
     LanGameInfo info{};
@@ -197,7 +198,7 @@ std::vector<LanGameInfo> LanDiscovery::Poll(int listen_ms) {
     });
     if (found != games_.end()) {
       *found = info;
-    } else {
+    } else if (games_.size() < 64) {
       games_.push_back(info);
     }
     // Drain without waiting once something arrived.

@@ -19,25 +19,10 @@ class NetLobbyDialog final : public rex::ui::ImGuiDialog {
   explicit NetLobbyDialog(rex::ui::ImGuiDrawer* drawer);
   ~NetLobbyDialog() override;
 
-  void Show();
   void Hide();
-  void Toggle();
-
-  static bool SessionActive();
-  const std::string& LastError() const { return error_; }
-  bool IsVisible() const { return visible_; }
 
  private:
   void OnDraw(ImGuiIO& io) override;
-
-  enum class Operation { Stun, Host, Join };
-  void BeginLookup(Operation operation);
-  void PollLookup();
-  void StartUdp(bool host, pvz::net::Endpoint endpoint);
-  pvz::net::LobbyLookup lookup_;
-  Operation operation_ = Operation::Stun;
-
-  bool visible_ = false;
   rex::ui::ImGuiDrawer* drawer_ = nullptr;
   std::string error_;
 
@@ -46,7 +31,7 @@ class NetLobbyDialog final : public rex::ui::ImGuiDialog {
   std::string local_address_;
   uint16_t host_port_ = pvz::net::kDefaultNetPort;
   int host_delay_ = 3;
-  std::unique_ptr<pvz::net::LanAdvertiser> advertiser_;
+
 
   // Relay state (shared between tabs).
   bool use_relay_ = false;
@@ -54,7 +39,7 @@ class NetLobbyDialog final : public rex::ui::ImGuiDialog {
   char relay_room_buf_[32] = "";
 
   // Join / discovery state.
-  std::unique_ptr<pvz::net::LanDiscovery> discovery_;
+
   std::vector<pvz::net::LanGameInfo> games_;
   char manual_endpoint_buf_[96] = "127.0.0.1:27015";
   int selected_game_ = -1;
