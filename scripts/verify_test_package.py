@@ -9,6 +9,8 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("archive", type=Path)
 a = p.parse_args()
 with zipfile.ZipFile(a.archive) as z:
+    if any("\\" in i.orig_filename for i in z.infolist()):
+        raise ValueError("Non-portable ZIP path with a backslash")
     names = [i.filename for i in z.infolist() if not i.is_dir()]
     roots = {n.split("/", 1)[0] for n in names}
     assert len(roots) == 1, "Expected one package root"

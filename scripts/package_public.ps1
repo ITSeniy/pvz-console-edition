@@ -67,9 +67,7 @@ if ($inventory.path -match '(^assets/|^runtime-data/|^logs/|\.pvz-import\.toml)'
     includes_game_assets = $false; includes_user_profile = $false;
     files = $inventory } | ConvertTo-Json -Depth 5 |
     Set-Content -LiteralPath (Join-Path $packageRoot 'build-info.json') -Encoding UTF8
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory($packageRoot,$archivePath,
-    [System.IO.Compression.CompressionLevel]::Optimal,$true)
+& "$PSScriptRoot/write_package_zip.ps1" -PackageRoot $packageRoot -ArchivePath $archivePath -Files (@($inventory.path) + 'build-info.json')
 $hash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  $name.zip" | Set-Content -LiteralPath "$archivePath.sha256" -Encoding ascii
 [ordered]@{ archive = $archivePath; bytes = (Get-Item $archivePath).Length; sha256 = $hash;

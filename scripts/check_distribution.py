@@ -23,6 +23,8 @@ def check(label, condition):
 
 exe = root / "build/pvz-console-edition.exe"
 with zipfile.ZipFile(args.archive) as z:
+    # ZipInfo.filename is already normalized by Python on Windows.
+    check("Portable ZIP paths", all("\\" not in i.orig_filename for i in z.infolist()))
     names = [n for n in z.namelist() if not n.endswith("/")]
     prefix = names[0].split("/", 1)[0] + "/"
     manifest = json.loads(z.read(prefix + "build-info.json").decode("utf-8-sig"))

@@ -223,9 +223,7 @@ $inventory = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -File | ForEach-
     test_unlock_enabled = [bool]$TestUnlock;
     files = $inventory } | ConvertTo-Json -Depth 5 |
     Set-Content -LiteralPath (Join-Path $packageRoot 'build-info.json') -Encoding UTF8
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory($packageRoot,$archivePath,
-    [System.IO.Compression.CompressionLevel]::Optimal,$true)
+& "$PSScriptRoot/write_package_zip.ps1" -PackageRoot $packageRoot -ArchivePath $archivePath -Files (@($inventory.path) + 'build-info.json')
 $archive = Get-Item -LiteralPath $archivePath
 $hash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  $($archive.Name)" | Set-Content -LiteralPath "$archivePath.sha256" -Encoding ASCII
