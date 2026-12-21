@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
 #include <deque>
 #include <memory>
 #include <stdexcept>
@@ -75,17 +76,17 @@ class MockSteamApi final : public ISteamApi {
   uint64_t CreateLobby(SteamLobbyType, int) override {
     const uint64_t id = net_->next_lobby_id++;
     net_->lobbies[id] = MockLobby{id, steam_id_, {}};
-    pending_events_.lobby_created.push_back(SteamLobbyCreatedEvent{1, id});
+    pending_events_.lobby_created.push_back(SteamLobbyCreatedEvent{1, id, id});
     return id;
   }
 
   uint64_t JoinLobby(uint64_t lobby_id) override {
     const auto it = net_->lobbies.find(lobby_id);
     if (it == net_->lobbies.end()) {
-      pending_events_.lobby_entered.push_back(SteamLobbyEnterEvent{lobby_id, 2});
+      pending_events_.lobby_entered.push_back(SteamLobbyEnterEvent{lobby_id, 2, 1});
       return 1;
     }
-    pending_events_.lobby_entered.push_back(SteamLobbyEnterEvent{lobby_id, 1});
+    pending_events_.lobby_entered.push_back(SteamLobbyEnterEvent{lobby_id, 1, 1});
     return 1;
   }
 
@@ -114,7 +115,7 @@ class MockSteamApi final : public ISteamApi {
 
   void InitRelayNetworkAccess() override { relay_init_called_ = true; }
 
-  uint32_t CreateListenSocketP2P(int) override { return net_->next_listen_socket++; }
+  uint32_t CreateListenSocketP2P(int) override { return listener_ = net_->next_listen_socket++; }
 
   uint32_t ConnectP2P(uint64_t remote_steam_id, int) override {
     auto c = std::make_shared<MockConnection>();
@@ -126,7 +127,7 @@ class MockSteamApi final : public ISteamApi {
 
     if (peer_api_ && peer_api_->steam_id_ == remote_steam_id) {
       peer_api_->pending_events_.conn_status.push_back(SteamConnectionStatusEvent{
-          c->host_conn, steam_id_, SteamConnectionState::Connecting, SteamConnectionState::None, 0});
+          c->host_conn, steam_id_, SteamConnectionState::Connecting, SteamConnectionState::None, 0, peer_api_->listener_});
     }
     return c->client_conn;
   }
@@ -192,8 +193,10 @@ class MockSteamApi final : public ISteamApi {
     return -1;
   }
 
+  SteamEvents& Pending() { return pending_events_; }
   void SetPeer(MockSteamApi* peer) { peer_api_ = peer; }
 
+  uint32_t listener_ = 0;
   bool relay_init_called_ = false;
   uint64_t last_invite_lobby_ = 0;
   std::vector<uint64_t> left_lobbies_;
@@ -213,11 +216,13 @@ void TestMissingDllGracefulDegradation() {
   if (steam.Init(0, &err)) {
     // When a real steam_api64.dll + steam_appid.txt + running Steam client are
     // present next to the test binary, verify live C-ABI init and clean shutdown.
+    std::puts("Steam runtime initialized");
     Require(steam.IsInitialized(), "Steam must report initialized on success");
     Require(steam.GetSteamID() != 0, "Live SteamID64 must be non-zero");
     steam.Shutdown();
     Require(!steam.IsInitialized(), "Steam must report uninitialized after Shutdown");
   } else {
+    std::printf("Steam runtime unavailable: %s\n", err.c_str());
     Require(!steam.IsInitialized(), "Steam must remain uninitialized");
     Require(!err.empty(), "Error message must explain missing Steam library");
   }
@@ -245,7 +250,13 @@ void TestSteamTransportLobbyAndDatagrams() {
   ccfg.is_host = false;
   ccfg.target_lobby_id = host_t.LobbyId();
   SteamNetTransport client_t(&client_api, ccfg);
+  host_api.Pending().conn_status.push_back({99, 0, SteamConnectionState::ClosedByPeer});
+  host_api.Pending().conn_status.push_back({98, 0, SteamConnectionState::Connected});
+  host_t.Tick();
+  Require(host_t.IsOpen() && !host_t.IsReadyToSend(), "stale Steam connections ignored");
   Require(client_t.Open(&err), "Client SteamNetTransport Open");
+  client_api.Pending().lobby_entered.push_back(client_api.Pending().lobby_entered.front());
+  client_api.Pending().lobby_entered.push_back({ccfg.target_lobby_id + 1, 2});
 
   for (int i = 0; i < 10 && (!host_t.IsReadyToSend() || !client_t.IsReadyToSend()); ++i) {
     client_t.Tick();
@@ -253,6 +264,7 @@ void TestSteamTransportLobbyAndDatagrams() {
   }
   Require(host_t.IsReadyToSend() && client_t.IsReadyToSend(), "Both Steam P2P peers connected");
 
+  Require(net.connections.size() == 1, "duplicate lobby entry cannot open a second connection");
   const std::vector<uint8_t> ping{'P', 'V', 'Z', 1, 2, 3};
   Require(client_t.Send(ping, &err), "Client sends datagram");
   Require(host_t.PollReadable(0), "Host sees readable datagram");
@@ -261,11 +273,47 @@ void TestSteamTransportLobbyAndDatagrams() {
   Require(n == static_cast<int>(ping.size()), "Host received exact byte count");
   Require(std::equal(ping.begin(), ping.end(), rx.begin()), "Host payload matches");
 
+  Require(client_t.Send(ping), "send full packet");
+  Require(host_t.Recv(std::span(rx).first(3), &err) < 0 && host_t.IsReadyToSend(),
+          "short buffer must never receive a truncated packet");
+  for (int i = 0; i < 300; ++i) Require(client_t.Send(ping), "queue messages");
+  for (int i = 0; i < 10; ++i) host_t.Tick();
+  Require(!net.connections.front()->host_rx.empty(), "bound the receive queue");
+  for (int i = 0; i < 300; ++i) Require(host_t.Recv(rx) == int(ping.size()), "drain burst");
   const uint64_t created_lobby = host_t.LobbyId();
+  host_api.Pending().conn_status.push_back(
+      {net.connections.front()->host_conn, 0, SteamConnectionState::ProblemDetectedLocally});
+  host_t.Tick();
+  Require(!host_t.IsOpen() && host_t.HasFailed(), "disconnect active Steam peer");
   host_t.Close();
   client_t.Close();
   Require(!host_api.left_lobbies_.empty() && host_api.left_lobbies_.back() == created_lobby,
           "Host left lobby on Close");
+
+  // Cancel a request before a callback. Deliver its completion during the next Open.
+  Require(host_t.Open(), "open pending lobby");
+  const auto cancelled = host_api.Pending().lobby_created.back().lobby_id;
+  host_t.Close();
+  Require(host_t.Open(), "reopen host");
+  const auto expected = host_api.Pending().lobby_created.back().lobby_id;
+  std::reverse(host_api.Pending().lobby_created.begin(), host_api.Pending().lobby_created.end());
+  host_t.Tick();
+  Require(host_t.LobbyId() == expected && host_api.left_lobbies_.back() == cancelled,
+          "late cancelled lobby released without replacing active lobby");
+  SteamTransportConfig direct{};
+  direct.target_host_steam_id = host_api.GetSteamID();
+  SteamNetTransport second(&client_api, direct);
+  Require(second.Open(), "direct SteamID connection");
+  client_api.Pending().lobby_entered.push_back({created_lobby, 1});
+  for (int i = 0; i < 5; ++i) {
+    host_t.Tick();
+    second.Tick();
+  }
+  Require(second.IsReadyToSend() && host_t.IsReadyToSend() && net.connections.size() == 2,
+          "second match ignores previous lobby entry");
+  Require(second.Send(ping) && host_t.Recv(rx) == int(ping.size()), "new match datagram");
+  Require(host_t.Open() && net.connections.back()->closed, "reopen closes previous connection");
+  host_t.Close();
 }
 
 void TestLockstepSessionOverSteamSdr() {
@@ -397,9 +445,12 @@ void TestLockstepSessionOverSteamSdr() {
 
 }  // namespace
 
-int main() {
+int main() try {
   TestMissingDllGracefulDegradation();
   TestSteamTransportLobbyAndDatagrams();
   TestLockstepSessionOverSteamSdr();
   return 0;
+} catch (const std::exception& e) {
+  std::fprintf(stderr, "net_steam_test: %s\n", e.what());
+  return 1;
 }

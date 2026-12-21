@@ -195,7 +195,6 @@ struct DynamicSteamApi::Impl {
   bool (*fn_Init)() = nullptr;
   int (*fn_InitFlat)(char* out_err) = nullptr;
   void (*fn_Shutdown)() = nullptr;
-  void (*fn_RunCallbacks)() = nullptr;
   int32_t (*fn_GetHSteamPipe)() = nullptr;
   void (*fn_ManualDispatch_Init)() = nullptr;
   void (*fn_ManualDispatch_RunFrame)(int32_t pipe) = nullptr;
@@ -271,7 +270,6 @@ bool DynamicSteamApi::Init(uint32_t app_id, std::string* error) {
   impl->fn_InitFlat =
       reinterpret_cast<int (*)(char*)>(LookupSymbol(lib, "SteamAPI_InitFlat"));
   impl->fn_Shutdown = reinterpret_cast<void (*)()>(LookupSymbol(lib, "SteamAPI_Shutdown"));
-  impl->fn_RunCallbacks = reinterpret_cast<void (*)()>(LookupSymbol(lib, "SteamAPI_RunCallbacks"));
   impl->fn_GetHSteamPipe =
       reinterpret_cast<int32_t (*)()>(LookupSymbol(lib, "SteamAPI_GetHSteamPipe"));
   impl->fn_ManualDispatch_Init =
@@ -351,6 +349,10 @@ bool DynamicSteamApi::Init(uint32_t app_id, std::string* error) {
 
   const bool has_init = (impl->fn_InitFlat != nullptr || impl->fn_Init != nullptr);
   const bool has_core =
+      impl->fn_ManualDispatch_Init && impl->fn_ManualDispatch_RunFrame &&
+      impl->fn_ManualDispatch_GetNextCallback && impl->fn_ManualDispatch_FreeLastCallback &&
+      impl->fn_ManualDispatch_GetAPICallResult && impl->fn_GetHSteamPipe &&
+      impl->fn_Sockets_CloseListenSocket &&
       has_init && impl->fn_Shutdown && impl->fn_SteamUser && impl->fn_SteamFriends &&
       impl->fn_SteamMatchmaking && impl->fn_SteamNetworkingSockets &&
       impl->fn_User_GetSteamID && impl->fn_Friends_GetPersonaName &&
@@ -391,9 +393,7 @@ bool DynamicSteamApi::Init(uint32_t app_id, std::string* error) {
     return false;
   }
 
-  if (impl->fn_ManualDispatch_Init) {
-    impl->fn_ManualDispatch_Init();
-  }
+  impl->fn_ManualDispatch_Init();
 
   impl_ = impl.release();
   initialized_ = true;
@@ -416,47 +416,42 @@ void DynamicSteamApi::RunCallbacks(SteamEvents* out_events) {
 
   auto decode_callback = [&](int callback_id, const uint8_t* data, int size) {
     if (!out_events || !data) return;
-    if (callback_id == kCallbackLobbyCreated && size >= 12) {
-      SteamLobbyCreatedEvent ev{};
-      ev.result = ReadI32(data);
-      // Win64 uses pack(8) (offset 8, size 16); Linux uses pack(4) (offset 4, size 12).
-      ev.lobby_id = (size >= 16) ? ReadU64(data + 8) : ReadU64(data + 4);
-      out_events->lobby_created.push_back(ev);
-    } else if (callback_id == kCallbackLobbyEnter && size >= 20) {
-      SteamLobbyEnterEvent ev{};
-      ev.lobby_id = ReadU64(data);
-      ev.enter_response = ReadU32(data + 16);
-      out_events->lobby_entered.push_back(ev);
-    } else if (callback_id == kCallbackGameLobbyJoinRequested && size >= 16) {
+    // Lobby broadcasts can duplicate a call result and have no request ID.
+    // Only the matching manual-dispatch completion can advance a session.
+    if (callback_id == kCallbackGameLobbyJoinRequested && size >= 16) {
       SteamLobbyJoinRequestedEvent ev{};
       ev.lobby_id = ReadU64(data);
       ev.friend_steam_id = ReadU64(data + 8);
       out_events->join_requested.push_back(ev);
-    } else if (callback_id == kCallbackSteamAPICallCompleted && size >= 16 &&
-               impl_->fn_ManualDispatch_GetAPICallResult && impl_->fn_GetHSteamPipe) {
-      const auto* completed = reinterpret_cast<const SteamAPICallCompletedRaw*>(data);
-      const uint32_t buf_size = std::min<uint32_t>(completed->param_size, 4096u);
-      if (buf_size > 0) {
-        std::vector<uint8_t> call_buf(buf_size);
-        bool failed = false;
-        const int32_t pipe = impl_->fn_GetHSteamPipe();
-        if (impl_->fn_ManualDispatch_GetAPICallResult(
-                pipe, completed->async_call, call_buf.data(), static_cast<int>(buf_size),
-                completed->callback_id, &failed) &&
-            !failed) {
-          if (completed->callback_id == kCallbackLobbyCreated && buf_size >= 12) {
-            SteamLobbyCreatedEvent ev{};
-            ev.result = ReadI32(call_buf.data());
-            ev.lobby_id =
-                (buf_size >= 16) ? ReadU64(call_buf.data() + 8) : ReadU64(call_buf.data() + 4);
-            out_events->lobby_created.push_back(ev);
-          } else if (completed->callback_id == kCallbackLobbyEnter && buf_size >= 20) {
-            SteamLobbyEnterEvent ev{};
-            ev.lobby_id = ReadU64(call_buf.data());
-            ev.enter_response = ReadU32(call_buf.data() + 16);
-            out_events->lobby_entered.push_back(ev);
-          }
+    } else if (callback_id == kCallbackSteamAPICallCompleted && size >= 16) {
+      SteamAPICallCompletedRaw completed{};
+      std::memcpy(&completed, data, sizeof(completed));
+      const bool create = completed.callback_id == kCallbackLobbyCreated;
+      if (!create && completed.callback_id != kCallbackLobbyEnter) return;
+
+      std::array<uint8_t, 64> result{};
+      const auto bytes = completed.param_size;
+      bool failed = false;
+      const bool ok = bytes <= result.size() && bytes >= (create ? 12u : 20u) &&
+          impl_->fn_ManualDispatch_GetAPICallResult(
+              impl_->fn_GetHSteamPipe(), completed.async_call, result.data(),
+              static_cast<int>(bytes), completed.callback_id, &failed) && !failed;
+      if (create) {
+        SteamLobbyCreatedEvent ev{};
+        ev.call = completed.async_call;
+        if (ok) {
+          ev.result = ReadI32(result.data());
+          ev.lobby_id = ReadU64(result.data() + (bytes >= 16 ? 8 : 4));
         }
+        out_events->lobby_created.push_back(ev);
+      } else {
+        SteamLobbyEnterEvent ev{};
+        ev.call = completed.async_call;
+        if (ok) {
+          ev.lobby_id = ReadU64(result.data());
+          ev.enter_response = ReadU32(result.data() + 16);
+        }
+        out_events->lobby_entered.push_back(ev);
       }
     } else if (callback_id == kCallbackNetConnectionStatusChanged && size >= 200) {
       SteamConnectionStatusEvent ev{};
@@ -475,6 +470,7 @@ void DynamicSteamApi::RunCallbacks(SteamEvents* out_events) {
         }
         // SteamNetConnectionInfo_t: identity(136) + userData(8) + listenSocket(4) +
         // addrRemote(18) + pad(2) + popRemote(4) + popRelay(4) = 176 -> m_eState, 180 -> m_eEndReason.
+        ev.listen_socket = ReadU32(info + 144);
         ev.state = static_cast<SteamConnectionState>(ReadI32(info + 176));
         ev.end_reason = ReadI32(info + 180);
         // m_eOldState sits right after m_info (sizeof(SteamNetConnectionInfo_t) == 696).
@@ -486,17 +482,12 @@ void DynamicSteamApi::RunCallbacks(SteamEvents* out_events) {
     }
   };
 
-  if (impl_->fn_ManualDispatch_RunFrame && impl_->fn_ManualDispatch_GetNextCallback &&
-      impl_->fn_ManualDispatch_FreeLastCallback && impl_->fn_GetHSteamPipe) {
-    const int32_t pipe = impl_->fn_GetHSteamPipe();
-    impl_->fn_ManualDispatch_RunFrame(pipe);
-    SteamCallbackMsgRaw msg{};
-    while (impl_->fn_ManualDispatch_GetNextCallback(pipe, &msg)) {
-      decode_callback(msg.callback_id, msg.pub_param, msg.param_size);
-      impl_->fn_ManualDispatch_FreeLastCallback(pipe);
-    }
-  } else if (impl_->fn_RunCallbacks) {
-    impl_->fn_RunCallbacks();
+  const int32_t pipe = impl_->fn_GetHSteamPipe();
+  impl_->fn_ManualDispatch_RunFrame(pipe);
+  SteamCallbackMsgRaw msg{};
+  while (impl_->fn_ManualDispatch_GetNextCallback(pipe, &msg)) {
+    decode_callback(msg.callback_id, msg.pub_param, msg.param_size);
+    impl_->fn_ManualDispatch_FreeLastCallback(pipe);
   }
 }
 
@@ -622,9 +613,9 @@ int DynamicSteamApi::ReceiveMessageOnConnection(uint32_t conn, std::span<uint8_t
   if (count < 0) return -1;
   if (count == 0 || !msg) return 0;
 
-  const int copy_len =
-      std::min<int>(static_cast<int>(out_buffer.size()), std::max<int>(0, msg->size));
-  if (copy_len > 0 && msg->data) {
+  const int copy_len = msg->data && msg->size > 0 && size_t(msg->size) <= out_buffer.size()
+                           ? msg->size : 0;
+  if (copy_len > 0) {
     std::memcpy(out_buffer.data(), msg->data, static_cast<size_t>(copy_len));
   }
   if (msg->release) {

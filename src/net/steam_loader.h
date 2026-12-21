@@ -26,11 +26,13 @@ enum class SteamConnectionState : int {
 struct SteamLobbyCreatedEvent {
   int result = 0;  // 1 == k_EResultOK
   uint64_t lobby_id = 0;
+  uint64_t call = 0;
 };
 
 struct SteamLobbyEnterEvent {
   uint64_t lobby_id = 0;
   uint32_t enter_response = 0;  // 1 == k_EChatRoomEnterResponseSuccess
+  uint64_t call = 0;
 };
 
 struct SteamConnectionStatusEvent {
@@ -39,6 +41,7 @@ struct SteamConnectionStatusEvent {
   SteamConnectionState state = SteamConnectionState::None;
   SteamConnectionState old_state = SteamConnectionState::None;
   int end_reason = 0;
+  uint32_t listen_socket = 0;
 };
 
 struct SteamLobbyJoinRequestedEvent {

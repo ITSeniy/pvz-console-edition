@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <span>
@@ -54,6 +55,8 @@ class SteamNetTransport final : public INetTransport {
   bool connected_ = false;
   bool failed_ = false;
   uint64_t lobby_id_ = 0;
+  uint64_t lobby_call_ = 0;
+  std::chrono::steady_clock::time_point lobby_deadline_{};
   uint32_t listen_socket_ = 0;
   uint32_t conn_ = 0;
   std::string failure_reason_;

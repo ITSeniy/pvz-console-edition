@@ -16,6 +16,7 @@ SteamNetTransport::SteamNetTransport(ISteamApi* steam, SteamTransportConfig conf
 SteamNetTransport::~SteamNetTransport() { Close(); }
 
 bool SteamNetTransport::Open(std::string* error) {
+  Close();
   if (!steam_ || !steam_->IsInitialized()) {
     failure_reason_ = "Steamworks is not initialized";
     if (error) *error = failure_reason_;
@@ -32,6 +33,7 @@ bool SteamNetTransport::Open(std::string* error) {
   conn_ = 0;
   rx_queue_.clear();
 
+  lobby_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   steam_->InitRelayNetworkAccess();
 
   if (config_.is_host) {
@@ -42,7 +44,8 @@ bool SteamNetTransport::Open(std::string* error) {
       failed_ = true;
       return false;
     }
-    if (steam_->CreateLobby(SteamLobbyType::FriendsOnly, 2) == 0) {
+    lobby_call_ = steam_->CreateLobby(SteamLobbyType::FriendsOnly, 2);
+    if (!lobby_call_) {
       steam_->CloseListenSocket(listen_socket_);
       listen_socket_ = 0;
       failure_reason_ = "CreateLobby failed";
@@ -55,7 +58,8 @@ bool SteamNetTransport::Open(std::string* error) {
   }
 
   if (config_.target_lobby_id != 0) {
-    if (steam_->JoinLobby(config_.target_lobby_id) == 0) {
+    lobby_call_ = steam_->JoinLobby(config_.target_lobby_id);
+    if (!lobby_call_) {
       failure_reason_ = "JoinLobby failed";
       if (error) *error = failure_reason_;
       failed_ = true;
@@ -84,6 +88,8 @@ bool SteamNetTransport::Open(std::string* error) {
 }
 
 void SteamNetTransport::Close() {
+  opened_ = false;
+  lobby_call_ = 0;
   if (!steam_) {
     closed_ = true;
     connected_ = false;
@@ -135,7 +141,12 @@ int SteamNetTransport::Recv(std::span<uint8_t> buffer, std::string* error) {
   if (rx_queue_.empty()) return 0;
 
   const auto& front = rx_queue_.front();
-  const size_t copy_len = std::min(buffer.size(), front.size());
+  if (front.size() > buffer.size()) {
+    if (error) *error = "Receive buffer too small for Steam datagram";
+    rx_queue_.pop_front();
+    return -1;
+  }
+  const size_t copy_len = front.size();
   std::memcpy(buffer.data(), front.data(), copy_len);
   rx_queue_.pop_front();
   return static_cast<int>(copy_len);
@@ -155,6 +166,12 @@ bool SteamNetTransport::PollReadable(int timeout_ms) const {
 void SteamNetTransport::Tick() {
   if (!opened_ || closed_ || !steam_) return;
   ProcessEvents();
+  if (lobby_call_ && std::chrono::steady_clock::now() >= lobby_deadline_) {
+    failed_ = true;
+    failure_reason_ = "Steam lobby request timed out";
+    Close();
+    return;
+  }
   DrainSteamMessages();
 }
 
@@ -163,7 +180,13 @@ void SteamNetTransport::ProcessEvents() {
   steam_->RunCallbacks(&events);
 
   for (const auto& ev : events.lobby_created) {
-    if (!config_.is_host) continue;
+    if (!config_.is_host || !lobby_call_ || ev.call != lobby_call_) {
+      // A cancelled CreateLobby may still succeed after a new session opens.
+      if (ev.call && ev.result == 1 && ev.lobby_id && ev.lobby_id != lobby_id_ &&
+          ev.lobby_id != config_.target_lobby_id) steam_->LeaveLobby(ev.lobby_id);
+      continue;
+    }
+    lobby_call_ = 0;
     if (ev.result == 1 && ev.lobby_id != 0) {
       lobby_id_ = ev.lobby_id;
       steam_->SetLobbyData(lobby_id_, "pvz_net", "1");
@@ -176,13 +199,18 @@ void SteamNetTransport::ProcessEvents() {
   }
 
   for (const auto& ev : events.lobby_entered) {
-    if (config_.is_host) continue;
-    if (ev.enter_response == 1 && ev.lobby_id != 0) {
+    if (config_.is_host || !lobby_call_ || ev.call != lobby_call_) {
+      if (ev.call && ev.enter_response == 1 && ev.lobby_id && ev.lobby_id != lobby_id_ &&
+          ev.lobby_id != config_.target_lobby_id) steam_->LeaveLobby(ev.lobby_id);
+      continue;
+    }
+    lobby_call_ = 0;
+    if (ev.enter_response == 1 && ev.lobby_id == config_.target_lobby_id) {
       lobby_id_ = ev.lobby_id;
       const uint64_t owner = steam_->GetLobbyOwner(lobby_id_);
-      if (owner == 0) {
+      if (owner == 0 || owner == steam_->GetSteamID()) {
         failed_ = true;
-        failure_reason_ = "Steam lobby has no owner";
+        failure_reason_ = "Steam lobby has no remote host";
         Close();
         return;
       }
@@ -203,8 +231,12 @@ void SteamNetTransport::ProcessEvents() {
   }
 
   for (const auto& ev : events.conn_status) {
+    if (!ev.conn) continue;
     if (ev.state == SteamConnectionState::Connecting) {
-      if (config_.is_host && conn_ == 0) {
+      if (!config_.is_host || ev.listen_socket != listen_socket_) continue;
+      if (conn_ && conn_ != ev.conn) {
+        steam_->CloseConnection(ev.conn, 0, "Session full", false);
+      } else if (!conn_) {
         if (steam_->AcceptConnection(ev.conn) == 1) {
           conn_ = ev.conn;
         } else {
@@ -212,13 +244,10 @@ void SteamNetTransport::ProcessEvents() {
         }
       }
     } else if (ev.state == SteamConnectionState::Connected) {
-      if (conn_ == 0 || ev.conn == conn_) {
-        conn_ = ev.conn;
-        connected_ = true;
-      }
+      if (ev.conn == conn_) connected_ = true;
     } else if (ev.state == SteamConnectionState::ClosedByPeer ||
                ev.state == SteamConnectionState::ProblemDetectedLocally) {
-      if (ev.conn == conn_ || conn_ == 0) {
+      if (ev.conn == conn_) {
         failed_ = true;
         failure_reason_ = (ev.state == SteamConnectionState::ClosedByPeer)
                               ? "Steam peer closed connection"
@@ -233,9 +262,9 @@ void SteamNetTransport::ProcessEvents() {
 void SteamNetTransport::DrainSteamMessages() {
   if (!IsReadyToSend()) return;
   std::array<uint8_t, kMaxUdpPacketBytes> buf{};
-  for (int i = 0; i < 64; ++i) {
+  for (int i = 0; i < 64 && rx_queue_.size() < 128; ++i) {
     const int n = steam_->ReceiveMessageOnConnection(conn_, buf);
-    if (n < 0) {
+    if (n < 0 || n > int(buf.size())) {
       failed_ = true;
       failure_reason_ = "ReceiveMessageOnConnection failed";
       Close();
