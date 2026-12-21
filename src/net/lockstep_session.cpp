@@ -56,12 +56,13 @@ bool LockstepSession::Start(const SessionConfig& config, std::unique_ptr<INetTra
   current_tick_ = next_tick_ = 0;
   highest_remote_tick_ = 0;
   has_remote_tick_ = false;
-  last_sent_newest_tick_ = 0;
-  has_sent_tick_ = false;
+  drop_next_tick_packets_ = 0;
+  next_profile_request_ = next_profile_reply_ = {};
   unlock_mismatch_ = false;
   unlock_snapshot_sent_ = false;
   has_host_unlock_snapshot_ = false;
-  has_profile_snapshot_to_resend_ = false;
+  host_profile_chunk_count_ = 0;
+  host_unlock_snapshot_ = {};
   host_profile_chunks_mask_ = 0;
   for (auto& c : host_profile_chunks_) c.clear();
   ping_seq_ = 0;
@@ -193,8 +194,6 @@ void LockstepSession::SendTickWindow(uint32_t newest_tick) {
     SendPacket(bytes, /*is_tick_input=*/true);
     pkt.inputs.resize(remaining);
   }
-  last_sent_newest_tick_ = newest_tick;
-  has_sent_tick_ = true;
 }
 
 void LockstepSession::MaybeSendPing(Clock::time_point now) {
@@ -237,6 +236,12 @@ void LockstepSession::PollOnce(int poll_timeout_ms) {
       last_hello_time_ = now;
     }
   }
+  // Both CLI and F9 poll here while waiting for the host's XUser blocks.
+  if (state_ == SessionState::Playing && config_.role == NetRole::Client &&
+      !has_host_unlock_snapshot_ && now >= next_profile_request_) {
+    SendPacket(SerializeRetry({true, 0}));
+    next_profile_request_ = now + std::chrono::milliseconds(200);
+  }
   MaybeSendPing(now);
 }
 
@@ -245,8 +250,9 @@ bool LockstepSession::SendHostUnlockSnapshot(const PktHostUnlockSnapshot& snapsh
       !transport_->IsReadyToSend()) {
     return false;
   }
+  if (snapshot.chunk_data.size() > 4 * PktHostUnlockSnapshot::kMaxChunkBytes) return false;
   host_unlock_snapshot_ = snapshot;
-  has_profile_snapshot_to_resend_ = true;
+  next_profile_reply_ = Clock::now() + std::chrono::milliseconds(100);
   bool ok = true;
   if (snapshot.has_profile_blocks && snapshot.chunk_data.size() > PktHostUnlockSnapshot::kMaxChunkBytes) {
     const size_t total = snapshot.chunk_data.size();
@@ -337,6 +343,10 @@ bool LockstepSession::BeginTick(uint32_t tick, const NetGamepadState& local_pad,
 
   // Drain any packets already queued.
   DrainIncoming();
+  if (state_ == SessionState::Disconnected || !transport_->IsOpen()) {
+    state_ = SessionState::Disconnected;
+    return false;
+  }
 
   const auto wait_start = Clock::now();
   auto last_resend = wait_start;
@@ -359,11 +369,13 @@ bool LockstepSession::BeginTick(uint32_t tick, const NetGamepadState& local_pad,
       state_ = SessionState::Disconnected;
       return false;
     }
-    if (remote_buf_.Has(tick)) break;
     if (state_ == SessionState::Disconnected) return false;
+    if (remote_buf_.Has(tick)) break;
 
     const auto now = Clock::now();
     if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_resend).count() >= 20) {
+      // A stalled peer may be more than one redundancy window behind.
+      SendPacket(SerializeRetry({false, tick}));
       SendTickWindow(target_tick);
       ++stats_.resends;
       last_resend = now;
@@ -455,6 +467,7 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data) {
   PacketType type{};
   if (!DeserializeHeader(data, &type)) return;
 
+  if (state_ == SessionState::Disconnected) return;
   const auto now = Clock::now();
   switch (type) {
     case PacketType::Hello: {
@@ -495,7 +508,7 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data) {
     }
 
     case PacketType::Welcome: {
-      if (config_.role != NetRole::Client) return;
+      if (config_.role != NetRole::Client || state_ != SessionState::Handshake) return;
       PktWelcome welcome{};
       if (!DeserializeWelcome(data, &welcome)) return;
       last_recv_time_ = now;
@@ -506,6 +519,7 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data) {
         return;
       }
       if (state_ == SessionState::Handshake) {
+        next_profile_request_ = now + std::chrono::milliseconds(150);
         session_seed_ = welcome.session_seed;
         clock_epoch_ = welcome.clock_epoch;
         input_delay_ = std::clamp<uint8_t>(welcome.input_delay, 1u, 16u);
@@ -527,8 +541,21 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data) {
       break;
     }
 
+    case PacketType::Retry: {
+      PktRetry request{};
+      if (state_ != SessionState::Playing || !DeserializeRetry(data, &request)) return;
+      if (request.profile) {
+        if (config_.role == NetRole::Host && unlock_snapshot_sent_ && now >= next_profile_reply_)
+          SendHostUnlockSnapshot(host_unlock_snapshot_);
+      } else if (local_buf_.Has(request.tick)) {
+        // Never invent an input for a tick that has not been sampled.
+        SendTickWindow(request.tick);
+      }
+      break;
+    }
+
     case PacketType::HostUnlockSnapshot: {
-      if (config_.role != NetRole::Client) return;
+      if (config_.role != NetRole::Client || has_host_unlock_snapshot_) return;
       PktHostUnlockSnapshot snapshot{};
       if (!DeserializeHostUnlockSnapshot(data, &snapshot)) {
         Log(1, "PvZ net malformed host unlock snapshot");
@@ -536,6 +563,8 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data) {
       }
       last_recv_time_ = now;
       if (snapshot.has_profile_blocks && snapshot.chunk_count > 1u && snapshot.chunk_count <= 4u) {
+        if (host_profile_chunk_count_ && host_profile_chunk_count_ != snapshot.chunk_count) return;
+        host_profile_chunk_count_ = snapshot.chunk_count;
         host_profile_chunks_[snapshot.chunk_index] = snapshot.chunk_data;
         host_profile_chunks_mask_ |= static_cast<uint8_t>(1u << snapshot.chunk_index);
         const uint8_t full_mask = static_cast<uint8_t>((1u << snapshot.chunk_count) - 1u);
@@ -568,9 +597,11 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data) {
     case PacketType::TickInput: {
       PktTickInput pkt{};
       if (!DeserializeTickInput(data, &pkt)) return;
-      if (pkt.player_slot != remote_slot_) return;
+      if (pkt.player_slot != remote_slot_ || state_ == SessionState::Handshake) return;
       last_recv_time_ = now;
       for (const auto& item : pkt.inputs) {
+        // Old duplicates must not evict a newer tick after the ring wraps.
+        if (item.tick < next_tick_ || item.tick - next_tick_ >= remote_buf_.kCapacity) continue;
         if (!remote_buf_.Has(item.tick)) {
           remote_buf_.Put(item.tick, item);
         }
@@ -623,7 +654,7 @@ void LockstepSession::HandlePacket(std::span<const uint8_t> data) {
 
     case PacketType::Bye: {
       PktBye bye{};
-      if (!DeserializeBye(data, &bye)) return;
+      if (state_ == SessionState::Handshake || !DeserializeBye(data, &bye)) return;
       last_recv_time_ = now;
       Log(0, "PvZ net peer closed session (reason=" + std::to_string(bye.reason) + ")");
       state_ = SessionState::Disconnected;

@@ -37,7 +37,7 @@ class UdpNetTransport final : public INetTransport {
             std::string* error = nullptr);
 
   bool IsOpen() const override { return socket_.IsOpen(); }
-  void Close() override { socket_.Close(); }
+  void Close() override;
   bool Send(std::span<const uint8_t> data, std::string* error = nullptr) override;
   int Recv(std::span<uint8_t> buffer, std::string* error = nullptr) override;
   bool PollReadable(int timeout_ms) const override { return socket_.PollReadable(timeout_ms); }

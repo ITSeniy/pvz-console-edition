@@ -231,8 +231,8 @@ class LockstepSession {
   uint32_t current_tick_ = 0;
   uint32_t highest_remote_tick_ = 0;
   bool has_remote_tick_ = false;
-  uint32_t last_sent_newest_tick_ = 0;
-  bool has_sent_tick_ = false;
+  Clock::time_point next_profile_request_{};
+  Clock::time_point next_profile_reply_{};
 
   std::unordered_map<uint32_t, uint64_t> local_hashes_{};
   std::unordered_map<uint32_t, uint64_t> remote_hashes_{};
@@ -254,7 +254,7 @@ class LockstepSession {
   uint8_t host_profile_chunks_mask_ = 0;
   bool unlock_snapshot_sent_ = false;
   bool has_host_unlock_snapshot_ = false;
-  bool has_profile_snapshot_to_resend_ = false;
+  uint8_t host_profile_chunk_count_ = 0;
   Clock::time_point last_relay_reg_time_{};
 };
 

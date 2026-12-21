@@ -47,6 +47,15 @@ bool UdpNetTransport::Open(bool is_host, uint16_t bind_port, Endpoint remote_end
   return true;
 }
 
+void UdpNetTransport::Close() {
+  // Cancelled handshakes and timeouts do not send a protocol BYE.
+  if (RelayEnabled() && socket_.IsOpen()) {
+    const std::array<uint8_t, 4> unregister{'U', 'N', 'R', 0};
+    socket_.SendTo(relay_endpoint_, WrapRelayFrame(relay_token_, unregister));
+  }
+  socket_.Close();
+}
+
 void UdpNetTransport::SendRelayRegistration() {
   if (!RelayEnabled() || !socket_.IsOpen()) return;
   if (relay_token_.size() > 255u) return;

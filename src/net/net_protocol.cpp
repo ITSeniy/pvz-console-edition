@@ -265,6 +265,24 @@ std::vector<uint8_t> SerializePong(const PktPong& pkt) {
   return w.Finish();
 }
 
+std::vector<uint8_t> SerializeRetry(PktRetry pkt) {
+  Writer w;
+  w.Header(PacketType::Retry);
+  w.U8(pkt.profile);
+  w.U32(pkt.tick);
+  return w.Finish();
+}
+
+bool DeserializeRetry(std::span<const uint8_t> data, PktRetry* out) {
+  Reader r(data);
+  uint8_t kind;
+  uint32_t tick;
+  if (!out || !r.ExpectHeader(PacketType::Retry) || !r.U8(&kind) || kind > 1 ||
+      !r.U32(&tick) || !r.AtEnd()) return false;
+  *out = {kind != 0, tick};
+  return true;
+}
+
 std::vector<uint8_t> SerializeBye(const PktBye& pkt) {
   Writer w;
   w.Header(PacketType::Bye);
@@ -327,7 +345,7 @@ bool DeserializeHeader(std::span<const uint8_t> data, PacketType* out_type) {
   uint8_t type = 0;
   if (!r.U32(&magic) || !r.U8(&type) || magic != kNetMagic) return false;
   if (type < static_cast<uint8_t>(PacketType::Hello) ||
-      type > static_cast<uint8_t>(PacketType::HostUnlockSnapshot)) {
+      type > static_cast<uint8_t>(PacketType::Retry)) {
     return false;
   }
   *out_type = static_cast<PacketType>(type);

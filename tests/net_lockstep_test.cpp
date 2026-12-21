@@ -328,8 +328,119 @@ void TestLockstepSessionAndLossMasking() {
     host.EndTick(host.CurrentTick(), 42);
     client.EndTick(client.CurrentTick(), 42);
   }
-  host.Shutdown();
   client.Shutdown();
+  Require(!host.BeginTick(host.NextTick(), {}, {}, 1) &&
+          host.State() == SessionState::Disconnected, "Queued BYE overrides buffered input");
+  host.Shutdown();
+}
+
+// A real UDP socket on loopback with deterministic loss, delay and reordering.
+// Each instance is accessed only by the thread running its session.
+class ImpairedUdp final : public INetTransport {
+  using Clock = std::chrono::steady_clock;
+  struct Pending { Clock::time_point due; std::vector<uint8_t> bytes; };
+  std::vector<Pending> pending;
+  unsigned sequence = 0;
+ public:
+  UdpNetTransport udp;
+  int lose_profile = 0;
+  int lose_welcome = 0;
+  bool jitter = false;
+  bool IsOpen() const override { return udp.IsOpen(); }
+  void Close() override { udp.Close(); }
+  std::string TransportLabel() const override { return "test-udp"; }
+  void OnHandshakeAccepted() override { udp.OnHandshakeAccepted(); }
+  bool IsReadyToSend() const override { return udp.IsReadyToSend(); }
+  uint16_t LocalPort() const override { return udp.LocalPort(); }
+  bool Send(std::span<const uint8_t> bytes, std::string* err) override {
+    PacketType type{};
+    if (DeserializeHeader(bytes, &type)) {
+      if (type == PacketType::HostUnlockSnapshot && lose_profile > 0) { --lose_profile; return true; }
+      if (type == PacketType::Welcome && lose_welcome > 0) { --lose_welcome; return true; }
+    }
+    return udp.Send(bytes, err);
+  }
+  bool PollReadable(int ms) const override {
+    if (!pending.empty() && pending.front().due <= Clock::now()) return true;
+    return udp.PollReadable(ms);
+  }
+  int Recv(std::span<uint8_t> dst, std::string* err) override {
+    if (!jitter) return udp.Recv(dst, err);
+    for (int i = 0; i < 32; ++i) {
+      const auto n = udp.Recv(dst, err);
+      if (n <= 0) break;
+      pending.push_back({Clock::now() + std::chrono::milliseconds(++sequence % 3 ? 2 : 11),
+                         {dst.begin(), dst.begin() + n}});
+    }
+    const auto now = Clock::now();
+    for (auto it = pending.begin(); it != pending.end(); ++it) {
+      if (it->due > now) continue;
+      const int n = int(it->bytes.size());
+      std::memcpy(dst.data(), it->bytes.data(), n);
+      pending.erase(it);
+      return n;
+    }
+    return 0;
+  }
+};
+
+void TestBurstLoss(bool lose_profile) {
+  LockstepSession host, client;
+  SessionConfig cfg;
+  cfg.role = NetRole::Host;
+  cfg.input_delay = 16;
+  cfg.disconnect_timeout_ms = 900;
+  cfg.hash_interval = 1;
+  auto link = std::make_unique<ImpairedUdp>();
+  Require(link->udp.Open(true, 0, {}), "test host bind");
+  link->lose_profile = lose_profile ? 2 : 0;
+  link->lose_welcome = 1;
+  link->jitter = true;
+  Require(host.Start(cfg, std::move(link)), "start impaired host");
+  cfg.role = NetRole::Client;
+  cfg.remote_endpoint = {{127,0,0,1}, host.LocalPort()};
+  Require(client.Start(cfg), "start impaired client");
+  int snapshots = 0;
+  client.SetUnlockSnapshotCallback([&](const auto&) { ++snapshots; });
+  const auto pump = [&](auto ready) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (!ready() && std::chrono::steady_clock::now() < end) {
+      host.PollOnce(1);
+      client.PollOnce(1);
+    }
+    return ready();
+  };
+  Require(pump([&] { return client.State() == SessionState::Playing; }), "recover lost welcome");
+  if (lose_profile) {
+    PktHostUnlockSnapshot snap;
+    snap.has_profile_blocks = 1;
+    snap.chunk_data.resize(2038, 77);
+    snap.chunk_data[0] = 123;
+    Require(host.SendHostUnlockSnapshot(snap), "send lossy profile");
+    Require(pump([&] { return client.HasReceivedHostUnlockSnapshot(); }), "recover missing profile chunk");
+    Require(client.HostUnlockSnapshot().chunk_data == snap.chunk_data && snapshots == 1,
+            "profile delivered intact exactly once");
+    return;
+  }
+  auto run = [](LockstepSession& side, int slot) {
+    for (uint32_t t = 0; t < 340; ++t) {
+      if (t == 5 || t == 271) side.SetDropNextOutgoingTickPackets(10);
+      NetGamepadState pad{};
+      pad.buttons = uint16_t(1000 * (slot + 1) + t);
+      if (!side.BeginTick(t, pad, {}, 1)) return false;
+      if (t >= 16 && (side.CurrentInput(0).gamepad.buttons != 1000 + t - 16 ||
+                      side.CurrentInput(1).gamepad.buttons != 2000 + t - 16)) return false;
+      side.EndTick(t, t + 42);
+    }
+    return true;
+  };
+  bool result = false;
+  std::thread peer([&] { result = run(client, 1); });
+  const bool local = run(host, 0);
+  peer.join();
+  Require(result && local, "recover burst longer than input redundancy window");
+  Require(host.Stats().hashes_checked > 300 && client.Stats().hashes_checked > 300 &&
+          !host.Stats().desync_count && !client.Stats().desync_count, "hashes under jitter");
 }
 
 void TestPendingHandshakeTimeout() {
@@ -461,7 +572,9 @@ int main() {
     TestUdpSocketLoopback();
     TestLockstepSessionAndLossMasking();
     TestPendingHandshakeTimeout();
-  TestDisconnectTimeout();
+    TestDisconnectTimeout();
+    TestBurstLoss(false);
+    TestBurstLoss(true);
     TestStateHashDeterminismAndSensitivity();
     std::puts(
         "net_lockstep_test: protocol, udp_socket, lockstep loss-masking, desync dump, timeout and "

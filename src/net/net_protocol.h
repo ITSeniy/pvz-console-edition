@@ -27,9 +27,9 @@ enum class PacketType : uint8_t {
   Ping = 5,
   Pong = 6,
   Bye = 7,
-  // T38: host -> client, sent once after the Welcome and again when the
-  // host's unlocks change mid-session (e.g. new minigame unlocked).
+  // Initial host profile. Duplicate chunks may arrive after reassembly.
   HostUnlockSnapshot = 8,
+  Retry = 9,
 };
 
 struct NetGamepadState {
@@ -126,6 +126,11 @@ struct PktPong {
   bool operator==(const PktPong& other) const = default;
 };
 
+struct PktRetry {
+  bool profile = false;
+  uint32_t tick = 0;
+};
+
 struct PktBye {
   uint8_t reason = 0;
 
@@ -172,7 +177,11 @@ std::vector<uint8_t> SerializePing(const PktPing& pkt);
 std::vector<uint8_t> SerializePong(const PktPong& pkt);
 std::vector<uint8_t> SerializeBye(const PktBye& pkt);
 
-bool DeserializeHeader(std::span<const uint8_t> data, PacketType* out_type);bool DeserializeHello(std::span<const uint8_t> data, PktHello* out);
+std::vector<uint8_t> SerializeRetry(PktRetry pkt);
+bool DeserializeRetry(std::span<const uint8_t> data, PktRetry* out);
+
+bool DeserializeHeader(std::span<const uint8_t> data, PacketType* out_type);
+bool DeserializeHello(std::span<const uint8_t> data, PktHello* out);
 bool DeserializeWelcome(std::span<const uint8_t> data, PktWelcome* out);
 bool DeserializeTickInput(std::span<const uint8_t> data, PktTickInput* out);
 bool DeserializeStateHash(std::span<const uint8_t> data, PktStateHash* out);
