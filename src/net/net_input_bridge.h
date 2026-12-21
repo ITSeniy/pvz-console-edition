@@ -24,7 +24,8 @@ bool IsSessionActive();
 // Writes and deletes stay disabled until a safe, offline main-menu update.
 void RestoreLocalProfile(PPCContext& ctx, uint8_t* base, uint32_t app);
 bool IsClientProfileOverridden();
-bool TakeProfileRestartNotice();
+enum class ProfileNotice { None, ReturnToMenu, ReadFailed };
+ProfileNotice TakeProfileNotice();
 
 // T38 lobby: non-blocking session start & handshake polling (does not freeze UI).
 bool StartSessionAsync(const SessionConfig& config, std::string* error = nullptr);

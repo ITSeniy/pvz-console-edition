@@ -1,0 +1,11 @@
+# pvz-frame-locked-v1
+# Acknowledge the disconnection, pause, choose Exit Game and wait for MainMenu.
+1300,4096,0,controller
+1306,0,0,controller
+1500,16,0,controller
+1510,0,0,controller
+1680,1,0,controller
+1686,0,0,controller
+1900,4096,0,controller
+1906,0,0,controller
+2200,400,300,move

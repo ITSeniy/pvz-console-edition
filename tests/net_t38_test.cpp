@@ -91,10 +91,11 @@ void TestLobbyForm() {
   for (auto language : {pvz::Language::En, pvz::Language::De, pvz::Language::Es, pvz::Language::Fr,
                         pvz::Language::It, pvz::Language::Jp}) {
     for (auto label : {labels::kNetwork, labels::kAddress, labels::kRoom, labels::kCode, labels::kRefresh,
-                       labels::kBind, labels::kReplace, labels::kInvalid, labels::kNoPaste, labels::kRestart,
+                       labels::kBind, labels::kReplace, labels::kInvalid, labels::kNoPaste, labels::kReturnToMenu, labels::kProfileError,
                        labels::kShortcuts, pvz::setup::kEdition, pvz::setup::kChoose, pvz::setup::kWrite})
       Check(!label.In(language).empty(), "missing UI translation");
-    Check(labels::kRestart.In(language).size() <= 238, "restart notice fits native dialog");
+    Check(labels::kReturnToMenu.In(language).size() <= 238 && labels::kProfileError.In(language).size() <= 238,
+          "profile notice fits native dialog");
   }
   LobbySettings settings;
   Check(SetField(settings, Field::Port, "65535"), "maximum host port");

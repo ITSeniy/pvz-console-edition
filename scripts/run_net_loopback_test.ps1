@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'coop', 'versus', 'dualmouse', 'diffprofile', 'relay', 'desync', 'profileguard', 'profileinvalid', 'profilenew', 'lobby')]
+    [ValidateSet('all', 'coop', 'versus', 'dualmouse', 'diffprofile', 'relay', 'desync', 'profileguard', 'profileinvalid', 'profilenew', 'profileboard', 'profileretry', 'lobby')]
     [string]$Scenario = 'all',
     [uint32]$Delay = 3,
     [uint32]$HashInterval = 1,
@@ -169,12 +169,23 @@ function Invoke-LoopbackScenario {
     )
 
     $clientFrames = $StateFrames
-    if ($Name -in 'profileinvalid', 'profilenew', 'profileguard') {
+    if ($Name -eq 'profileboard') {
+        $clientFrames = 1850
+        $commonArgs += @('--pvz_test_start=mode=51', '--pvz_input_trace=true')
+        $before = @(Get-ClientSaveSnapshot $clientUser)
+    }
+    if ($Name -in 'profileinvalid', 'profilenew', 'profileguard', 'profileretry') {
         $clientFrames = 1650
         $commonArgs += '--pvz_input_trace=true'
         $summaryFile = Join-Path $clientUser '584109FF/profile/User/63E83FFF'
     }
-    if ($Name -eq 'profileinvalid') {
+    if ($Name -eq 'profileretry') {
+        $commonArgs += '--log_flush_interval=1'
+        $corrected = [IO.File]::ReadAllBytes($summaryFile)
+        ([byte[]](0,0,0,13)).CopyTo($corrected, 4)
+        $repaired = $false
+    }
+    if ($Name -in 'profileinvalid','profileretry') {
         [IO.File]::WriteAllBytes($summaryFile, [byte[]](0,0,0,19))
         $before = @(Get-ClientSaveSnapshot $clientUser)
     }
@@ -233,6 +244,11 @@ function Invoke-LoopbackScenario {
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
         while ((-not $hostProc.HasExited -or -not $clientProc.HasExited) -and (Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 200
+            if ($Name -eq 'profileretry' -and !$repaired -and (Test-Path $clientLog) -and
+                (Select-String -Quiet -LiteralPath $clientLog -Pattern 'net local profile unavailable')) {
+                [IO.File]::WriteAllBytes($summaryFile, $corrected)
+                $repaired = $true
+            }
         }
 
         $timedOut = $false
@@ -303,6 +319,39 @@ function Invoke-LoopbackScenario {
     }
     if ($hostText -match 'PvZ net desync at tick' -or $clientText -match 'PvZ net desync at tick') {
         throw "Scenario '$Name' failed: desync detected in logs!"
+    }
+    if ($Name -eq 'profileboard') {
+        $offset = 0
+        foreach ($marker in 'net applied host profile blobs', 'input screen Board',
+                            'net local profile restoration pending', 'input screen LawnDialog',
+                            'input screen NewOptionsDialog', 'input screen SavingProfileDialog',
+                            'input screen MainMenu', 'net restored local profile') {
+            $offset = $clientText.IndexOf($marker, $offset)
+            if ($offset -lt 0) { throw "Missing board disconnect step: $marker" }
+            $offset += $marker.Length
+        }
+        $after = @(Get-ClientSaveSnapshot $clientUser)
+        if ($clientText.Contains('native I/O profile write ok') -or (Compare-Object $before $after)) {
+            throw 'Client files changed while leaving the network board'
+        }
+        Write-Host "  PASS: deferred restore until the board closed, $($before.Count) client files unchanged"
+        return @{scenario=$Name;passed=$true;dir=$dir}
+    }
+    if ($Name -eq 'profileretry') {
+        $offset = 0
+        foreach ($marker in 'net local profile unavailable', 'input screen LawnDialog',
+                            'replay key_down 120', 'input screen MainMenu', 'replay key_down 120',
+                            'net restored local profile: adventure=13 ', 'lobby page 0', 'lobby closed') {
+            $offset = $clientText.IndexOf($marker, $offset)
+            if ($offset -lt 0) { throw "Missing F9 retry step: $marker" }
+            $offset += $marker.Length
+        }
+        if (!$repaired -or $clientText.Contains('native I/O profile write ok') -or
+            [regex]::Matches($clientText, 'PvZ lobby visible true').Count -ne 1) {
+            throw 'Unexpected write or lobby activation during the warning'
+        }
+        Write-Host '  PASS: F9 retried the repaired file after closing the warning'
+        return @{scenario=$Name;passed=$true;dir=$dir}
     }
     if ($Name -eq 'profileinvalid') {
         $after = @(Get-ClientSaveSnapshot $clientUser)
@@ -458,6 +507,18 @@ foreach ($case in 'profileguard', 'profileinvalid', 'profilenew') {
             -ReplayP2 'tests/replays/net_loopback_profileguard_client.csv'
     }
     ++$port
+}
+
+if ($Scenario -eq 'all' -or $Scenario -eq 'profileretry') {
+    $results += Invoke-LoopbackScenario -Name 'profileretry' -Port 27375 -StateFrames 180 `
+        -ReplayP1 'tests/replays/net_loopback_profileguard_host.csv' `
+        -ReplayP2 'tests/replays/net_loopback_profileretry_client.csv'
+}
+
+if ($Scenario -eq 'all' -or $Scenario -eq 'profileboard') {
+    $results += Invoke-LoopbackScenario -Name 'profileboard' -Port 27374 -StateFrames 680 `
+        -ReplayP1 'tests/replays/net_loopback_profileguard_host.csv' `
+        -ReplayP2 'tests/replays/net_loopback_profileboard_client.csv'
 }
 
 if ($Scenario -eq 'lobby' -or $Scenario -eq 'all') {

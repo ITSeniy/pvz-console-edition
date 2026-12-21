@@ -8,6 +8,7 @@
 namespace pvz::net {
 inline std::atomic_bool lobby_visible{false}, session_active{false}, stop_requested{false};
 inline thread_local bool lobby_modal = false;
+inline std::atomic_bool profile_notice_visible{false};
 // Gamepad::Update delivers each D-pad press twice: raw 16..19 followed by
 // mapped 0..3. Navigate on the mapped event, just like a stick direction.
 inline rex::ui::VirtualKey LobbyDirection(uint32_t button) {

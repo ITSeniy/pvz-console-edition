@@ -115,9 +115,9 @@ std::optional<pvz::KeyAction> pvz::HandleGameKey(VirtualKey key, bool down) {
       }
       return std::nullopt;
     }
-    // HelpOptions runs its own nested loop. A queued shortcut would open
+    // HelpOptions and profile notices run nested loops. A queued shortcut would open
     // an unrelated dialog as soon as the player returned to the menu.
-    if (down && settings_visible && (key == VirtualKey::kF9 ||
+    if (down && (settings_visible || net::profile_notice_visible) && (key == VirtualKey::kF9 ||
         Bound(rex::cvar::GetFlagByName("bind_achievements"), key) ||
         Bound(rex::cvar::GetFlagByName("bind_settings"), key))) {
       consumed.set(code);

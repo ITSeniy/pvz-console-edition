@@ -46,7 +46,20 @@ inline constexpr Localized kResends{u"Resends", u"Erneut gesendet", u"Reenvíos"
 inline constexpr Localized kDesync{u"Desyncs", u"Asynchron", u"Desajustes", u"Désynchros", u"Disallineamenti", u"ずれ"};
 inline constexpr Localized kProtected{u"Local save protected", u"Lokaler Spielstand geschützt", u"Partida local protegida", u"Sauvegarde locale protégée", u"Salvataggio locale protetto", u"セーブデータはそのままです"};
 inline constexpr Localized kShortcuts{u"F9 - Hide    D - Disconnect", u"F9 - Ausblenden    D - Trennen", u"F9 - Ocultar    D - Salir", u"F9 - Masquer    D - Quitter", u"F9 - Nascondi    D - Esci", u"F9 - とじる    D - せつだん"};
-inline constexpr Localized kRestart{u"Guest profile active. Saving is disabled. Restart the game to restore your local profile.", u"Gastprofil aktiv. Speichern deaktiviert. Starte das Spiel neu, um dein Profil zu laden.", u"Perfil de invitado activo. No se puede guardar. Reinicia el juego para recuperar tu perfil.", u"Profil invité actif. Sauvegarde désactivée. Relancez le jeu pour retrouver votre profil.", u"Profilo ospite attivo. Salvataggio disattivato. Riavvia il gioco per tornare al tuo profilo.", u"ゲストプレイ中はセーブできません。ゲームをやり直すと元のプロフィールにもどります。"};
+inline constexpr Localized kReturnToMenu{
+    u"Disconnected. Saving is disabled. Return to the main menu to restore your local profile.",
+    u"Verbindung getrennt. Speichern deaktiviert. Im Hauptmenü wird dein lokales Profil wieder geladen.",
+    u"Desconectado. No se puede guardar. Vuelve al menú principal para recuperar tu perfil local.",
+    u"Déconnexion. Sauvegarde désactivée. Revenez au menu principal pour retrouver votre profil local.",
+    u"Connessione interrotta. Salvataggio disattivato. Torna al menu principale per ripristinare il tuo profilo.",
+    u"接続が切れました。セーブできません。メインメニューにもどると元のプロフィールにもどります。"};
+inline constexpr Localized kProfileError{
+    u"Cannot load local profile. Saving is disabled. Check your files and press F9 in the main menu to retry.",
+    u"Lokales Profil nicht geladen. Speichern deaktiviert. Prüfe deine Dateien und drücke im Hauptmenü F9.",
+    u"Error al cargar tu perfil. No se puede guardar. Revisa los archivos y pulsa F9 en el menú principal.",
+    u"Profil local illisible. Sauvegarde désactivée. Vérifiez vos fichiers et appuyez sur F9 au menu principal.",
+    u"Profilo non caricato. Salvataggio disattivato. Controlla i file e premi F9 nel menu principale.",
+    u"プロフィールを読みこめません。セーブできません。ファイルを確認してメインメニューでF9を押してください。"};
 
 // User input and peer-provided LAN names must not introduce guest markup.
 inline std::u16string Plain(std::string_view value, size_t limit = 36) {

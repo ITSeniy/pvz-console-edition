@@ -1,0 +1,13 @@
+# pvz-frame-locked-v1
+# One F9 during the error dialog and one after closing it.
+900,4096,0,controller
+908,0,0,controller
+1190,120,0,key_down
+1198,120,0,key_up
+1350,4096,0,controller
+1358,0,0,controller
+1650,120,0,key_down
+1658,120,0,key_up
+1950,27,0,key_down
+1958,27,0,key_up
+2100,400,300,move

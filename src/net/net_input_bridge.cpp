@@ -112,7 +112,7 @@ std::optional<ProfileData> g_local_profile;
 std::optional<std::chrono::steady_clock::time_point> g_profile_deadline;
 std::unordered_map<uint32_t, std::vector<uint8_t>> g_host_profile_blobs;
 bool g_host_profile_blobs_ready = false;
-std::atomic_bool g_profile_restart_notice{false};
+std::atomic<ProfileNotice> g_profile_notice{ProfileNotice::None};
 
 std::vector<uint8_t> PackProfileSettingBlobs() {
   const pvz::io::SaveStorage storage(pvz::io::AssetVfs::Global());
@@ -363,7 +363,7 @@ void RestoreLocalProfile(PPCContext& ctx, uint8_t* base, uint32_t app) {
   if (!IsClientProfileOverridden() || IsSessionActive() || IsHandshakePending() ||
       !app || app != guest::Read(base, kDefaultAppGlobalAddr) ||
       guest::Read(base, app + kAppSceneOffset) != 1 || guest::Read(base, app + 0x900) ||
-      g_restore_failed) return;
+      (g_restore_failed && !lobby_visible)) return;
   const auto player = guest::Read(base, app + kAppProfileOffset);
   if (!ProfileIdle(base, player)) return;
   ProfileData data;
@@ -372,11 +372,13 @@ void RestoreLocalProfile(PPCContext& ctx, uint8_t* base, uint32_t app) {
     g_local_profile.reset();
   } else if (!ReadProfileData(ctx, base, player, data)) {
     g_restore_failed = true;
-    g_profile_restart_notice.store(true);
+    g_profile_notice.store(ProfileNotice::ReadFailed);
     REXLOG_ERROR("PvZ net local profile unavailable; keeping client saves protected");
     return;
   }
   data.Apply(base, player);
+  g_restore_failed = false;
+  g_profile_notice.store(ProfileNotice::None);
   g_host_profile_blobs.clear();
   g_host_profile_blobs_ready = false;
   g_client_profile_overridden.store(false, std::memory_order_release);
@@ -391,7 +393,17 @@ bool IsNetConfigured() {
 
 bool IsSessionActive() { return session_active.load(std::memory_order_acquire); }
 
-bool TakeProfileRestartNotice() { return g_profile_restart_notice.exchange(false); }
+ProfileNotice TakeProfileNotice() {
+  if (IsSessionActive() || !IsClientProfileOverridden()) return ProfileNotice::None;
+  auto notice = g_profile_notice.exchange(ProfileNotice::None);
+  if (lobby_visible) {
+    // F9 retries a failed read from the main menu. On a live board we
+    // cannot switch profiles or admit a new session.
+    SetLobbyVisible(false);
+    if (notice == ProfileNotice::None) notice = ProfileNotice::ReturnToMenu;
+  }
+  return notice;
+}
 
 bool IsClientProfileOverridden() {
   return g_client_profile_overridden.load(std::memory_order_acquire);
@@ -714,6 +726,7 @@ void Shutdown() {
   std::lock_guard session_lock(g_session_mutex);
   g_handshake_pending.store(false, std::memory_order_release);
   if (IsClientProfileOverridden() && IsSessionActive()) {
+    g_profile_notice.store(ProfileNotice::ReturnToMenu);
     REXLOG_INFO("PvZ net local profile restoration pending until main menu");
   }
   if (!session_active.exchange(false, std::memory_order_acq_rel)) {

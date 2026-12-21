@@ -5,6 +5,7 @@
 #include "net/net_input_bridge.h"
 #include "net/net_lobby_ui.h"
 #include "net/lobby_text.h"
+#include "net/lobby_input.h"
 #include "guest_memory.h"
 #include "widget_tree.h"
 #include "mouse_bridge.h"
@@ -132,6 +133,17 @@ void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager, uint32_t 
     else if (vt == 0x820BAA54) app = Read(b, widget + 0x1A4);
     return !app;
   });
+  if (app && net::IsClientProfileOverridden()) {
+    const auto notice = net::TakeProfileNotice();
+    if (notice != net::ProfileNotice::None) {
+      const auto& text = notice == net::ProfileNotice::ReadFailed
+                             ? net::labels::kProfileError : net::labels::kReturnToMenu;
+      net::profile_notice_visible = true;
+      NativeDialog(ctx, b, app, 43, {PortText(net::labels::kNetwork), PortText(text), OkText(), u""}, 3);
+      net::profile_notice_visible = false;
+      return;
+    }
+  }
   if (app && net::ShowLobby(ctx, b, app, manager)) return;
   if (app && achievements::requested.exchange(false)) {
     achievements::Show(ctx, b, app, manager);
@@ -140,11 +152,6 @@ void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager, uint32_t 
   if (app && settings_root && Read(b, settings_root) == 0x820C2784 &&
       !b[settings_root + 0x72] && StableMenuPanel(b, settings_root) && !net::IsSessionActive()) {
     OpenPcSettings(ctx, b, settings_root);
-    return;
-  }
-  if (app && !net::IsSessionActive() && net::TakeProfileRestartNotice()) {
-    NativeDialog(ctx, b, app, 43, {PortText(net::labels::kNetwork), PortText(net::labels::kRestart),
-        OkText(), u""}, 3);
     return;
   }
   std::optional<UnlockResult> unlocked;
