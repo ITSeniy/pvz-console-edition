@@ -3,6 +3,7 @@
 #include "game_edition.h"
 #include "guest_memory.h"
 #include "io/asset_vfs.h"
+#include "io/guest_file_compat.h"
 #include "io/guest_pak_slice.h"
 #include "io/save_storage.h"
 #include "net/net_input_bridge.h"
@@ -30,6 +31,7 @@ REXCVAR_DEFINE_BOOL(pvz_native_io,
                     "Use portable native C++23 PAK/VFS/save/profile I/O without XDK storage/file calls");
 
 // Generated guest functions chained or invoked by the native I/O seam.
+REX_EXTERN(__imp__sub_822D13C0);  // Query XCTD compression flag
 REX_EXTERN(__imp__sub_824B2AC8);  // PakInterface::AddPakFile
 REX_EXTERN(__imp__sub_824B2428);  // PakInterface::IsPakLoaded
 REX_EXTERN(__imp__sub_824B24A0);  // PakInterface::HasPakError
@@ -268,6 +270,19 @@ IoSeamStats SnapshotIoSeamStats() {
 // ---------------------------------------------------------------------------
 // Seam Hooks
 // ---------------------------------------------------------------------------
+
+REX_HOOK_RAW(sub_822D13C0) {
+  if (!pvz::io::NeedsXctdHeaderProbe(base, ctx.lr, ctx.r3.u32)) {
+    __imp__sub_822D13C0(ctx, base);
+    return;
+  }
+  // ReXGlue rejects class 27. The caller handles 2 (unknown) by reading
+  // the magic from the file itself, including when native I/O is disabled.
+  if (rex::cvar::Query<bool>("pvz_input_trace")) {
+    REXLOG_INFO("PvZ XCTD using guest header probe");
+  }
+  ctx.r3.u64 = 2;
+}
 
 // PakInterface::AddPakFile(PakInterface*, std::string* path, PakCollection*)
 REX_HOOK_RAW(sub_824B2AC8) {

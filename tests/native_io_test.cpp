@@ -2,6 +2,7 @@
 #include "io/adventure_save.h"
 #include "guest_memory.h"
 #include "io/pak_reader.h"
+#include "io/guest_file_compat.h"
 #include "io/guest_pak_slice.h"
 #include "io/save_storage.h"
 #include "portable_hash.h"
@@ -47,6 +48,19 @@ std::string ToHexLower(std::span<const unsigned char> digest) {
 uint32_t ReadBe32(const uint8_t* p) {
   return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
          (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+}
+
+void TestGuestFileDispatch() {
+  using namespace pvz::io;
+  std::array<uint8_t, 128> mem{};
+  CHECK(!NeedsXctdHeaderProbe(mem.data(), 0x822D15E4, 0));
+  CHECK(!NeedsXctdHeaderProbe(mem.data(), 0x822D15E4, 4));
+  pvz::guest::Write(mem.data(), 4, 64);
+  pvz::guest::Write(mem.data(), 96, 0x8275A1EC);
+  CHECK(NeedsXctdHeaderProbe(mem.data(), 0x822D15E4, 4));
+  CHECK(!NeedsXctdHeaderProbe(mem.data(), 0x822D15E0, 4));
+  pvz::guest::Write(mem.data(), 96, 0x822CDBB0);
+  CHECK(!NeedsXctdHeaderProbe(mem.data(), 0x822D15E4, 4));
 }
 
 void TestGuestPakAllocation() {
@@ -344,6 +358,7 @@ static void TestAdventureResume() {
 
 int main(int argc, char** argv) {
   TestAdventureResume();
+  TestGuestFileDispatch();
   TestGuestPakAllocation();
   TestNormalization();
   TestCaseInsensitiveResolver();
