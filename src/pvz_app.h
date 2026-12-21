@@ -8,6 +8,7 @@
 #include <rex/filesystem.h>
 #include <rex/embedded_metadata.h>
 #include <rex/system/kernel_state.h>
+#include <rex/system/xmemory.h>
 #include "mouse_bridge.h"
 #include "input_backend.h"
 #include "display_sync.h"
@@ -184,7 +185,34 @@ class PvzApp : public rex::ReXApp {
     }
   }
 
+#ifdef _WIN32
+  bool ConstructRuntime(const rex::PathConfig& paths) override {
+    // ReXGlue 0.10 names its shared section Local\xenia_memory_<host tick>.
+    // Two processes can sample the same tick and map each other's guest heap.
+    // Serialize only setup, including the deferred path after first-run import.
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\PvZConsoleEdition.GuestMemoryInit");
+    if (!mutex) {
+      REXLOG_ERROR("Cannot create guest memory startup mutex: {}", GetLastError());
+      return false;
+    }
+    const DWORD wait = WaitForSingleObject(mutex, 30000);
+    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+      const auto error = wait == WAIT_FAILED ? GetLastError() : wait;
+      CloseHandle(mutex);
+      REXLOG_ERROR("Cannot acquire guest memory startup mutex: {}", error);
+      return false;
+    }
+    const auto release = [](HANDLE handle) {
+      ReleaseMutex(handle);
+      CloseHandle(handle);
+    };
+    std::unique_ptr<void, decltype(release)> guard(mutex, release);
+    return ReXApp::ConstructRuntime(paths);
+  }
+#endif
+
   void OnLoadXexImage(std::string&) override {
+    REXLOG_INFO("PvZ guest memory mapping {}", runtime()->memory()->file_name().string());
     pvz::ApplyGameLanguage(runtime()->game_data_root());
   }
   void OnPostLaunchModule(rex::system::XThread*) override {
