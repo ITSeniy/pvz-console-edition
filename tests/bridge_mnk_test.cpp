@@ -96,6 +96,12 @@ int main() {
   driver.OnKeyDown(one); driver.OnKeyUp(one);
   check(published_keys == std::vector<std::pair<int, bool>>{{0, true}});
   check(pvz::ReservedKey(rex::ui::VirtualKey::kF9));
+  check(pvz::net::LobbyDirection(1) == rex::ui::VirtualKey::kDown);
+  check(pvz::net::LobbyDirection(0) == rex::ui::VirtualKey::kUp);
+  check(pvz::net::LobbyDirection(3) == rex::ui::VirtualKey::kRight);
+  for (uint32_t raw = 16; raw <= 19; ++raw)
+    check(pvz::net::LobbyDirection(raw) == rex::ui::VirtualKey::kNone);
+  check(pvz::net::LobbyDirection(6) == rex::ui::VirtualKey::kNone);
   auto lobby = key_event(rex::ui::VirtualKey::kF9);
   driver.OnKeyDown(lobby); driver.OnKeyDown(lobby); driver.OnKeyUp(lobby);
   check(pvz::net::lobby_visible.load());
@@ -137,6 +143,23 @@ int main() {
   check(pvz::achievements::close_requested.exchange(false) && !(state() & X_INPUT_GAMEPAD_START));
   driver.OnKeyUp(escape);
   pvz::achievements::visible = false;
+  pvz::settings_visible = true;
+  for (auto* event : {&settings, &shortcut, &lobby}) {
+    driver.OnKeyDown(*event);
+    driver.OnKeyUp(*event);
+  }
+  pvz::settings_visible = false;
+  check(!pvz::settings_requested && !pvz::achievements::requested && !pvz::net::lobby_visible);
+  // A queued Enter must not connect to a game when the window regains focus.
+  driver.OnKeyDown(lobby); driver.OnKeyUp(lobby);
+  driver.OnKeyDown(enter);
+  check(pvz::net::lobby_keys.size() == 1);
+  pvz::KeyboardStart() = true;
+  pvz::ResetKeyboardInput();
+  check(pvz::net::lobby_visible && pvz::net::lobby_keys.empty() && !pvz::KeyboardStart());
+  driver.OnKeyUp(enter);
+  driver.OnKeyDown(lobby); driver.OnKeyUp(lobby);
+  check(!pvz::net::lobby_visible);
   // Render scale: auto renders at least as tall as the output.
   check(pvz::ResolveRenderScale("auto", 720) == 1 && pvz::ResolveRenderScale("auto", 768) == 1);
   check(pvz::ResolveRenderScale("auto", 1080) == 2 && pvz::ResolveRenderScale("auto", 1440) == 2);

@@ -1225,13 +1225,17 @@ REX_HOOK_RAW(sub_82198850) {
   Layout(ctx, base, dialog, button.widget);
   for (auto widget : AddedWidgets(button))
     if (Read(base, widget + 0x24) != dialog) Call(ctx, base, sub_82493E10, {dialog, widget});
+  pvz::settings_visible = true;
   pvz::dialog::TraceRows(base, dialog, "F4", AddedWidgets(button));
 }
 REX_HOOK_RAW(sub_821988D0) {
   const auto dialog = ctx.r3.u32;
   const auto manager = Read(base, dialog + 0x20);
   const auto entry = buttons.find(dialog);
-  if (entry != buttons.end()) CancelCapture(entry->second);
+  if (entry != buttons.end()) {
+    pvz::settings_visible = false;
+    CancelCapture(entry->second);
+  }
   const auto return_focus = entry != buttons.end() ? entry->second.return_focus : 0;
   if (const auto found = buttons.find(dialog); found != buttons.end())
     for (auto widget : AddedWidgets(found->second))
@@ -1258,6 +1262,7 @@ REX_HOOK_RAW(sub_82198720) {
   const auto dialog = ctx.r3.u32;
   if (const auto found = buttons.find(dialog); found != buttons.end()) {
     CancelCapture(found->second);
+    pvz::settings_visible = false;
     auto widgets = AddedWidgets(found->second);
     buttons.erase(found);
     for (auto& widget : widgets) pvz::dialog::Remove(ctx, base, dialog, widget);

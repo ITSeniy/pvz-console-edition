@@ -5,9 +5,6 @@
 #include <atomic>
 
 namespace pvz {
-// Escape was pressed: the SDK maps it to Start of the mouse's player, which
-// the bridge then handles as PC's pause key.
-inline std::atomic_bool& KeyboardStart() { static std::atomic_bool pressed{false}; return pressed; }
 // F12 asks for a screenshot (frame_capture.cpp); the game never sees it.
 inline std::atomic_bool& ScreenshotRequested() { static std::atomic_bool pressed{false}; return pressed; }
 using namespace rex::input;

@@ -204,7 +204,10 @@ void Notify(PPCContext& ctx, uint8_t* b, uint32_t manager, uint32_t (*top_root)(
 }
 
 bool Pad(uint32_t button, uint32_t player) {
-  if (!viewer || player != 0) return false;
+  if (!viewer) return false;
+  // The mapped direction follows the raw D-pad event. Consume both here,
+  // but advance the page only once and only for the menu owner.
+  if (player != 0 || (button >= 16 && button <= 19)) return true;
   if (button == 0 || button == 2) --steps;
   else if (button == 1 || button == 3) ++steps;
   else if (button == 5 || button == 7) close_requested = true;

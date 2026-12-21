@@ -89,7 +89,7 @@ struct Menu {
   Field field = Field::None;
   size_t selected = 0, game = 0;
   int pressed = -1;
-  bool replace = false;
+  bool replace = false, navigating = false;
   std::string edit;
   Text body, warning;
   Labels labels{};
@@ -208,9 +208,22 @@ struct Menu {
     warning.clear();
   }
   void Key(LobbyKey k) {
+    navigating = true;
     if (k.key == K::kEscape) { Back(); return; }
+    if (k.key == K::kReturn || (page != Page::Edit && k.key == K::kSpace)) { Select(selected); return; }
+    const bool vertical = k.key == K::kUp || k.key == K::kDown;
+    if (vertical || k.key == K::kLeft || k.key == K::kRight || k.key == K::kTab) {
+      const bool prev = k.key == K::kLeft || k.key == K::kUp || (k.key == K::kTab && k.shift);
+      const size_t step = vertical ? 2 : 1;
+      for (size_t i = 0; i < labels.size(); ++i) {
+        selected = (selected + (prev ? labels.size() - step : step)) % labels.size();
+        if (!labels[selected].empty()) break;
+      }
+      return;
+    }
     if (page == Page::Edit) {
-      if (k.key == K::kReturn) { Accept(); return; }
+      if (k.key == K::kShift || k.key == K::kControl) return;
+      selected = 0;
       if (k.ctrl && k.key == K::kV) { Paste(); return; }
       if (k.ctrl && k.key == K::kA) { replace = true; return; }
       if (k.key == K::kBack || k.key == K::kDelete) {
@@ -236,10 +249,6 @@ struct Menu {
       if (edit.size() < 95) edit += c;
       return;
     }
-    if (k.key == K::kReturn || k.key == K::kSpace) { Select(selected); return; }
-    const bool prev = k.key == K::kLeft || k.key == K::kUp;
-    if (!prev && k.key != K::kRight && k.key != K::kDown && k.key != K::kTab) return;
-    do { selected = (selected + (prev ? 5 : 1)) % 6; } while (labels[selected].empty());
   }
 
   void Refresh(PPCContext& ctx, uint8_t* b) {
@@ -344,7 +353,6 @@ struct Menu {
       body = std::move(text);
     }
     if (rows[selected].empty()) selected = 0;
-    rows[selected] = u"> " + rows[selected];
     for (size_t i = 0; i < buttons.size(); ++i) {
       const auto w = buttons[i];
       if (!rows[i].empty() && labels[i] != rows[i]) dialog::Assign(ctx, b, w + 0xD4, rows[i]);
@@ -352,6 +360,8 @@ struct Menu {
       b[w + 0x72] = rows[i].empty();
     }
     labels = std::move(rows);
+    if (navigating && Read(b, manager + 0xA8) != buttons[selected])
+      GuestCall(ctx, b, __imp__sub_824A5F48, manager, buttons[selected]);
   }
 };
 thread_local Menu menu;
@@ -413,6 +423,7 @@ bool ShowLobby(PPCContext& ctx, uint8_t* b, uint32_t app, uint32_t manager) {
   m.body.clear();
   m.labels = {};
   m.pressed = -1;
+  m.navigating = true;
   m.Go(Page::Home);
   lobby_modal = true;
   dialog::TraceModal trace(b, manager, "F9");
@@ -463,12 +474,18 @@ void UpdateLobby(PPCContext& ctx, uint8_t* b, uint32_t manager) {
   if (lobby_visible && !IsSessionActive()) {
     m.Refresh(ctx, b);
     const auto pressed = std::exchange(m.pressed, -1);
-    if (pressed >= 0) m.Select(pressed);
+    if (pressed >= 0) {
+      m.Select(pressed);
+      m.Refresh(ctx, b);
+    }
     for (auto k : keys) {
       if (!lobby_visible) break;
+      // A burst can enter a page and navigate it in the same update.
+      const auto page = m.page;
       m.Key(k);
+      if (page != m.page) m.Refresh(ctx, b);
     }
-    if (pressed >= 0 || !keys.empty()) m.Refresh(ctx, b);
+    if (!keys.empty()) m.Refresh(ctx, b);
   }
   if (!lobby_visible || IsSessionActive()) {
     for (auto& w : m.buttons) dialog::Remove(ctx, b, m.dialog, w);
@@ -486,12 +503,22 @@ void LobbyRemoved(PPCContext& ctx, uint8_t* b, uint32_t d) {
 
 bool IsLobbyStatus(uint32_t widget) { return panel && panel == widget; }
 
+void LobbyPointer() {
+  if (lobby_modal) menu.navigating = false;
+}
+
+uint32_t LobbySelection(uint32_t manager) {
+  return lobby_modal && menu.manager == manager && menu.navigating && menu.dialog
+             ? menu.buttons[menu.selected] : 0;
+}
+
 bool LobbyPad(uint32_t button, uint32_t player) {
   if (!lobby_modal) return false;
   if (player != 0 || !menu.dialog || !menu.buttons[0] || menu.labels[0].empty()) return true;
+  menu.navigating = true;
   if (button == 5 || button == 7) menu.Back();
   else if (button == 6) menu.Select(menu.selected);
-  else if (button <= 3) menu.Key({button == 0 || button == 2 ? K::kLeft : K::kRight});
+  else if (const auto key = LobbyDirection(button); key != K::kNone) menu.Key({key});
   return true;
 }
 

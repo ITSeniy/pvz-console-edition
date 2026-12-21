@@ -548,7 +548,8 @@ void SyncMouseHover(PPCContext& ctx, uint32_t manager, std::optional<pvz::Point>
   if (pvz::LocalPlayersActive() && native_pad_button_press.manager == manager &&
       native_pad_button_press.widget == Read(base, manager + 0xA8) &&
       native_pad_button_press.widget && base[native_pad_button_press.widget + 0x74]) return;
-  auto hovered = HoveredButton(manager, position, base);
+  auto hovered = pvz::net::LobbySelection(manager);
+  if (!hovered) hovered = HoveredButton(manager, position, base);
   const auto focused = Read(base, manager + 0xA8);
   const bool pc = PcMouseMode();
   const auto root = TopRootWidget(manager, base);
@@ -2133,6 +2134,8 @@ void DispatchWidgetEvent(PPCContext& ctx, uint8_t* base,
     PVZ_TRACE("PvZ net mouse dispatch slot {} user {} point {},{}", mouse_slot,
               ActiveMouseUser(), input->point->x, input->point->y);
   }
+  if (input && input->point && (input->kind == pvz::MouseEventKind::Move ||
+      input->kind == pvz::MouseEventKind::Button)) pvz::net::LobbyPointer();
   MouseDispatch(ctx, base, input, lost_focus).Run();
 }
 
@@ -3869,7 +3872,10 @@ REX_EXTERN(sub_821ABDE8); // LawnApp::PlaySample
 REX_EXTERN(sub_82491DE8); // XML WidgetContainer::GetWidget(id)
 REX_HOOK_RAW(sub_824A6890) {
   const bool keyboard = ctx.r4.u32 == 5 && pvz::KeyboardStart().exchange(false);
-  if (pvz::net::LobbyPad(ctx.r4.u32, ctx.r5.u32)) return;
+  if (pvz::net::LobbyPad(ctx.r4.u32, ctx.r5.u32)) {
+    PVZ_TRACE("PvZ lobby pad {} user {} flags {}", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32);
+    return;
+  }
   if (pvz::achievements::Pad(ctx.r4.u32, ctx.r5.u32)) return;
   // Device observation runs during the preceding pad poll. Restore native
   // focus before forwarding this first press, rather than one Update later.

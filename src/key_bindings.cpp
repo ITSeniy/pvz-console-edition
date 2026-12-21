@@ -115,6 +115,14 @@ std::optional<pvz::KeyAction> pvz::HandleGameKey(VirtualKey key, bool down) {
       }
       return std::nullopt;
     }
+    // HelpOptions runs its own nested loop. A queued shortcut would open
+    // an unrelated dialog as soon as the player returned to the menu.
+    if (down && settings_visible && (key == VirtualKey::kF9 ||
+        Bound(rex::cvar::GetFlagByName("bind_achievements"), key) ||
+        Bound(rex::cvar::GetFlagByName("bind_settings"), key))) {
+      consumed.set(code);
+      return std::nullopt;
+    }
     if (down && !achievements::visible &&
         net::HandleLobbyKey({key, held[size_t(VirtualKey::kShift)], held[size_t(VirtualKey::kControl)]})) {
       consumed.set(code);
@@ -149,6 +157,11 @@ void pvz::ResetKeyboardInput() {
   captured.reset();
   held.reset();
   consumed.reset();
+  KeyboardStart() = false;
+  settings_requested = false;
+  achievements::steps = 0;
+  std::lock_guard lobby_lock(net::lobby_input_mutex);
+  net::lobby_keys.clear();
 }
 bool pvz::KeyCaptureActive() {
   std::lock_guard lock(key_mutex);

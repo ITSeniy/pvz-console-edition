@@ -23,7 +23,10 @@ std::string KeyBinding(KeyAction action);
 // The SDK's name for a key; Enter is "Return", not its numpad alias.
 std::string KeyName(rex::ui::VirtualKey key);
 // Consumed once by WidgetManager, including while a modal blocks the shortcut.
-inline std::atomic_bool settings_requested{false};
+inline std::atomic_bool settings_requested{false}, settings_visible{false};
+// Escape was pressed: the SDK maps it to Start of the mouse's player, which
+// the bridge then handles as PC's pause key.
+inline std::atomic_bool& KeyboardStart() { static std::atomic_bool pressed{false}; return pressed; }
 // Keys reserved for SDK tools and native menus.
 bool ReservedKey(rex::ui::VirtualKey key);
 // Binds a key name ("" clears) and saves it. An action already on that key
