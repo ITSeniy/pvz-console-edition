@@ -4,6 +4,7 @@
 // render_trace.h explicitly; generated/original functions are untouched.
 #include "replacement.h"
 #include "render_trace.h"
+#include "diagnostic_policy.h"
 #include "guest_memory.h"
 #include <atomic>
 #include <chrono>
@@ -101,6 +102,16 @@ void Primitive(uint32_t address, const PPCContext& c, uint8_t* b) {
 #ifndef PVZ_RENDER_TRACE_TEST
 namespace pvz::native {
 bool RenderTracing() {static const bool on=!REXCVAR_GET(pvz_native_render_trace).empty();return on;}
+void OpenGraphicsTrace() {
+  if (!REXCVAR_GET(pvz_native_render_steps)) FailRenderDiagnostic("T14 requires a positive step count");
+  const auto path = std::filesystem::path(REXCVAR_GET(pvz_native_render_trace));
+  if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
+  stream.open(path, std::ios::binary | std::ios::trunc);
+  if (!stream) FailRenderDiagnostic("cannot open render trace");
+  stream << "{\"schema\":1,\"selection\":\"first-root-draw-after-each-logical-step\",\"image_sha256\":\"27e8e044a0b7e232ce43e1de2cf06b377040f3d24e67a86047b337bb46d257ea\"}\n";
+  stream.flush();
+  if (!stream) FailRenderDiagnostic("T14 cannot write trace header");
+}
 int64_t RenderClockSeconds() {
   // T12's logical tick is 10 ms. Preserve the real atlas alternation and its
   // one-second period, but make the diagnostic independent of process timing.
@@ -115,13 +126,17 @@ bool HoldRenderUpdate() {
       pvz::replay_step.load()>drawn_step.load());
 }
 void TraceGraphics(uint32_t address, const PPCContext& context, uint8_t* base) {
-  if(RenderTracing()) Primitive(address,context,base);
+  if (!RenderTracing()) return;
+  try {
+    Primitive(address,context,base);
+  } catch (const std::exception& e) {
+    FailRenderDiagnostic(e.what());
+  }
 }
 }
 REX_EXTERN(__imp__sub_824A7190);
 REX_HOOK_RAW(sub_824A7190) {
   if(!pvz::native::RenderTracing() && !pvz::native::StepCaptureEnabled()) {__imp__sub_824A7190(ctx,base);return;}
-  if(!REXCVAR_GET(pvz_replay_frame_locked)) throw std::runtime_error("render trace requires frame-locked replay");
   const auto step=pvz::replay_step.load();
   pvz::native::BeginStepCaptureDraw(step);
   const bool take=pvz::native::RenderTracing() && step>drawn_step.load() && frames<REXCVAR_GET(pvz_native_render_steps);
@@ -129,21 +144,16 @@ REX_HOOK_RAW(sub_824A7190) {
   __imp__sub_824A7190(ctx,base);
   recording=false;drawn_step.store(step);
   if(!take) return;
-  if(!stream.is_open()) {
-    const auto path=std::filesystem::path(REXCVAR_GET(pvz_native_render_trace));
-    if(path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
-    stream.open(path,std::ios::binary|std::ios::trunc);
-    if(!stream) throw std::runtime_error("cannot open render trace");
-    stream<<"{\"schema\":1,\"selection\":\"first-root-draw-after-each-logical-step\",\"image_sha256\":\"27e8e044a0b7e232ce43e1de2cf06b377040f3d24e67a86047b337bb46d257ea\"}\n";
-  }
   stream<<"{\"step\":"<<step<<",\"calls\":[";
   for(size_t i=0;i<calls.size();++i) stream<<(i?",":"")<<calls[i];
   stream<<"]}\n";
   if(++frames==REXCVAR_GET(pvz_native_render_steps)) {
     stream<<"{\"complete\":true,\"frames\":"<<frames<<"}\n";
-    REXLOG_INFO("PvZ native render completed steps {}",frames);
   }
   stream.flush();
+  if (!stream) pvz::native::FailRenderDiagnostic("T14 trace write failed");
+  if (frames == REXCVAR_GET(pvz_native_render_steps))
+    REXLOG_INFO("PvZ native render completed steps {}",frames);
 }
 
 #define TRACE(A,BODY) \

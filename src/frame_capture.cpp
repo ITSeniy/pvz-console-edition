@@ -21,6 +21,7 @@
 #include <mutex>
 #include "portable_hash.h"
 #include "native/render_trace.h"
+#include "native/diagnostic_policy.h"
 #include "render/native_renderer.h"
 #include "guest_memory.h"
 #include "replay_fixtures.h"
@@ -43,7 +44,6 @@ REXCVAR_DEFINE_UINT32(pvz_capture_intro_step, 0, "Diagnostics", "T26 1-based int
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_STRING(pvz_capture_intro_dir, "", "Diagnostics", "T26 new output directory for intro PPM and manifest.jsonl")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DECLARE(bool, pvz_replay_frame_locked);
 namespace pvz { extern std::atomic<uint64_t> replay_step; }
 
 namespace t22 {
@@ -105,7 +105,6 @@ void OpenManifestFile(const std::filesystem::path& path, std::ofstream& out, con
 }
 void Open() {
   if (manifest.is_open()) return;
-  if (!REXCVAR_GET(pvz_replay_frame_locked)) throw std::runtime_error("T22 requires frame-locked replay");
   const auto path = Directory();
   uint32_t cap_w = 1280, cap_h = 720;
   if (pvz::render::IsPresentEnabled()) {
@@ -229,10 +228,23 @@ bool IntroCaptureEnabled() {
   static const bool enabled = REXCVAR_GET(pvz_capture_intro_step) > 0 && !REXCVAR_GET(pvz_capture_intro_dir).empty();
   return enabled;
 }
+void ValidateStepCapture() {
+  t22::Steps();
+  const auto dir = t22::Directory();
+  if (std::filesystem::exists(dir) &&
+      (!std::filesystem::is_directory(dir) || !std::filesystem::is_empty(dir)))
+    FailRenderDiagnostic("T22 capture directory must be new or empty");
+}
 bool HoldStepCaptureUpdate() { return StepCaptureEnabled() && pvz::replay_step.load() > t22::presented.load(); }
 void BeginStepCaptureDraw(uint64_t step) {
   if (!StepCaptureEnabled()) return;
-  std::lock_guard lock(t22::mutex); t22::Open(); t22::drawn.store(step);
+  try {
+    std::lock_guard lock(t22::mutex);
+    t22::Open();
+    t22::drawn.store(step);
+  } catch (const std::exception& e) {
+    FailRenderDiagnostic(e.what());
+  }
 }
 }
 REX_EXTERN(__imp__sub_822B5E78);
@@ -247,7 +259,7 @@ REX_HOOK_RAW(sub_822B5E78) {
   t22::read_pointer_physical.store((pointer & 0x1fffffff) + correction);
 }
 REX_EXTERN(t22_original_present);
-REX_HOOK_RAW(sub_822B2138) {
+REX_HOOK_RAW(sub_822B2138) try {
   const bool step_cap = pvz::native::StepCaptureEnabled();
   const bool intro_cap = pvz::native::IntroCaptureEnabled();
   if (!step_cap && !intro_cap) { t22_original_present(ctx, base); return; }
@@ -261,6 +273,8 @@ REX_HOOK_RAW(sub_822B2138) {
   if (capture_intro && graphics) t22::CaptureIntro(REXCVAR_GET(pvz_capture_intro_step), graphics, before);
   else if (graphics) t22::Capture(step, graphics, before);
   if (first) t22::presented.store(step);
+} catch (const std::exception& e) {
+  pvz::native::FailRenderDiagnostic(e.what());
 }
 
 namespace {

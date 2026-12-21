@@ -6,6 +6,7 @@
 #include "game_settings.h"
 #include "replay_event.h"
 #include "native/replacement.h"
+#include "native/diagnostic_policy.h"
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <fstream>
@@ -192,32 +193,38 @@ std::jthread StartInputReplay() {
 }
 
 namespace pvz {
+namespace {
+std::vector<ReplayEvent> frame_events;
+}
+
+void PrepareFrameReplay() {
+  const auto path = REXCVAR_GET(pvz_input_replay);
+  if (path.empty()) return;  // A fixed clock can be used without scripted input.
+  std::ifstream input(path);
+  std::string line;
+  if (!std::getline(input, line) || line != "# pvz-frame-locked-v1")
+    native::FailRenderDiagnostic("frame replay requires converter header");
+  while (std::getline(input, line)) {
+    const auto first = line.find_first_not_of(" \t\r");
+    if (first == std::string::npos || line[first] == '#') continue;
+    ReplayEvent event;
+    if (!ParseReplayRow(line, event) || event.seconds != std::trunc(event.seconds) ||
+        event.seconds > 9007199254740991.0)
+      native::FailRenderDiagnostic("invalid frame replay row: " + line);
+    frame_events.push_back(event);
+  }
+  if (input.bad() || !ValidateReplay(frame_events))
+    native::FailRenderDiagnostic("invalid frame replay order or batch");
+}
+
 void ReplayLogicalStep(uint64_t step) {
-  static bool loaded = false, failed = false, complete = false;
-  static std::vector<ReplayEvent> events;
+  static bool complete = false;
+  const auto& events = frame_events;
   static size_t index = 0;
   static PadActivity pad_activity;
   static std::vector<MouseInputEvent> batch;
   static bool batching = false;
-  if (failed || complete) return;
-  if (!loaded) {
-    loaded = true;
-    std::ifstream input(REXCVAR_GET(pvz_input_replay));
-    std::string line;
-    if (!std::getline(input, line) || line != "# pvz-frame-locked-v1") {
-      REXLOG_ERROR("PvZ frame replay requires converter header"); failed = true; return;
-    }
-    while (std::getline(input, line)) {
-      const auto first = line.find_first_not_of(" \t\r");
-      if (first == std::string::npos || line[first] == '#') continue;
-      ReplayEvent event;
-      if (!ParseReplayRow(line, event) || event.seconds != std::trunc(event.seconds) || event.seconds > 9007199254740991.0) {
-        REXLOG_ERROR("Invalid frame replay row: {}", line); failed = true; return;
-      }
-      events.push_back(event);
-    }
-    if (!ValidateReplay(events)) { REXLOG_ERROR("Invalid frame replay order or batch"); failed = true; return; }
-  }
+  if (complete || events.empty()) return;
   auto dispatch = [&](const ReplayEvent& event) {
       const auto action = event.info.action;
       using enum ReplayAction;
@@ -264,7 +271,7 @@ void ReplayLogicalStep(uint64_t step) {
         pvz::PublishPointer(event.point);
         if (!Ready(action)) {
           REXLOG_ERROR("PvZ frame replay readiness failed at step {} action {}", step, event.info.name);
-          failed = true;
+          native::FailRenderDiagnostic("frame replay readiness failed");
         }
       } else {
         switch (action) {
@@ -291,17 +298,17 @@ void ReplayLogicalStep(uint64_t step) {
         }
       }
   };
-  while (!failed && index < events.size() && uint64_t(events[index].seconds) <= step) {
+  while (index < events.size() && uint64_t(events[index].seconds) <= step) {
     const auto& event = events[index];
     if (uint64_t(event.seconds) != step) {
       REXLOG_ERROR("PvZ frame replay missed row {} wanted {} actual {}", index, event.seconds, step);
-      failed = true; return;
+      native::FailRenderDiagnostic("frame replay missed row");
     }
     dispatch(event);
     REXLOG_INFO("PvZ frame replay delivered row {} step {}", index, step);
     ++index;
   }
-  if (!failed && index == events.size()) {
+  if (index == events.size()) {
     complete = true; REXLOG_INFO("PvZ frame replay completed {}", REXCVAR_GET(pvz_input_replay));
     pvz::native::ReplayCompleted();
   }

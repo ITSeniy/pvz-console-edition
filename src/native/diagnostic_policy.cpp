@@ -18,6 +18,8 @@
 #include "net/net_input_bridge.h"
 #include <rex/hook.h>
 #include <rex/cvar.h>
+#include <rex/logging.h>
+#include <cstdlib>
 #include <atomic>
 #include <charconv>
 #include <cmath>
@@ -26,7 +28,11 @@
 #include <stdexcept>
 
 REXCVAR_DECLARE(std::string, pvz_deterministic_seed);
-namespace pvz { extern std::atomic<uint64_t> replay_step; }
+REXCVAR_DECLARE(bool, pvz_replay_frame_locked);
+namespace pvz {
+extern std::atomic<uint64_t> replay_step;
+void PrepareFrameReplay();
+}
 
 namespace {
 std::mutex mutex;
@@ -46,6 +52,27 @@ uint32_t Seed() {
 }
 
 namespace pvz::native {
+[[noreturn]] void FailRenderDiagnostic(std::string_view message) {
+  REXLOG_ERROR("PvZ render diagnostic failed: {}", message);
+  rex::FlushLogging();
+  std::_Exit(2);
+}
+
+void PrepareRenderDiagnostics() {
+  try {
+    const bool locked = REXCVAR_GET(pvz_replay_frame_locked);
+    if ((RenderTracing() || RenderDiagnosticPolicy()) && !locked)
+      FailRenderDiagnostic("requires --pvz_replay_frame_locked=true");
+    if (locked) PrepareFrameReplay();
+    if (RenderDiagnosticPolicy()) ValidateRenderDiagnosticSeed();
+    if (StepCaptureEnabled()) ValidateStepCapture();
+    PrepareRenderSeamTrace();
+    if (RenderTracing()) OpenGraphicsTrace();
+  } catch (const std::exception& e) {
+    FailRenderDiagnostic(e.what());
+  }
+}
+
 bool RenderDiagnosticPolicy() {
   static const bool enabled = RenderSeamTracing() || StepCaptureEnabled();
   return enabled;

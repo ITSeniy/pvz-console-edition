@@ -6,6 +6,8 @@
 struct PPCContext;
 namespace pvz::native {
 bool RenderTracing();
+void OpenGraphicsTrace();
+void ValidateStepCapture();
 int64_t RenderClockSeconds();
 // The caller returns the scheduler's pending-tick result when this is true.
 bool HoldRenderUpdate();

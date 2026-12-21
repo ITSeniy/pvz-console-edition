@@ -341,7 +341,11 @@ void Open() {
       "\"rng_policy\":\"crt-initial-seed-and-particle-encounter-id\",\"replayable\":true}\n";
   std::atexit([] {
     std::lock_guard lock(mutex);
-    if (output.is_open() && !finalized.load()) FinalizeTrace();
+    try {
+      if (output.is_open() && !finalized.load()) FinalizeTrace();
+    } catch (const std::exception& e) {
+      pvz::native::FailRenderDiagnostic(e.what());
+    }
   });
 }
 
@@ -429,6 +433,8 @@ void FinalizeTrace() {
   CountsJson("seam", seam_counts); CountsJson("xdk", xdk_counts);
   output << "}\n";
   if (!output) throw std::runtime_error("T21 audit write failed");
+  output.flush();
+  if (!output) throw std::runtime_error("T21 audit flush failed");
   output.swap(audit);
   if (!output) throw std::runtime_error("T21 trace write failed");
   REXLOG_INFO("PvZ render seam completed steps {}", frames);
@@ -1196,7 +1202,7 @@ void LiveRtDestroy(uint32_t ptr) {
 }
 
 template<uint32_t Address>
-void Seam(PPCFunc* body, PPCContext& c, uint8_t* b) {
+void Seam(PPCFunc* body, PPCContext& c, uint8_t* b) try {
   const bool tracing = pvz::native::RenderSeamTracing();
   const bool live = LiveSinkActive();
   if (!tracing && !live) { body(c, b); return; }
@@ -1216,10 +1222,12 @@ void Seam(PPCFunc* body, PPCContext& c, uint8_t* b) {
       }
     }
   }
+} catch (const std::exception& e) {
+  pvz::native::FailRenderDiagnostic(e.what());
 }
 
 template<uint32_t Address>
-void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) {
+void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) try {
   const bool tracing = pvz::native::RenderSeamTracing();
   const bool live = LiveSinkActive();
   if (!tracing && !live) { body(c, b); return; }
@@ -1475,10 +1483,19 @@ void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) {
       }
     }
   }
+} catch (const std::exception& e) {
+  pvz::native::FailRenderDiagnostic(e.what());
 }
 }
 
 namespace pvz::native {
+void PrepareRenderSeamTrace() {
+  t21::Poison();
+  if (!RenderSeamTracing()) return;
+  if (!REXCVAR_GET(pvz_render_seam_steps)) FailRenderDiagnostic("T21 requires a positive step count");
+  t21::StartStep();
+  t21::Open();
+}
 bool HoldRenderUpdate() {
   return T14HoldRenderUpdate() || (RenderDiagnosticPolicy() && REXCVAR_GET(pvz_replay_frame_locked) && pvz::replay_step.load() > t21::completed_step.load());
 }
@@ -1489,9 +1506,7 @@ int64_t RenderClockSeconds() {
 REX_EXTERN(t21_original_root);
 REX_HOOK_RAW(sub_824A7190) {
   if (!pvz::native::RenderDiagnosticPolicy()) { t21_original_root(ctx, base); return; }
-  if (!REXCVAR_GET(pvz_replay_frame_locked)) throw std::runtime_error("render diagnostics require frame-locked replay");
   const bool tracing = pvz::native::RenderSeamTracing();
-  if (tracing) { std::lock_guard lock(t21::mutex); t21::Open(); }
   const auto step = pvz::replay_step.load();
   // Drawing is not a pure query: Board/Reanimation draw counters advance.
   // T14 holds the next update until a draw; T21 additionally suppresses a
@@ -1504,7 +1519,11 @@ REX_HOOK_RAW(sub_824A7190) {
   }
   if (tracing && t21::ShouldRecordActiveStep(step)) {
     std::lock_guard lock(t21::mutex);
-    t21::EmitPreludeIfNeeded(base);
+    try {
+      t21::EmitPreludeIfNeeded(base);
+    } catch (const std::exception& e) {
+      pvz::native::FailRenderDiagnostic(e.what());
+    }
     t21::active_step = step;
   }
   t21_original_root(ctx, base);

@@ -4,4 +4,5 @@
 
 namespace pvz::native {
 bool RenderSeamTracing();
+void PrepareRenderSeamTrace();
 }

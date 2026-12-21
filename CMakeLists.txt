@@ -285,6 +285,11 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/analyze_render_seam.py --check)
         add_test(NAME audio_seam_static COMMAND ${Python3_EXECUTABLE} -I
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/analyze_audio_seam.py --check)
+        if(WIN32)
+            add_test(NAME render_diagnostics COMMAND ${Python3_EXECUTABLE} -I
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/render_diagnostics_test.py
+                $<TARGET_FILE:pvz> ${CMAKE_CURRENT_SOURCE_DIR}/assets)
+        endif()
         add_test(NAME render_trace_parser COMMAND ${Python3_EXECUTABLE} -I
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_render_traces.py --self-test)
         file(GLOB PVZ_SYNTHETIC_GENERATED CONFIGURE_DEPENDS generated/default/pvz_recomp.*.cpp)

@@ -15,6 +15,7 @@
 #include "game_settings.h"
 #include "key_bindings.h"
 #include "render_scale.h"
+#include "native/diagnostic_policy.h"
 #include "achievement_notifications.h"
 #include <rex/ui/overlay/achievement_notification.h>
 #include "achievement_catalog.h"
@@ -65,6 +66,7 @@ class PvzApp : public rex::ReXApp {
   }
 
   void OnPreSetup(rex::RuntimeConfig& config) override {
+    pvz::native::PrepareRenderDiagnostics();
     config.gpu_plugin = "xenos";
     config.input_factory = CreatePvzInputSystem;
   }
