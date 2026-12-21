@@ -671,7 +671,7 @@ REX_HOOK_RAW(sub_82170B80) {
 
 // StorageManager::Save(StorageManager*)
 REX_HOOK_RAW(sub_8216FDA0) {
-  if (!REXCVAR_GET(pvz_native_io)) {
+  if (!REXCVAR_GET(pvz_native_io) && !pvz::net::IsClientProfileOverridden()) {
     __imp__sub_8216FDA0(ctx, base);
     return;
   }
@@ -796,7 +796,7 @@ REX_HOOK_RAW(sub_821706E0) {
 
 // StorageManager::Delete(StorageManager*)
 REX_HOOK_RAW(sub_82170C68) {
-  if (!REXCVAR_GET(pvz_native_io)) {
+  if (!REXCVAR_GET(pvz_native_io) && !pvz::net::IsClientProfileOverridden()) {
     __imp__sub_82170C68(ctx, base);
     return;
   }
@@ -827,7 +827,7 @@ REX_HOOK_RAW(sub_82170C68) {
 
 // XUserReadProfileSettings(titleId, userIdx, numIds, ids*, cbResults*, results*, overlapped*)
 REX_HOOK_RAW(sub_82657790) {
-  if (!REXCVAR_GET(pvz_native_io)) {
+  if (!REXCVAR_GET(pvz_native_io) && !pvz::net::IsClientProfileOverridden()) {
     __imp__sub_82657790(ctx, base);
     return;
   }
@@ -894,7 +894,7 @@ REX_HOOK_RAW(sub_82657790) {
 
 // XUserWriteProfileSettings(userIdx, numSettings, settings*, overlapped*)
 REX_HOOK_RAW(sub_826577F8) {
-  if (!REXCVAR_GET(pvz_native_io)) {
+  if (!REXCVAR_GET(pvz_native_io) && !pvz::net::IsClientProfileOverridden()) {
     __imp__sub_826577F8(ctx, base);
     return;
   }

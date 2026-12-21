@@ -7,6 +7,7 @@
 #include <string>
 
 #include <rex/input/input.h>
+#include <rex/ppc/context.h>
 
 #include "mouse_input.h"
 #include "net/lockstep_session.h"
@@ -20,8 +21,8 @@ bool IsNetConfigured();
 // When false (offline default), all hooks have zero overhead.
 bool IsSessionActive();
 
-// Set after accepting host settings. Protect all local writes and deletes
-// until restart, including after disconnect and across subsequent sessions.
+// Writes and deletes stay disabled until a safe, offline main-menu update.
+void RestoreLocalProfile(PPCContext& ctx, uint8_t* base, uint32_t app);
 bool IsClientProfileOverridden();
 bool TakeProfileRestartNotice();
 
@@ -72,15 +73,6 @@ bool TryGetNetGamepadState(uint32_t user_index, rex::input::X_INPUT_STATE* out_s
 // should NOT push it directly to the local MouseInputStream).
 bool CaptureLocalMouseEvent(const pvz::MouseInputEvent& ev);
 bool CaptureLocalMouseBatch(std::span<const pvz::MouseInputEvent> events);
-
-// Guest LawnPlayerInfo snapshot helpers (also covered by unit tests).
-bool CaptureGuestProfileSnapshot(const uint8_t* base, uint32_t profile_addr,
-                                 PktHostUnlockSnapshot* out);
-bool ApplyHostProfileSnapshot(uint8_t* base, uint32_t profile_addr,
-                              const PktHostUnlockSnapshot& host_snap,
-                              PktHostUnlockSnapshot* client_backup_out);
-bool RestoreGuestProfileSnapshot(uint8_t* base, uint32_t profile_addr,
-                                 const PktHostUnlockSnapshot& backup);
 
 // T38: called from src/io/io_seam.cpp XUserReadProfileSettings on Client so the
 // game's own Xbox profile loader parses Host's exact 63E83FFF/E/D blobs in RAM

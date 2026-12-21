@@ -135,11 +135,8 @@ struct PktBye {
 // T38: host's unlock state, applied temporarily on the client in guest RAM so
 // both players see the exact same unlocked plants, seed slots, shop upgrades,
 // minigames, Co-op and Versus levels without overwriting the client's disk save.
-// Covers the entire LawnPlayerInfo body (+0x030..+0x9EB, 2491 bytes) split into
-// 2 UDP-friendly chunks (<= 1280 bytes each).
+// Carries serialized XUser settings, split into UDP-friendly chunks.
 struct PktHostUnlockSnapshot {
-  static constexpr size_t kProfileOffset = 0x030u;
-  static constexpr size_t kProfileTotalSize = 0x9EBu - 0x030u;  // 2491 bytes
   static constexpr size_t kMaxChunkBytes = 1280u;
 
   uint64_t award_flags = 0;       // award/achievement flag bits
@@ -149,7 +146,7 @@ struct PktHostUnlockSnapshot {
   uint32_t shop_items = 0;        // purchased shop item bits
   uint32_t seed_slots = 0;        // purchased seed slot count
   uint8_t full_version = 1;       // host is a validated full edition
-  uint8_t has_profile_blocks = 0; // 1 = chunk_data carries LawnPlayerInfo slice
+  uint8_t has_profile_blocks = 0; // 1 = chunk_data carries XUser settings
   uint8_t chunk_index = 0;        // 0-based chunk index
   uint8_t chunk_count = 1;        // total chunks (1 or 2)
   std::vector<uint8_t> chunk_data;

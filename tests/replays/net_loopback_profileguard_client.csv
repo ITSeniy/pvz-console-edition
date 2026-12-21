@@ -1,9 +1,7 @@
 # pvz-frame-locked-v1
-# Host exits early. The client dismisses the restart notice and closes native Settings.
+# Host exits early. The client closes native Settings after automatic restoration.
 900,4096,0,controller
 908,0,0,controller
-1300,4096,0,controller
-1308,0,0,controller
 1500,478,444,left_down
 1510,478,444,left_up
 1910,398,273,left_down

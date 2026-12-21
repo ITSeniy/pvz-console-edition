@@ -1,13 +1,18 @@
 #include "net/net_input_bridge.h"
 #include "net/lobby_input.h"
+#include "net/profile_data.h"
+#include "guest_call.h"
+#include <rex/hook.h>
 
 #include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <cstring>
 #include <mutex>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -53,6 +58,11 @@ REXCVAR_DEFINE_BOOL(pvz_net_steam_host, false, "Network",
 REXCVAR_DEFINE_STRING(pvz_net_steam_join, "", "Network",
                       "T39 join a Steam Lobby ID or Host SteamID64 on startup");
 
+REX_EXTERN(sub_8254AD88);  // Xbox360PlayerInfo::LoadProfile
+REX_EXTERN(sub_8254B4A0);  // Parse completed profile settings
+REX_EXTERN(sub_821D9268);  // LawnPlayerInfo::Reset
+REX_EXTERN(sub_825F9538);  // free
+
 namespace pvz {
 void InjectNetMouseEvents(uint8_t player_slot, std::span<const MouseInputEvent> events);
 void ObserveNetPadActivity(uint32_t slot, PadSample sample);
@@ -67,7 +77,6 @@ constexpr uint32_t kAppSceneOffset = 0x9D0u;
 
 std::atomic<bool> g_handshake_pending{false};
 std::atomic<bool> g_client_profile_overridden{false};
-std::atomic<uint32_t> g_storage_load_seq{0};
 std::atomic<bool> g_abort_requested{false};
 std::atomic<uint32_t> g_session_seed{42u};
 std::atomic<uint32_t> g_clock_epoch{1792195200u};
@@ -98,14 +107,10 @@ std::string g_last_error;
 
 uint8_t* g_current_base = nullptr;
 bool g_desync_dump_written = false;
-bool g_profile_synced = false;
-std::mutex g_profile_blobs_mutex;
+bool g_restore_failed = false;
 std::unordered_map<uint32_t, std::vector<uint8_t>> g_host_profile_blobs;
 bool g_host_profile_blobs_ready = false;
 std::atomic_bool g_profile_restart_notice{false};
-
-constexpr std::array<uint32_t, 3> kPvzProfileSettingIds = {
-    0x63E83FFFu, 0x63E83FFEu, 0x63E83FFDu};
 
 std::vector<uint8_t> PackProfileSettingBlobs() {
   const pvz::io::SaveStorage storage(pvz::io::AssetVfs::Global());
@@ -278,7 +283,8 @@ void ActivateConnectedSession() {
     snap.has_profile_blocks = 1u;
     snap.chunk_data = PackProfileSettingBlobs();
     g_session.SendHostUnlockSnapshot(snap);
-    g_profile_synced = true;
+  } else {
+    g_client_profile_overridden.store(true, std::memory_order_release);
   }
 
   REXLOG_INFO(
@@ -288,49 +294,79 @@ void ActivateConnectedSession() {
       g_session.HashInterval(), g_session.SessionSeed(), g_session.ClockEpoch());
 }
 
+// Use the original Xbox loader on a temporary player. In particular, do not
+// copy a serialized XUser block over the live object's pointers or I/O state.
+// The native XUser hook completes both the size query and overlapped read
+// synchronously. LoadProfile allocates the result, ParseProfile may free it.
+bool ReadProfileData(PPCContext& ctx, uint8_t* base, uint32_t player, ProfileData& data) {
+  constexpr uint32_t frame = 0xC00;
+  const uint32_t scratch = ctx.r1.u32 - frame + 0x100;
+  std::memcpy(base + scratch, base + player, ProfileData::kBegin);
+  std::memset(base + scratch + ProfileData::kBegin, 0, data.bytes.size());
+  guest::Write(base, scratch + 160, 0);
+  const bool loaded = GuestCall<frame>(ctx, base, sub_8254AD88, scratch) != 0;
+  const auto results = guest::Read(base, scratch + 160);
+  bool ok = false;
+  if (loaded && results && guest::Read(base, results) == 3) {
+    const auto entries = guest::Read(base, results + 4);
+    std::array<uint32_t, 3> blocks{};
+    unsigned present = 0;
+    bool valid = true;
+    for (size_t i = 0; i < kPvzProfileSettingIds.size(); ++i) {
+      const auto entry = entries + uint32_t(i) * 40;
+      if (guest::Read(base, entry + 16) != kPvzProfileSettingIds[i]) valid = false;
+      if (!guest::Read(base, entry)) continue;
+      ++present;
+      const auto ptr = blocks[i] = guest::Read(base, entry + 36);
+      const auto size = guest::Read(base, entry + 32);
+      if (!ptr || !ValidProfileSection(i, {base + ptr, size})) valid = false;
+    }
+    if (valid && present == 3) {
+      // SyncPlayerData can report success while skipping a section. Verify
+      // progress, records and extra data before touching the live player.
+      ok = GuestCall<frame>(ctx, base, sub_8254B4A0, scratch) != 0 &&
+           std::memcmp(base + scratch + 0x21C, base + blocks[0] + 4, 8) == 0 &&
+           std::memcmp(base + scratch + 0x510, base + blocks[1], 1000) == 0 &&
+           std::memcmp(base + scratch + 0x96C, base + blocks[2], 152) == 0;
+    } else if (valid && !present) {
+      // A new local user has no blocks. Never treat unreadable files as new.
+      const io::SaveStorage storage(io::AssetVfs::Global());
+      std::error_code ec;
+      ok = IsSessionActive() || std::ranges::all_of(kPvzProfileSettingIds, [&](uint32_t id) {
+        return !std::filesystem::exists(storage.ProfileSettingWritePath(id), ec) && !ec;
+      });
+      if (ok) GuestCall<frame>(ctx, base, sub_821D9268, scratch);
+    }
+    if (ok) data.Capture(base, scratch);
+  }
+  if (const auto ptr = guest::Read(base, scratch + 160))
+    GuestCall<frame>(ctx, base, sub_825F9538, ptr);
+  return ok;
+}
+
 }  // namespace
 
-bool CaptureGuestProfileSnapshot(const uint8_t* base, uint32_t profile_addr,
-                                 PktHostUnlockSnapshot* out) {
-  if (!base || !profile_addr || !out) return false;
-  *out = {};
-  out->chunk_data.resize(PktHostUnlockSnapshot::kProfileTotalSize);
-  std::memcpy(out->chunk_data.data(), base + profile_addr + PktHostUnlockSnapshot::kProfileOffset,
-              PktHostUnlockSnapshot::kProfileTotalSize);
-  auto* mut = const_cast<uint8_t*>(base);
-  out->levels_adventure = pvz::guest::Read(mut, profile_addr + 0x224u);
-  out->award_flags = pvz::guest::Read(mut, profile_addr + 0x994u);
-  out->full_version = 1u;
-  out->has_profile_blocks = 1u;
-  out->chunk_index = 0;
-  out->chunk_count = 1;
-  return true;
-}
-
-bool ApplyHostProfileSnapshot(uint8_t* base, uint32_t profile_addr,
-                              const PktHostUnlockSnapshot& host_snap,
-                              PktHostUnlockSnapshot* client_backup_out) {
-  if (!base || !profile_addr || !host_snap.has_profile_blocks ||
-      host_snap.chunk_data.size() != PktHostUnlockSnapshot::kProfileTotalSize) {
-    return false;
+void RestoreLocalProfile(PPCContext& ctx, uint8_t* base, uint32_t app) {
+  std::lock_guard lock(g_session_mutex);
+  if (!IsClientProfileOverridden() || IsSessionActive() || IsHandshakePending() ||
+      !app || app != guest::Read(base, kDefaultAppGlobalAddr) ||
+      guest::Read(base, app + kAppSceneOffset) != 1 || guest::Read(base, app + 0x900) ||
+      g_restore_failed) return;
+  const auto player = guest::Read(base, app + kAppProfileOffset);
+  if (!ProfileIdle(base, player)) return;
+  ProfileData data;
+  if (!ReadProfileData(ctx, base, player, data)) {
+    g_restore_failed = true;
+    g_profile_restart_notice.store(true);
+    REXLOG_ERROR("PvZ net local profile unavailable; keeping client saves protected");
+    return;
   }
-  if (client_backup_out) {
-    CaptureGuestProfileSnapshot(base, profile_addr, client_backup_out);
-  }
-  std::memcpy(base + profile_addr + PktHostUnlockSnapshot::kProfileOffset,
-              host_snap.chunk_data.data(), PktHostUnlockSnapshot::kProfileTotalSize);
-  return true;
-}
-
-bool RestoreGuestProfileSnapshot(uint8_t* base, uint32_t profile_addr,
-                                 const PktHostUnlockSnapshot& backup) {
-  if (!base || !profile_addr || !backup.has_profile_blocks ||
-      backup.chunk_data.size() != PktHostUnlockSnapshot::kProfileTotalSize) {
-    return false;
-  }
-  std::memcpy(base + profile_addr + PktHostUnlockSnapshot::kProfileOffset,
-              backup.chunk_data.data(), PktHostUnlockSnapshot::kProfileTotalSize);
-  return true;
+  data.Apply(base, player);
+  g_host_profile_blobs.clear();
+  g_host_profile_blobs_ready = false;
+  g_client_profile_overridden.store(false, std::memory_order_release);
+  REXLOG_INFO("PvZ net restored local profile: adventure={} coins={} saving enabled",
+              guest::Read(base, player + 0x21C), guest::Read(base, player + 0x220));
 }
 
 bool IsNetConfigured() {
@@ -352,14 +388,12 @@ bool TryReadHostProfileSetting(uint32_t setting_id, std::vector<uint8_t>* out_by
   if (!IsSessionActive() || g_session.Role() != NetRole::Client) return false;
   if (!out_bytes || !out_present) return false;
 
-  std::lock_guard lock(g_profile_blobs_mutex);
   if (!g_host_profile_blobs_ready) {
     if (g_session.WaitForHostUnlockSnapshot(5000u, &stop_requested)) {
       const auto& snap = g_session.HostUnlockSnapshot();
       if (snap.has_profile_blocks &&
           UnpackProfileSettingBlobs(snap.chunk_data, &g_host_profile_blobs)) {
         g_host_profile_blobs_ready = true;
-        g_client_profile_overridden.store(true, std::memory_order_release);
         REXLOG_INFO(
             "PvZ net applied host profile blobs ({} settings, {} B) in XUserReadProfileSettings; "
             "client disk saves protected",
@@ -446,7 +480,7 @@ bool StartSessionAsync(const SessionConfig& cfg, std::string* error) {
 bool StartSessionAsync(const SessionConfig& cfg, std::unique_ptr<INetTransport> transport,
                        std::string* error) {
   std::unique_lock session_lock(g_session_mutex, std::try_to_lock);
-  if (!session_lock || IsSessionActive() || IsHandshakePending()) {
+  if (!session_lock || IsSessionActive() || IsHandshakePending() || IsClientProfileOverridden()) {
     if (error) *error = "Disconnect before starting another session";
     return false;
   }
@@ -454,13 +488,8 @@ bool StartSessionAsync(const SessionConfig& cfg, std::unique_ptr<INetTransport> 
   stop_requested.store(false, std::memory_order_relaxed);
   g_abort_requested.store(false, std::memory_order_relaxed);
   g_desync_dump_written = false;
-  g_profile_synced = false;
-  {
-    std::lock_guard lock(g_profile_blobs_mutex);
-    g_host_profile_blobs.clear();
-    g_host_profile_blobs_ready = false;
-  }
-  // Starting another session does not reload the local LawnPlayerInfo.
+  g_host_profile_blobs.clear();
+  g_host_profile_blobs_ready = false;
   g_net_pad_activity = {};
   {
     std::lock_guard lock(g_mouse_mutex);
@@ -533,9 +562,6 @@ void PollPendingHandshake() {
   if (stop_requested.load()) { CancelPendingHandshake(); return; }
   g_session.PollOnce(0);
   if (g_session.State() == SessionState::Playing) {
-    // The F9 client may already have loaded local settings. Protect writes
-    // even if the guest never reads the host profile again in this process.
-    if (g_session.Role() == NetRole::Client) g_client_profile_overridden = true;
     ActivateConnectedSession();
   } else if (g_session.State() == SessionState::Disconnected) {
     g_handshake_pending.store(false, std::memory_order_release);
@@ -649,13 +675,9 @@ void Shutdown() {
   RequestDisconnect();
   std::lock_guard session_lock(g_session_mutex);
   g_handshake_pending.store(false, std::memory_order_release);
-  // The host provided serialized XUser settings, not a LawnPlayerInfo memory
-  // image. Only a fresh game launch guarantees a clean local profile and board.
   if (IsClientProfileOverridden() && IsSessionActive()) {
-    g_profile_restart_notice.store(true);
-    REXLOG_WARN("PvZ guest profile still active. Restart to resume local saves.");
+    REXLOG_INFO("PvZ net local profile restoration pending until main menu");
   }
-  g_profile_synced = false;
   if (!session_active.exchange(false, std::memory_order_acq_rel)) {
     g_session.Shutdown(0);
     return;

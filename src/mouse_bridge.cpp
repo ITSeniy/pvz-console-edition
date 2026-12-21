@@ -2689,6 +2689,11 @@ REX_HOOK_RAW(sub_82188310) {
 REX_HOOK_RAW(sub_824A6140) {
   const auto manager = ctx.r3.u32;
   if (Read(base, manager) == kWidgetManager) {
+    if (pvz::net::IsClientProfileOverridden() && !pvz::net::IsSessionActive()) {
+      const auto top = TopRootWidget(manager, base);
+      if (top && Read(base, top) == kMainMenu && StableMenu(top, base))
+        pvz::net::RestoreLocalProfile(ctx, base, Read(base, top + 0x110));
+    }
     pvz::net::UpdateLobby(ctx, base, manager);
     pvz::achievements::Update(ctx, base, manager);
     pvz::RestoreMenuPanel(ctx, base, manager);

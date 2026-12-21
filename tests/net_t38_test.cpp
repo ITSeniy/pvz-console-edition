@@ -15,6 +15,7 @@
 #include "import_text.h"
 #include "net/nat_traversal.h"
 #include "net/net_protocol.h"
+#include "net/profile_data.h"
 #include "net/udp_socket.h"
 
 namespace {
@@ -228,6 +229,35 @@ void TestUdpPunchLoopback() {
   waiter.join();
 }
 
+void TestLocalProfile() {
+  using namespace pvz::net;
+  constexpr uint32_t player = 16;
+  std::array<uint8_t, player + ProfileData::kEnd + 1> memory{};
+  auto* base = memory.data();
+  Check(!ProfileIdle(base, 0) && !ProfileIdle(base, player), "reject absent or wrong player");
+  pvz::guest::Write(base, player, 0x820C5620);
+  pvz::guest::Write(base, player + 48, 3);
+  Check(ProfileIdle(base, player), "player ready");
+  pvz::guest::Write(base, player + 56, 1);
+  Check(!ProfileIdle(base, player), "defer restoration during profile I/O");
+  ProfileData backup;
+  base[player + 0x218] = 4;
+  base[player + 0xA03] = 5;
+  backup.Capture(base, player);
+  memory.fill(0xAB);
+  backup.Apply(base, player);
+  Check(base[player + 0x218] == 4 && base[player + 0xA03] == 5, "restore both ends of player data");
+  Check(base[player + 0x217] == 0xAB && base[player + 0xA04] == 0xAB &&
+        base[player + 160] == 0xAB, "leave guest ownership and I/O intact");
+  std::array<uint8_t, 850> summary{};
+  Check(!ValidProfileSection(0, summary), "reject unknown profile version");
+  summary[3] = 0x13;
+  Check(ValidProfileSection(0, summary), "Xbox summary v19");
+  Check(!ValidProfileSection(0, std::span(summary).first(849)) &&
+        !ValidProfileSection(1, summary) && !ValidProfileSection(3, {}),
+        "reject incorrect sizes and unknown sections");
+}
+
 void TestHostUnlockSnapshotPacket() {
   pvz::net::PktHostUnlockSnapshot pkt{};
   pkt.award_flags = 0xDEADBEEF11223344ull;
@@ -347,6 +377,7 @@ int main() {
   TestLobbyLookup();
   TestStunRoundTrip();
   TestUdpPunchLoopback();
+  TestLocalProfile();
   TestHostUnlockSnapshotPacket();
   TestRelayFraming();
   TestDualMouseSlot1Protocol();

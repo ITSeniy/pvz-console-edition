@@ -180,7 +180,7 @@ class LockstepSession {
   uint8_t InputDelay() const { return input_delay_; }
   uint16_t HashInterval() const { return hash_interval_; }
   uint8_t CursorMode() const { return cursor_mode_; }
-  // T38: Host sends a full LawnPlayerInfo unlock snapshot to Client once loaded.
+  // T38: Host sends serialized XUser settings to the client after the handshake.
   bool SendHostUnlockSnapshot(const PktHostUnlockSnapshot& snapshot);
   // T38: Client waits briefly for Host's profile snapshot before first post-load tick.
   bool WaitForHostUnlockSnapshot(uint32_t timeout_ms, const std::atomic<bool>* stop_flag = nullptr);

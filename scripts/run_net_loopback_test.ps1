@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'coop', 'versus', 'dualmouse', 'diffprofile', 'relay', 'desync', 'profileguard', 'lobby')]
+    [ValidateSet('all', 'coop', 'versus', 'dualmouse', 'diffprofile', 'relay', 'desync', 'profileguard', 'profileinvalid', 'profilenew', 'lobby')]
     [string]$Scenario = 'all',
     [uint32]$Delay = 3,
     [uint32]$HashInterval = 1,
@@ -154,11 +154,23 @@ function Invoke-LoopbackScenario {
     )
 
     $clientFrames = $StateFrames
-    if ($Name -eq 'profileguard') {
+    if ($Name -in 'profileinvalid', 'profilenew', 'profileguard') {
         $clientFrames = 1650
+        $commonArgs += '--pvz_input_trace=true'
+        $summaryFile = Join-Path $clientUser '584109FF/profile/User/63E83FFF'
+    }
+    if ($Name -eq 'profileinvalid') {
+        [IO.File]::WriteAllBytes($summaryFile, [byte[]](0,0,0,19))
+        $before = @(Get-ClientSaveSnapshot $clientUser)
+    }
+    if ($Name -eq 'profileguard') {
+        # Distinguish the client's local Adventure progress and balance from the host.
+        $original = [IO.File]::ReadAllBytes($summaryFile)
+        ([byte[]](0,0,48,57)).CopyTo($original, 8)
+        ([byte[]](0,0,0,7)).CopyTo($original, 4)
+        [IO.File]::WriteAllBytes($summaryFile, $original)
         $before = @(Get-ClientSaveSnapshot $clientUser)
         if ($before.Count -lt 3) { throw 'Profile protection requires a populated test profile' }
-        $commonArgs += '--pvz_input_trace=true'
     }
     if ($Name -eq 'dualmouse') { $commonArgs += '--pvz_input_trace=true' }
     $relayProc = $null
@@ -277,22 +289,48 @@ function Invoke-LoopbackScenario {
     if ($hostText -match 'PvZ net desync at tick' -or $clientText -match 'PvZ net desync at tick') {
         throw "Scenario '$Name' failed: desync detected in logs!"
     }
+    if ($Name -eq 'profileinvalid') {
+        $after = @(Get-ClientSaveSnapshot $clientUser)
+        if ($clientText -notmatch 'net local profile unavailable' -or
+            $clientText -notmatch 'input screen LawnDialog' -or
+            $clientText -match 'saving enabled|native I/O profile write ok' -or
+            (Compare-Object $before $after)) { throw 'Corrupt local profile was not protected' }
+        Write-Host '  PASS: incomplete profile left protected'
+        return @{scenario=$Name;passed=$true;dir=$dir}
+    }
+    if ($Name -eq 'profilenew') {
+        if ($clientText -notmatch 'net restored local profile: adventure=0 coins=0 saving enabled' -or
+            $clientText -notmatch 'native I/O profile write ok') { throw 'Fresh client did not reset' }
+        $saved = [IO.File]::ReadAllBytes($summaryFile)
+        if ($saved.Length -ne 850 -or ($saved[8..11] -join ',') -ne '0,0,0,0') {
+            throw 'Unexpected balance for new client'
+        }
+        Write-Host '  PASS: new client initialized without host progress'
+        return @{scenario=$Name;passed=$true;dir=$dir}
+    }
     if ($Name -eq 'profileguard') {
-        # The host leaves early. The client continues long enough to trigger
-        # the usual profile write when closing Settings after the disconnect.
         $offset = 0
-        foreach ($marker in 'net applied host profile blobs', 'guest profile still active',
-                            'input screen LawnDialog', 'input screen MainMenu', 'input screen SettingsDialog',
-                            'dialog activate button 3', 'input screen MainMenu') {
+        foreach ($marker in 'net applied host profile blobs', 'net local profile restoration pending',
+                            'net restored local profile: adventure=7 coins=12345 saving enabled',
+                            'input screen SettingsDialog', 'dialog activate button 3', 'input screen MainMenu') {
             $offset = $clientText.IndexOf($marker, $offset)
-            if ($offset -lt 0) { throw "Missing profile protection step: $marker" }
+            if ($offset -lt 0) { throw "Missing profile restoration step: $marker" }
             $offset += $marker.Length
         }
-        $after = @(Get-ClientSaveSnapshot $clientUser)
-        if ($clientText.Contains('native I/O profile write ok') -or (Compare-Object $before $after)) {
-            throw 'Client profile or saved game changed while using host data'
+        $write = $clientText.IndexOf('native I/O profile write ok')
+        if ($write -lt $clientText.IndexOf('net restored local profile')) {
+            throw 'Missing local write, or write attempted before profile restoration'
         }
-        Write-Host "  PASS: $($before.Count) client files unchanged after disconnect and Settings"
+        $after = @(Get-ClientSaveSnapshot $clientUser)
+        $excludeSettings = { $_ -notmatch '63E83FF[DEF] ' }
+        if (Compare-Object @($before | Where-Object $excludeSettings) @($after | Where-Object $excludeSettings)) {
+            throw 'Saved game changed during profile restoration'
+        }
+        $saved = [IO.File]::ReadAllBytes($summaryFile)
+        if (($saved[4..19] -join ',') -ne ($original[4..19] -join ',')) {
+            throw 'Local write persisted the wrong progress or balance'
+        }
+        Write-Host "  PASS: restored client progress, resumed local writes and preserved saved games"
         return [ordered]@{scenario=$Name;passed=$true;host_exit=$hostExit;client_exit=$clientExit;
                          files_checked=$before.Count;host_summary=$hostSummary;client_summary=$clientSummary;dir=$dir}
     }
@@ -396,8 +434,15 @@ if ($Scenario -eq 'all' -or $Scenario -eq 'desync') {
         -StateFrames 3600 -HostMutateFrame 3000 -ExpectDesync $true
 }
 
-if ($Scenario -eq 'all' -or $Scenario -eq 'profileguard') {
-    $results += Invoke-LoopbackScenario -Name 'profileguard' -Port 27371 -StateFrames 180 -ReplayP1 'tests/replays/net_loopback_profileguard_host.csv' -ReplayP2 'tests/replays/net_loopback_profileguard_client.csv'
+$port = 27371
+foreach ($case in 'profileguard', 'profileinvalid', 'profilenew') {
+    if ($Scenario -eq 'all' -or $Scenario -eq $case) {
+        $results += Invoke-LoopbackScenario -Name $case -Port $port -StateFrames 180 `
+            -EmptyClientProfile ($case -eq 'profilenew') `
+            -ReplayP1 'tests/replays/net_loopback_profileguard_host.csv' `
+            -ReplayP2 'tests/replays/net_loopback_profileguard_client.csv'
+    }
+    ++$port
 }
 
 if ($Scenario -eq 'lobby' -or $Scenario -eq 'all') {
