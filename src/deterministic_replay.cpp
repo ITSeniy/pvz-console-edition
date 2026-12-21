@@ -192,7 +192,7 @@ REX_HOOK_RAW(sub_824943A0) {
 REX_HOOK_RAW(sub_8247FFC0) {
   static const bool locked = REXCVAR_GET(pvz_replay_frame_locked);
   static const bool record = REXCVAR_GET(pvz_replay_record_steps);
-  pvz::net::PumpLobby();
+  pvz::net::PumpLobby(ctx, base);
   // Finish unwinding the local setup dialog before synchronizing tick zero.
   const bool net = pvz::net::IsSessionActive() && !pvz::net::lobby_modal;
   const auto app = ctx.r3.u32;

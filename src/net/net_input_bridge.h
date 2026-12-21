@@ -33,7 +33,7 @@ bool StartSessionAsync(const SessionConfig& config, std::unique_ptr<INetTranspor
 bool StartSteamSessionAsync(bool is_host, uint64_t target_id, uint8_t input_delay,
                             std::string* error = nullptr);
 bool IsHandshakePending();
-void PollPendingHandshake();
+void PollPendingHandshake(PPCContext& ctx, uint8_t* base);
 void CancelPendingHandshake();
 std::string LastSessionError();
 

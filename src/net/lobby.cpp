@@ -132,14 +132,14 @@ struct Lobby {
     } catch (const std::exception& e) { Fail(view.probing ? LobbyError::Stun : LobbyError::Resolve, e.what()); }
   }
 
-  void Update() {
+  void Update(PPCContext& ctx, uint8_t* base) {
     if (const auto result = lookup.Poll()) {
       if (!result->error.empty()) Fail(view.probing ? LobbyError::Stun : LobbyError::Resolve, result->error);
       else if (view.probing) view.mapped = FormatEndpoint(result->endpoint);
       else StartUdp(result->endpoint);
     }
     if (waiting) {
-      PollPendingHandshake();
+      PollPendingHandshake(ctx, base);
       if (IsHandshakePending()) {
         if (advertiser.IsRunning()) advertiser.Tick();
       } else {
@@ -181,7 +181,7 @@ void PostLobbyAction(LobbyAction action, const LobbySettings& settings) {
 
 const LobbyView& ReadLobby() { return lobby.view; }
 
-void PumpLobby() {
+void PumpLobby(PPCContext& ctx, uint8_t* base) {
   const bool showing = lobby_visible.load();
   if (!showing && !lobby.visible && !lobby.waiting && !lobby.lookup.Pending() &&
       !lobby.view.active && !IsSessionActive() && requests.empty()) return;
@@ -203,7 +203,7 @@ void PumpLobby() {
   for (auto& command : requests) lobby.Execute(std::move(command));
   requests.clear();
   if (!showing && lobby.discovery.IsRunning()) lobby.discovery.Stop();
-  lobby.Update();
+  lobby.Update(ctx, base);
 }
 
 bool TakeLobbySeed() { return std::exchange(lobby.seed_pending, false); }

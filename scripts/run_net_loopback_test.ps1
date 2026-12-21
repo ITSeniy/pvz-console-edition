@@ -44,6 +44,10 @@ function Invoke-LobbyReplay {
             $dir = Join-Path $runRoot $name
             New-Item -ItemType Directory -Path $dir | Out-Null
             Copy-Item -LiteralPath $baselineUser -Destination "$dir/user" -Recurse
+            if ($name -eq 'host') {
+                $summary = [IO.File]::ReadAllBytes("$dir/user/584109FF/profile/User/63E83FFF")
+                $hostLevel = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($summary, 4))
+            }
             if ($name -eq 'join') { $before = @(Get-ClientSaveSnapshot "$dir/user") }
             $logs[$name] = "$dir/play.log"
             $arguments = @('--game_data_root=assets', "--user_data_root=$dir/user", "--cache_root=$dir/cache",
@@ -94,6 +98,17 @@ function Invoke-LobbyReplay {
         }
     }
     if ($Names -contains 'join') {
+        $offset = 0
+        foreach ($level in 7,11) {
+            foreach ($marker in "PvZ replay fixture Adventure level $level",
+                                "PvZ lobby applied host profile: adventure=$hostLevel ",
+                                'PvZ lobby synchronized seed', 'PvZ net summary: role=client',
+                                "PvZ net restored local profile: adventure=$level ") {
+                $offset = $text.IndexOf($marker, $offset)
+                if ($offset -lt 0) { throw "Missing F9 profile step: $marker in $runRoot" }
+                $offset += $marker.Length
+            }
+        }
         $after = @(Get-ClientSaveSnapshot "$runRoot/join/user")
         if ($before.Count -lt 3 -or (Compare-Object $before $after)) { throw "Client saves changed in $runRoot" }
     }

@@ -108,6 +108,8 @@ std::string g_last_error;
 uint8_t* g_current_base = nullptr;
 bool g_desync_dump_written = false;
 bool g_restore_failed = false;
+std::optional<ProfileData> g_local_profile;
+std::optional<std::chrono::steady_clock::time_point> g_profile_deadline;
 std::unordered_map<uint32_t, std::vector<uint8_t>> g_host_profile_blobs;
 bool g_host_profile_blobs_ready = false;
 std::atomic_bool g_profile_restart_notice{false};
@@ -146,17 +148,27 @@ bool UnpackProfileSettingBlobs(std::span<const uint8_t> data,
     return true;
   };
   uint32_t count = 0;
-  if (!read_u32(&count) || count > 16u) return false;
+  if (!read_u32(&count) || count != kPvzProfileSettingIds.size()) return false;
   out->clear();
   for (uint32_t i = 0; i < count; ++i) {
     uint32_t id = 0, len = 0;
-    if (!read_u32(&id) || !read_u32(&len)) return false;
+    if (!read_u32(&id) || id != kPvzProfileSettingIds[i] || !read_u32(&len)) return false;
     if (len == 0xFFFFFFFFu) continue;
-    if (off + len > data.size()) return false;
+    if (len > data.size() - off || !ValidProfileSection(i, data.subspan(off, len))) return false;
     (*out)[id] = std::vector<uint8_t>(data.begin() + off, data.begin() + off + len);
     off += len;
   }
-  return off == data.size();
+  return off == data.size() && (out->empty() || out->size() == count);
+}
+
+bool CacheHostProfile() {
+  const auto& snap = g_session.HostUnlockSnapshot();
+  if (!snap.has_profile_blocks ||
+      !UnpackProfileSettingBlobs(snap.chunk_data, &g_host_profile_blobs)) return false;
+  g_host_profile_blobs_ready = true;
+  REXLOG_INFO("PvZ net applied host profile blobs ({} settings, {} B); client disk saves protected",
+              g_host_profile_blobs.size(), snap.chunk_data.size());
+  return true;
 }
 
 std::array<pvz::PadActivity, 2> g_net_pad_activity{};
@@ -355,7 +367,10 @@ void RestoreLocalProfile(PPCContext& ctx, uint8_t* base, uint32_t app) {
   const auto player = guest::Read(base, app + kAppProfileOffset);
   if (!ProfileIdle(base, player)) return;
   ProfileData data;
-  if (!ReadProfileData(ctx, base, player, data)) {
+  if (g_local_profile) {
+    data = *g_local_profile;
+    g_local_profile.reset();
+  } else if (!ReadProfileData(ctx, base, player, data)) {
     g_restore_failed = true;
     g_profile_restart_notice.store(true);
     REXLOG_ERROR("PvZ net local profile unavailable; keeping client saves protected");
@@ -388,20 +403,12 @@ bool TryReadHostProfileSetting(uint32_t setting_id, std::vector<uint8_t>* out_by
   if (!IsSessionActive() || g_session.Role() != NetRole::Client) return false;
   if (!out_bytes || !out_present) return false;
 
-  if (!g_host_profile_blobs_ready) {
-    if (g_session.WaitForHostUnlockSnapshot(5000u, &stop_requested)) {
-      const auto& snap = g_session.HostUnlockSnapshot();
-      if (snap.has_profile_blocks &&
-          UnpackProfileSettingBlobs(snap.chunk_data, &g_host_profile_blobs)) {
-        g_host_profile_blobs_ready = true;
-        REXLOG_INFO(
-            "PvZ net applied host profile blobs ({} settings, {} B) in XUserReadProfileSettings; "
-            "client disk saves protected",
-            g_host_profile_blobs.size(), snap.chunk_data.size());
-      }
-    }
+  if (!g_host_profile_blobs_ready &&
+      (stop_requested.load() || !g_session.WaitForHostUnlockSnapshot(5000u, &stop_requested) ||
+       !CacheHostProfile())) {
+    RequestDisconnect();
+    return false;
   }
-  if (!g_host_profile_blobs_ready) return false;
 
   const auto it = g_host_profile_blobs.find(setting_id);
   if (it != g_host_profile_blobs.end()) {
@@ -488,6 +495,7 @@ bool StartSessionAsync(const SessionConfig& cfg, std::unique_ptr<INetTransport> 
   stop_requested.store(false, std::memory_order_relaxed);
   g_abort_requested.store(false, std::memory_order_relaxed);
   g_desync_dump_written = false;
+  g_profile_deadline.reset();
   g_host_profile_blobs.clear();
   g_host_profile_blobs_ready = false;
   g_net_pad_activity = {};
@@ -554,7 +562,7 @@ bool StartSteamSessionAsync(bool is_host, uint64_t target_id, uint8_t input_dela
   return StartSessionAsync(cfg, std::move(transport), error);
 }
 
-void PollPendingHandshake() {
+void PollPendingHandshake(PPCContext& ctx, uint8_t* base) {
   // A blocking startup handshake already polls the transport on its own
   // thread. Never wait for its timeout from a logical update.
   std::unique_lock session_lock(g_session_mutex, std::try_to_lock);
@@ -562,7 +570,37 @@ void PollPendingHandshake() {
   if (stop_requested.load()) { CancelPendingHandshake(); return; }
   g_session.PollOnce(0);
   if (g_session.State() == SessionState::Playing) {
+    if (g_session.Role() == NetRole::Host) {
+      ActivateConnectedSession();
+      return;
+    }
+    // Keep the lobby responsive until the first complete snapshot arrives.
+    // A client launched from F9 has already read its own XUser settings.
+    const auto now = std::chrono::steady_clock::now();
+    if (!g_profile_deadline) g_profile_deadline = now + std::chrono::seconds(5);
+    const auto player = ReadGuestProfilePtr(base);
+    if (!ProfileIdle(base, player) || !g_session.HasReceivedHostUnlockSnapshot()) {
+      if (now < *g_profile_deadline) return;
+      SetLastError("No complete profile before the lobby deadline");
+      CancelPendingHandshake();
+      return;
+    }
+    if (!CacheHostProfile()) {
+      SetLastError("Invalid host profile");
+      CancelPendingHandshake();
+      return;
+    }
+    g_local_profile.emplace().Capture(base, player);
     ActivateConnectedSession();
+    ProfileData host;
+    if (!ReadProfileData(ctx, base, player, host)) {
+      SetLastError("Could not load the host profile");
+      Shutdown();
+      return;
+    }
+    host.Apply(base, player);
+    REXLOG_INFO("PvZ lobby applied host profile: adventure={} coins={}",
+                guest::Read(base, player + 0x21C), guest::Read(base, player + 0x220));
   } else if (g_session.State() == SessionState::Disconnected) {
     g_handshake_pending.store(false, std::memory_order_release);
     g_session.Shutdown(1);

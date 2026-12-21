@@ -2,6 +2,8 @@
 #include "net/lan_discovery.h"
 #include "net/lockstep_session.h"
 
+struct PPCContext;
+
 namespace pvz::net {
 enum class LobbyAction { Host, Join, Stun, Discover, StopDiscovery, Cancel, SteamInit,
                          SteamHost, SteamJoin, Invite };
@@ -30,7 +32,7 @@ struct LobbyView {
 // Called by the guest thread. A view is valid until the next PumpLobby.
 void PostLobbyAction(LobbyAction action, const LobbySettings& settings = {});
 const LobbyView& ReadLobby();
-void PumpLobby();
+void PumpLobby(PPCContext& ctx, uint8_t* base);
 bool TakeLobbySeed();
 void StopLobby();
 }

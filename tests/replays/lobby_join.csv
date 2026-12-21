@@ -2,6 +2,7 @@
 1,400,500,left_down
 1.15,400,500,left_up
 2,400,300,wait_menu
+5,7,0,fixture_level
 8,120,0,key_down
 8.12,120,0,key_up
 9,39,0,key_down
@@ -10,8 +11,7 @@
 10.12,13,0,key_up
 11,13,0,key_down
 11.12,13,0,key_up
-19,4096,0,controller
-19.15,0,0,controller
+20,11,0,fixture_level
 24,120,0,key_down
 24.12,120,0,key_up
 25,39,0,key_down
@@ -20,4 +20,4 @@
 26.12,13,0,key_up
 27,13,0,key_down
 27.12,13,0,key_up
-33,400,300,move
+36,400,300,move
