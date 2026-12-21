@@ -50,27 +50,53 @@ uint32_t ReadBe32(const uint8_t* p) {
 }
 
 void TestGuestPakAllocation() {
-  for (uint32_t fail = 1; fail <= 4; ++fail) {
-    uint32_t calls = 0;
-    std::vector<uint32_t> live;
-    auto allocate = [&]() -> uint32_t {
-      if (++calls == fail) return 0;
-      live.push_back(calls);
-      return calls;
-    };
-    const auto slice = pvz::io::AllocateGuestPakSlice(0,
-        [&](uint32_t bytes) { CHECK(bytes == 1); return allocate(); }, allocate,
-        [&](uint32_t address) {
-          CHECK(!live.empty() && live.back() == address);
-          live.pop_back();
-        });
-    if (fail <= 3) {
-      CHECK(live.empty() && calls == fail && !slice.data_addr && !slice.pak_record_addr);
-    } else {
-      CHECK(live.size() == 3 && slice.data_addr == 1 && slice.size == 0 &&
-            slice.pak_collection_addr == 2 && slice.pak_record_addr == 3);
-    }
+  pvz::io::GuestPakCache cache;
+  unsigned attempts = 0;
+  auto upload = [&] { return ++attempts == 1 ? 0u : attempts * 4096; };
+  CHECK(!cache.GetOrUpload(0, 3, upload) && cache.Size() == 0);
+  for (int i = 0; i < 10000; ++i) CHECK(cache.GetOrUpload(0, 3, upload) == 8192);
+  CHECK(cache.GetOrUpload(1, 3, upload) == 12288);
+  CHECK(cache.GetOrUpload(0, 4, upload) == 16384);
+  CHECK(cache.Size() == 3 && attempts == 4);
+
+  std::array<uint8_t, 1024> memory;
+  memory.fill(0x55);
+  const auto original = memory;
+  std::array<uint8_t, 4> payload{1, 2, 3, 4};
+  auto* base = memory.data();
+  CHECK(!pvz::io::OpenGuestPFile(base, payload, [](uint32_t) { return 0u; }));
+  CHECK(memory == original);
+
+  // Simulate repeated guest delete/reuse and two independently open files.
+  auto open = [&](uint32_t slot, std::span<const uint8_t> bytes) {
+    uint32_t end = 0;
+    const auto file = pvz::io::OpenGuestPFile(base, bytes, [&](uint32_t size) {
+      CHECK(end == 0 && size < 256);
+      end = slot + size;
+      return slot;
+    });
+    CHECK(file == slot && pvz::guest::Read(base, file + 4) == 0);
+    const auto record = pvz::guest::Read(base, file);
+    CHECK(record >= file + 24 && record + 48 <= end);
+    CHECK(pvz::guest::Read(base, record + 40) == 0);
+    CHECK(pvz::guest::Read(base, record + 44) == bytes.size());
+    const auto collection = pvz::guest::Read(base, record);
+    CHECK(collection >= record + 48 && collection + 12 <= end);
+    const auto data = pvz::guest::Read(base, collection + 8);
+    CHECK(data >= collection + 12 && data < end && data + bytes.size() <= end);
+    CHECK(std::equal(bytes.begin(), bytes.end(), base + data));
+    CHECK(base[file - 1] == 0x55 && base[end] == 0x55);
+    return data;
+  };
+  open(128, {});
+  const auto first = open(384, payload);
+  pvz::guest::Write(base, 388, 2);
+  for (int i = 0; i < 10000; ++i) {
+    payload[0] = uint8_t(i);
+    open(128, payload);
   }
+  CHECK(base[first] == 1 && pvz::guest::Read(base, 388) == 2);
+  CHECK(cache.Size() == 3);
 }
 
 void TestNormalization() {

@@ -61,7 +61,6 @@ REX_EXTERN(pvz_controller_readfile);
 REX_EXTERN(pvz_settings_check_license);
 
 // Guest helpers invoked inside seam implementations.
-REX_EXTERN(sub_825DDB78);  // operator new(size)
 REX_EXTERN(sub_825F91C8);  // malloc(size)
 REX_EXTERN(sub_825F9538);  // free(ptr)
 REX_EXTERN(sub_824B6338);  // Sexy::Buffer::GetDataPtr()
@@ -101,16 +100,13 @@ AtomicIoStats g_stats;
 std::once_flag g_roots_once;
 std::mutex g_state_mutex;
 
-using pvz::io::GuestPakSlice;
-
 struct ActiveFind {
   std::vector<pvz::io::PakMountSet::FindEntry> entries;
   size_t cursor = 0;
 };
 
 std::unordered_set<uint32_t> g_native_pak_collections;
-std::unordered_map<std::string, GuestPakSlice> g_guest_pak_cache;
-std::unordered_map<std::string, GuestPakSlice> g_guest_loose_cache;
+pvz::io::GuestPakCache g_guest_pak_cache;
 std::unordered_map<uint32_t, ActiveFind> g_active_finds;
 uint32_t g_next_find_id = 1;
 
@@ -158,73 +154,26 @@ std::string ReadGuestStdString(uint8_t* base, uint32_t addr) {
   return out;
 }
 
-GuestPakSlice CreateGuestPakSliceLocked(const uint8_t* bytes, uint32_t size, uint8_t* base) {
-  auto* mem = rex::system::kernel_memory();
-  const auto slice = pvz::io::AllocateGuestPakSlice(size,
-      [mem](uint32_t count) {
-        return mem->SystemHeapAlloc(count, 0x1000, rex::memory::kSystemHeapPhysical);
-      },
-      [mem] { return mem->SystemHeapAlloc(64, 16, rex::memory::kSystemHeapDefault); },
-      [mem](uint32_t addr) { mem->SystemHeapFree(addr); });
-  if (!slice.data_addr) return {};
-  const auto data_addr = slice.data_addr;
-  const auto pak_coll_addr = slice.pak_collection_addr;
-  const auto pak_rec_addr = slice.pak_record_addr;
-  if (size > 0 && bytes) {
-    std::memcpy(mem->TranslateVirtual<uint8_t*>(data_addr), bytes, size);
-  }
-
-  // Synthesize a minimal PakCollection (+8 = mDataPtr) and PakRecord (+0 = PakCollection*,
-  // +40 = mStartPos (0), +44 = mSize) so PFILE::mRecord reads via 0x824B2708 work natively.
-  std::memset(base + pak_coll_addr, 0, 64);
-  std::memset(base + pak_rec_addr, 0, 64);
-  pvz::guest::Write(base, pak_coll_addr + 8, data_addr);
-  pvz::guest::Write(base, pak_rec_addr + 0, pak_coll_addr);
-  pvz::guest::Write(base, pak_rec_addr + 40, 0u);
-  pvz::guest::Write(base, pak_rec_addr + 44, size);
-  return slice;
-}
-
-GuestPakSlice GetOrUploadPakSlice(const pvz::io::PakMountSet::LookupResult& found,
-                                  uint8_t* base) {
-  const std::string cache_key =
-      std::to_string(found.archive_index) + ":" + std::to_string(found.entry_index);
+uint32_t GetOrUploadPakData(const pvz::io::PakMountSet::LookupResult& found) {
   std::lock_guard lock(g_state_mutex);
-  if (const auto it = g_guest_pak_cache.find(cache_key); it != g_guest_pak_cache.end()) {
-    return it->second;
-  }
-  GuestPakSlice slice =
-      CreateGuestPakSliceLocked(found.bytes.data(), found.entry->size, base);
-  if (slice.data_addr) g_guest_pak_cache.emplace(cache_key, slice);
-  return slice;
+  return g_guest_pak_cache.GetOrUpload(found.archive_index, found.entry_index, [&] {
+    auto* mem = rex::system::kernel_memory();
+    const auto data = mem->SystemHeapAlloc(std::max(found.entry->size, 1u), 0x1000,
+                                           rex::memory::kSystemHeapPhysical);
+    if (data && !found.bytes.empty()) {
+      std::memcpy(mem->TranslateVirtual<uint8_t*>(data), found.bytes.data(), found.bytes.size());
+    }
+    return data;
+  });
 }
 
-GuestPakSlice GetOrUploadLooseSlice(std::string_view key,
-                                    std::span<const uint8_t> bytes,
-                                    uint8_t* base) {
-  if (bytes.size() > UINT32_MAX) return {};
-  const std::string norm_key = pvz::io::LowerAscii(pvz::io::NormalizeAssetPath(key));
-  std::lock_guard lock(g_state_mutex);
-  if (const auto it = g_guest_loose_cache.find(norm_key); it != g_guest_loose_cache.end()) {
-    return it->second;
-  }
-  GuestPakSlice slice =
-      CreateGuestPakSliceLocked(bytes.data(), uint32_t(bytes.size()), base);
-  if (slice.data_addr) g_guest_loose_cache.emplace(norm_key, slice);
-  return slice;
-}
-
-uint32_t AllocatePakRecordPFile(PPCContext& ctx,
-                                uint8_t* base,
-                                uint32_t pak_record_addr) {
-  if (!pak_record_addr) return 0;
-  pvz::native::Frame frame(ctx, base, 96);
-  pvz::native::Call(ctx, base, sub_825DDB78, 0x824B2CA4, {24u});
-  const uint32_t pfile = ctx.r3.u32;
-  if (!pfile) return 0;
-  std::memset(base + pfile, 0, 24);
-  pvz::guest::Write(base, pfile + 0, pak_record_addr);
-  return pfile;
+uint32_t OpenPFile(PPCContext& ctx, uint8_t* base, std::span<const uint8_t> bytes) {
+  return pvz::io::OpenGuestPFile(base, bytes, [&](uint32_t size) {
+    // Use the same CRT heap as Xbox operator new, with a nullable result.
+    pvz::native::Frame frame(ctx, base, 96);
+    pvz::native::Call(ctx, base, sub_825F91C8, 0x824B2CA4, {size});
+    return ctx.r3.u32;
+  });
 }
 
 void WriteBe64(uint8_t* base, uint32_t addr, uint64_t value) {
@@ -441,12 +390,13 @@ REX_HOOK_RAW(pvz_io_readfile_next) {
   const uint32_t out_size_ptr = ctx.r6.u32;
 
   if (auto found = pvz::io::AssetVfs::Global().Paks().Find(path)) {
-    const auto slice = GetOrUploadPakSlice(*found, base);
-    if (out_data_ptr) pvz::guest::Write(base, out_data_ptr, slice.data_addr);
-    if (out_size_ptr) pvz::guest::Write(base, out_size_ptr, slice.size);
-    if (slice.data_addr) g_stats.pak_read_file_hits.fetch_add(1, std::memory_order_relaxed);
+    const uint32_t data = out_data_ptr ? GetOrUploadPakData(*found) : 0;
+    const bool success = !out_data_ptr || data;
+    if (out_data_ptr) pvz::guest::Write(base, out_data_ptr, data);
+    if (out_size_ptr) pvz::guest::Write(base, out_size_ptr, success ? found->entry->size : 0u);
+    if (success) g_stats.pak_read_file_hits.fetch_add(1, std::memory_order_relaxed);
     else g_stats.pak_read_file_misses.fetch_add(1, std::memory_order_relaxed);
-    ctx.r3.u64 = slice.data_addr ? 1 : 0;
+    ctx.r3.u64 = success;
     return;
   }
 
@@ -472,17 +422,16 @@ REX_HOOK_RAW(sub_824B2BD0) {
   }
 
   if (auto pak_hit = pvz::io::AssetVfs::Global().Paks().Find(path)) {
-    const auto slice = GetOrUploadPakSlice(*pak_hit, base);
-    g_stats.pak_fopen_hits.fetch_add(1, std::memory_order_relaxed);
-    ctx.r3.u64 = AllocatePakRecordPFile(ctx, base, slice.pak_record_addr);
+    ctx.r3.u64 = OpenPFile(ctx, base, pak_hit->bytes);
+    auto& count = ctx.r3.u32 ? g_stats.pak_fopen_hits : g_stats.pak_fopen_misses;
+    count.fetch_add(1, std::memory_order_relaxed);
     return;
   }
 
   if (auto loose = pvz::io::AssetVfs::Global().ReadFileBytes(path, /*check_pak=*/false)) {
-    const auto slice = GetOrUploadLooseSlice(path, *loose, base);
     g_stats.loose_reads.fetch_add(1, std::memory_order_relaxed);
     g_stats.xdk_bypasses.fetch_add(1, std::memory_order_relaxed);
-    ctx.r3.u64 = AllocatePakRecordPFile(ctx, base, slice.pak_record_addr);
+    ctx.r3.u64 = OpenPFile(ctx, base, *loose);
     return;
   }
 
@@ -578,13 +527,11 @@ static void HandleLoosePFileOpen(PPCContext& ctx, uint8_t* base, std::string_vie
   g_stats.loose_reads.fetch_add(1, std::memory_order_relaxed);
   g_stats.xdk_bypasses.fetch_add(1, std::memory_order_relaxed);
   if (auto pak_hit = pvz::io::AssetVfs::Global().Paks().Find(path)) {
-    const auto slice = GetOrUploadPakSlice(*pak_hit, base);
-    ctx.r3.u64 = AllocatePakRecordPFile(ctx, base, slice.pak_record_addr);
+    ctx.r3.u64 = OpenPFile(ctx, base, pak_hit->bytes);
     return;
   }
   if (auto data = pvz::io::AssetVfs::Global().ReadFileBytes(path, /*check_pak=*/false)) {
-    const auto slice = GetOrUploadLooseSlice(path, *data, base);
-    ctx.r3.u64 = AllocatePakRecordPFile(ctx, base, slice.pak_record_addr);
+    ctx.r3.u64 = OpenPFile(ctx, base, *data);
     return;
   }
   ctx.r3.u64 = 0;
