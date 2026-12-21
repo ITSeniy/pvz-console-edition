@@ -12,12 +12,13 @@
 namespace pvz::net {
 
 // One outstanding lookup per dialog. The worker only owns copied inputs and a
-// temporary probe socket. Session startup and all UI state stay on the caller.
+// probe socket that transfers to the host on success. Session startup and all UI state stay on the caller.
 class LobbyLookup {
  public:
   struct Result {
     Endpoint endpoint{};
     std::string error;
+    UdpSocket probe{};
   };
 
   bool Pending() const { return result_.valid(); }
@@ -66,7 +67,7 @@ class LobbyLookup {
     if (!probe.Bind(*probe_port, &error)) return {{}, "Bind failed: " + error};
     const auto result = StunQuery(probe, *endpoint, 1500, 2, stop);
     if (!result.ok) return {{}, "STUN failed: " + result.error};
-    return {result.mapped, {}};
+    return {result.mapped, {}, std::move(probe)};
   }
 
   std::future<Result> result_;

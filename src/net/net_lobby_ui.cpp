@@ -303,7 +303,8 @@ struct Menu {
         }
         break;
       case Page::Probe:
-        text = u"STUN\n" + Plain(s.stun) + u"\n" + Plain(v.mapped);
+        text = u"STUN\n" + Plain(s.stun) + u"\n";
+        if (v.mapped_port == s.port) text += Plain(v.mapped);
         rows = {PortText(tr::kPublic), PortText(tr::kServer), back};
         break;
       case Page::Wait:

@@ -126,7 +126,7 @@ LanAdvertiser::~LanAdvertiser() { Stop(); }
 bool LanAdvertiser::Start(uint16_t game_port, std::string name, uint16_t announce_port,
                           std::string* error) {
   Stop();
-  if (!socket_.Bind(announce_port, error)) return false;
+  if (!socket_.Bind(announce_port, error, /*reuse_address=*/true)) return false;
   socket_.SetBroadcast(true, error);
   game_port_ = game_port;
   name_ = std::move(name);
@@ -166,7 +166,7 @@ LanDiscovery::~LanDiscovery() { Stop(); }
 bool LanDiscovery::Start(uint16_t announce_port, std::string* error) {
   Stop();
   games_.clear();
-  return socket_.Bind(announce_port, error);
+  return socket_.Bind(announce_port, error, /*reuse_address=*/true);
 }
 
 void LanDiscovery::Stop() { socket_.Close(); }

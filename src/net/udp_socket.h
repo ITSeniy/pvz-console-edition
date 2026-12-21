@@ -34,7 +34,7 @@ class UdpSocket {
   UdpSocket(UdpSocket&& other) noexcept;
   UdpSocket& operator=(UdpSocket&& other) noexcept;
 
-  bool Bind(uint16_t port, std::string* error = nullptr);
+  bool Bind(uint16_t port, std::string* error = nullptr, bool reuse_address = false);
   // Enables SO_BROADCAST for LAN discovery announcements. No-op on failure.
   bool SetBroadcast(bool enable, std::string* error = nullptr);
   void Close();

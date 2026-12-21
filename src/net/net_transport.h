@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 
 #include "net/udp_socket.h"
 
@@ -30,6 +31,8 @@ class INetTransport {
 class UdpNetTransport final : public INetTransport {
  public:
   UdpNetTransport() = default;
+  // Preserve the local port and NAT mapping of a successful F9 STUN probe.
+  explicit UdpNetTransport(UdpSocket host) : socket_(std::move(host)), is_host_(true) {}
   ~UdpNetTransport() override = default;
 
   bool Open(bool is_host, uint16_t bind_port, Endpoint remote_endpoint,

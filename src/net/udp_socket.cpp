@@ -171,7 +171,7 @@ UdpSocket& UdpSocket::operator=(UdpSocket&& other) noexcept {
   return *this;
 }
 
-bool UdpSocket::Bind(uint16_t port, std::string* error) {
+bool UdpSocket::Bind(uint16_t port, std::string* error, bool reuse_address) {
   Close();
   if (!EnsureWinsock()) {
     if (error) *error = "WSAStartup failed";
@@ -207,8 +207,16 @@ bool UdpSocket::Bind(uint16_t port, std::string* error) {
   }
 #endif
 
-  int reuse = 1;
-  setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+  // Only LAN discovery shares a port. A second host must not steal game packets.
+  int enabled = 1;
+  if (reuse_address) {
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&enabled), sizeof(enabled));
+  }
+#ifdef _WIN32
+  else {
+    setsockopt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&enabled), sizeof(enabled));
+  }
+#endif
 
   sockaddr_in addr{};
   addr.sin_family = AF_INET;

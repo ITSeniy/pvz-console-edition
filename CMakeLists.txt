@@ -382,6 +382,7 @@ if(BUILD_TESTING)
     add_test(NAME net_steam COMMAND net_steam_test)
     add_executable(net_t38_test
         tests/net_t38_test.cpp
+        src/net/net_transport.cpp
         src/net/udp_socket.cpp
         src/net/net_protocol.cpp
         src/net/lan_discovery.cpp

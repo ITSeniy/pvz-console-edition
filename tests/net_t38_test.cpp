@@ -15,6 +15,7 @@
 #include "import_text.h"
 #include "net/nat_traversal.h"
 #include "net/net_protocol.h"
+#include "net/net_transport.h"
 #include "net/profile_data.h"
 #include "net/udp_socket.h"
 
@@ -161,8 +162,9 @@ void TestStunRoundTrip() {
   Check(client.Bind(0, &error), "stun client binds");
   const uint16_t client_port = client.LocalPort();
 
+  client.Close();
   // Fake server thread: reads the request, replies with XOR-MAPPED-ADDRESS.
-  std::thread responder([server_port, client_port, &server] {
+  std::thread responder([client_port, &server] {
     std::array<uint8_t, 256> buf{};
     pvz::net::Endpoint from{};
     for (int i = 0; i < 50; ++i) {
@@ -191,18 +193,45 @@ void TestStunRoundTrip() {
     pvz::net::Endpoint dst{};
     dst.ip = {127, 0, 0, 1};
     dst.port = client_port;
+    // A reply with a valid transaction but the wrong source, an old reply
+    // and a malformed datagram must all be ignored.
+    pvz::net::UdpSocket unrelated;
+    unrelated.Bind(0);
+    resp.back() ^= 1;
+    unrelated.SendTo(dst, resp);
+    resp[8] ^= 1;
+    server.SendTo(dst, resp);
+    resp[8] ^= 1;
+    resp.push_back(0);
+    server.SendTo(dst, resp);
+    resp.pop_back();
+    resp.back() ^= 1;
     server.SendTo(dst, resp);
   });
 
   pvz::net::Endpoint stun_server{};
   stun_server.ip = {127, 0, 0, 1};
   stun_server.port = server_port;
-  const auto result = pvz::net::StunQuery(client, stun_server, 1500, 2);
+  pvz::net::LobbyLookup lookup;
+  Check(lookup.Start(pvz::net::FormatEndpoint(stun_server), client_port), "start F9 probe");
   responder.join();
-  Check(result.ok, "stun query succeeded: " + result.error);
-  if (result.ok) {
-    Check(result.mapped.ip == std::array<uint8_t, 4>{127, 0, 0, 1}, "stun mapped ip");
-    Check(result.mapped.port == client_port, "stun mapped port");
+  std::optional<pvz::net::LobbyLookup::Result> result;
+  while (lookup.Pending() && !(result = lookup.Poll()))
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  Check(result && result->error.empty(), "F9 STUN succeeded");
+  if (result && result->error.empty()) {
+    Check(result->endpoint == pvz::net::Endpoint{{127, 0, 0, 1}, client_port}, "correct STUN reply");
+    Check(!client.Bind(client_port), "another host cannot steal the probe port");
+    Check(client.Bind(0), "bind joining peer");
+    const auto hello = pvz::net::SerializeHello({});
+    Check(client.SendTo(result->endpoint, hello), "queue HELLO before handoff");
+    pvz::net::UdpNetTransport host(std::move(result->probe));
+    std::array<uint8_t, 256> packet{};
+    Check(!result->probe.IsOpen() && host.LocalPort() == client_port, "host owns probed socket");
+    Check(host.PollReadable(500) && host.Recv(packet) == int(hello.size()) &&
+          std::memcmp(packet.data(), hello.data(), hello.size()) == 0, "queued HELLO survived handoff");
+    host.Close();
+    Check(client.Bind(client_port), "release probed socket after host closes");
   }
 
   // A tampered txid is rejected.

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstring>
 #include <thread>
+#include <random>
 
 namespace pvz::net {
 
@@ -37,18 +38,20 @@ bool ParseStunBindingResponse(std::span<const uint8_t> data,
   const uint16_t type = static_cast<uint16_t>((data[0] << 8) | data[1]);
   const uint16_t length = static_cast<uint16_t>((data[2] << 8) | data[3]);
   if (type != kStunBindingResponse) return false;
-  if (data.size() < size_t(20 + length)) return false;
+  if ((length & 3) || data.size() != size_t(20 + length)) return false;
   static constexpr uint8_t kCookie[4] = {0x21, 0x12, 0xA4, 0x42};
   if (std::memcmp(data.data() + 4, kCookie, 4) != 0) return false;
   if (std::memcmp(data.data() + 8, txid.data(), 12) != 0) return false;
 
+  Endpoint candidate{};
   size_t pos = 20;
   const size_t end = 20 + length;
   while (pos + 4 <= end) {
     const uint16_t attr = static_cast<uint16_t>((data[pos] << 8) | data[pos + 1]);
     const uint16_t attr_len = static_cast<uint16_t>((data[pos + 2] << 8) | data[pos + 3]);
-    if (pos + 4 + attr_len > end) break;
-    if (attr == kStunAttrXorMappedAddress && attr_len >= 8) {
+    if (pos + 4 + attr_len > end) return false;
+    if (attr == kStunAttrXorMappedAddress) {
+      if (attr_len != 8) return false;
       const uint8_t family = data[pos + 5];
       const uint16_t port_raw = static_cast<uint16_t>((data[pos + 6] << 8) | data[pos + 7]);
       if (family != 0x01) return false;  // IPv4 only for the game
@@ -58,16 +61,16 @@ bool ParseStunBindingResponse(std::span<const uint8_t> data,
         ip |= uint32_t(data[pos + 8 + i] ^ static_cast<uint8_t>(kStunMagicCookie >> (24 - i * 8)))
               << (24 - i * 8);
       }
-      if (mapped) {
-        mapped->ip = {static_cast<uint8_t>(ip >> 24), static_cast<uint8_t>(ip >> 16),
+      if (!ip || !port) return false;
+      candidate.ip = {static_cast<uint8_t>(ip >> 24), static_cast<uint8_t>(ip >> 16),
                       static_cast<uint8_t>(ip >> 8), static_cast<uint8_t>(ip)};
-        mapped->port = static_cast<uint16_t>(port);
-      }
-      return true;
+      candidate.port = static_cast<uint16_t>(port);
     }
     pos += 4 + attr_len + ((4 - attr_len % 4) % 4);  // skip padding
   }
-  return false;
+  if (!candidate.IsValid()) return false;
+  if (mapped) *mapped = candidate;
+  return true;
 }
 
 StunResult StunQuery(UdpSocket& socket, const Endpoint& stun_server, int timeout_ms,
@@ -78,7 +81,8 @@ StunResult StunQuery(UdpSocket& socket, const Endpoint& stun_server, int timeout
     return result;
   }
   std::array<uint8_t, 12> txid{};
-  for (int i = 0; i < 12; ++i) txid[i] = static_cast<uint8_t>((SteadyMs() >> (i % 7)) + i * 37);
+  std::random_device random;
+  for (auto& byte : txid) byte = static_cast<uint8_t>(random());
   const auto request = BuildStunBindingRequest(txid);
   std::array<uint8_t, 512> buf{};
   for (int attempt = 0; attempt < attempts && !result.ok && !stop.stop_requested(); ++attempt) {

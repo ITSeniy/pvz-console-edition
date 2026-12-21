@@ -26,6 +26,15 @@ std::vector<Request> requests;
 struct Lobby {
   LobbyView view;
   LobbyLookup lookup;
+  UdpSocket probe;
+  Clock::time_point probe_expiry{};
+
+  void ClearProbe() {
+    probe.Close();
+    view.mapped.clear();
+    view.mapped_port = 0;
+  }
+
   Request operation{};
   LanAdvertiser advertiser;
   LanDiscovery discovery;
@@ -51,8 +60,16 @@ struct Lobby {
       cfg.relay_token = s.room;
     } else if (!host) cfg.remote_endpoint = endpoint;
     std::string reason;
-    waiting = StartSessionAsync(cfg, &reason);
+    if (probe.IsOpen() && host && !s.use_relay && probe.LocalPort() == s.port &&
+        Clock::now() < probe_expiry) {
+      auto transport = std::make_unique<UdpNetTransport>(std::move(probe));
+      waiting = StartSessionAsync(cfg, std::move(transport), &reason);
+    } else {
+      ClearProbe();
+      waiting = StartSessionAsync(cfg, &reason);
+    }
     if (!waiting) {
+      ClearProbe();
       Fail(LobbyError::Connection, reason);
       return;
     }
@@ -69,6 +86,7 @@ struct Lobby {
     if (action == A::StopDiscovery) { discovery.Stop(); return; }
     if (action == A::Cancel) {
       lookup.Cancel();
+      ClearProbe();
       if (waiting) CancelPendingHandshake();
       waiting = false;
       advertiser.Stop();
@@ -79,6 +97,7 @@ struct Lobby {
     if (action == A::Invite) { InviteSteamFriend(); return; }
     if (IsSessionActive() || IsHandshakePending() || lookup.Pending()) return;
     view.error = LobbyError::None;
+    if (action != A::Host || request.settings.use_relay) ClearProbe();
     discovery.Stop();
     if (action == A::Discover) {
       view.games.clear();
@@ -120,7 +139,6 @@ struct Lobby {
     }
     try {
       if (view.probing) {
-        view.mapped.clear();
         lookup.Start(s.stun, s.port);
       } else if (s.use_relay && s.room.empty()) {
         view.error = LobbyError::Room;
@@ -133,10 +151,17 @@ struct Lobby {
   }
 
   void Update(PPCContext& ctx, uint8_t* base) {
-    if (const auto result = lookup.Poll()) {
+    if (!visible || Clock::now() >= probe_expiry) ClearProbe();
+    if (auto result = lookup.Poll()) {
       if (!result->error.empty()) Fail(view.probing ? LobbyError::Stun : LobbyError::Resolve, result->error);
-      else if (view.probing) view.mapped = FormatEndpoint(result->endpoint);
-      else StartUdp(result->endpoint);
+      else if (view.probing) {
+        if (visible) {
+          probe = std::move(result->probe);
+          view.mapped = FormatEndpoint(result->endpoint);
+          view.mapped_port = probe.LocalPort();
+          probe_expiry = Clock::now() + std::chrono::seconds(25);
+        }
+      } else StartUdp(result->endpoint);
     }
     if (waiting) {
       PollPendingHandshake(ctx, base);
@@ -144,6 +169,7 @@ struct Lobby {
         if (advertiser.IsRunning()) advertiser.Tick();
       } else {
         waiting = false;
+        ClearProbe();
         advertiser.Stop();
         seed_pending = IsSessionActive();
         if (!seed_pending) Fail(LobbyError::Connection, LastSessionError());
@@ -212,6 +238,7 @@ void StopLobby() {
   std::lock_guard lock(lifecycle);
   stopped = true;
   lobby.lookup.Cancel();
+  lobby.ClearProbe();
   lobby.advertiser.Stop();
   lobby.discovery.Stop();
 }

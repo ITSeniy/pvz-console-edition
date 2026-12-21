@@ -20,7 +20,7 @@ struct LobbyView {
   std::string local, mapped, persona;
   std::vector<LanGameInfo> games;
   uint64_t lobby_id = 0;
-  uint16_t advertising = 0;
+  uint16_t advertising = 0, mapped_port = 0;
   bool resolving = false, cancelling = false, probing = false, steam_ready = false;
   bool active = false, pending = false, host = false, steam = false, relayed = false;
   bool guest = false;
