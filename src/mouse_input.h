@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <utility>
 
 namespace pvz {
 // Nested guest calls may dispatch another player's events before returning.
@@ -16,6 +17,19 @@ class ScopedMouseSlot {
  private:
   unsigned& slot_;
   unsigned saved_;
+};
+
+// A held co-op X belongs to one player on one board. Remove the capture
+// before invoking guest code, which may dispatch another input event.
+struct ButterMouse {
+  uint32_t board = 0, controls = 0;
+  int user = -1;
+
+  ButterMouse Take() { return std::exchange(*this, {}); }
+  bool Matches(uint32_t live_board, uint32_t live_controls, int live_user) const {
+    return board && controls && user >= 0 && board == live_board &&
+           controls == live_controls && user == live_user;
+  }
 };
 
 // Key: a keyboard seed packet (delta 0..9) or the shovel (kKeyShovel) of the

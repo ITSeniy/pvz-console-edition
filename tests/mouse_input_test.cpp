@@ -48,6 +48,16 @@ int main() {
     }
     check(slot == 0 && buttons[slot].Accept(1, false));
   }
+  {
+    ButterMouse held{100, 200, 1};
+    const auto released = held.Take();
+    check(!held.controls && !held.Take().Matches(100, 200, 1));
+    check(released.Matches(100, 200, 1));
+    check(!released.Matches(101, 200, 1));
+    check(!released.Matches(100, 201, 1));
+    check(!released.Matches(100, 200, 0));
+    check(!released.Matches(100, 200, -1));
+  }
   // Every partition of the same event stream must produce the same path,
   // final pointer and release count, including movement AFTER release.
   for (unsigned partition = 0; partition < 32; ++partition) {

@@ -214,7 +214,7 @@ uint32_t mouse_hovered_button = 0;
 // Co-op butter: X held on a highlighted zombie (GamepadControls::Update
 // asks for held X at 8218B944). The mouse holds it for its player's controls:
 // the middle button in Console, a click with the butter tool in PC.
-struct ButterMouse { uint32_t board = 0, controls = 0; };
+using pvz::ButterMouse;
 struct MouseGestures {
   pvz::MouseButtons mouse_buttons;
   pvz::MouseWheel mouse_wheel;
@@ -770,9 +770,16 @@ void CancelCobAimNative(PPCContext& ctx, uint8_t* base, uint32_t controls);
 void ApplyPointer(PPCContext& ctx, uint32_t controls, uint8_t* base,
     std::optional<pvz::Point> position = std::nullopt);
 
+bool OwnsButter(const ButterMouse& held, uint32_t board, uint8_t* base) {
+  if (!held.controls || !held.Matches(board, MouseControls(board, base), ActiveMouseUser())) return false;
+  // MouseControls may fall back to a side while players are being reassigned.
+  return Read(base, held.controls) == kGamepadControls &&
+         int32_t(Read(base, held.controls + 0xA0)) == held.user;
+}
+
 void CancelMouseGestures(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   auto& selection = CurrentMouse().selection;
-  const auto old_butter = std::exchange(CurrentMouse().butter_mouse, {});
+  const auto old_butter = CurrentMouse().butter_mouse.Take();
   const auto old_selection = selection;
   const auto old_shovel = CurrentMouse().console_shovel;
   const auto old_beghouled = CurrentMouse().beghouled_mouse;
@@ -795,8 +802,9 @@ void CancelMouseGestures(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   if (LiveWidget(manager, old_dialog, base))
     if (auto button = FindMenuButton(old_dialog, old_dialog_id, base, false)) base[button + 0x74] = 0;
   auto board = FindRootWidget(manager, kBoard, base, true);
-  if (board && board == old_butter.board && MouseControls(board, base) == old_butter.controls) {
+  if (OwnsButter(old_butter, board, base)) {
     call(sub_8214D1B8, board, 8);
+    PVZ_TRACE("PvZ mouse butter cancelled");
     board = FindRootWidget(manager, kBoard, base, true);
   }
   if (CurrentMouse().console_beghouled.board == board && board) ReleaseConsoleBeghouled(ctx, base);
@@ -1884,15 +1892,16 @@ class MouseDispatch {
   }
   void PressButter() {
     if (!primary || butter_mouse.controls) return;
-    butter_mouse = {widget, primary};
-    Call(sub_8214CDC0, widget, 8, 0, 0);
+    butter_mouse = {widget, primary, ActiveMouseUser()};
     PVZ_TRACE("PvZ mouse butter pressed target {:08X}", Read(base, primary + 0xF4));
+    Call(sub_8214CDC0, widget, 8, 0, 0);
   }
   void ReleaseButter() {
-    if (!butter_mouse.controls) return;
+    const auto held = butter_mouse.Take();
+    if (!held.controls) return;
     const auto board = FindRootWidget(manager, kBoard, base, true);
-    if (board && board == butter_mouse.board) Call(sub_8214D1B8, board, 8, 0, 0);
-    butter_mouse = {};
+    if (!OwnsButter(held, board, base)) return;
+    Call(sub_8214D1B8, board, 8, 0, 0);
     PVZ_TRACE("PvZ mouse butter released");
   }
   bool PcToggleButter() {
@@ -3566,7 +3575,8 @@ REX_HOOK_RAW(sub_82580A78) {
     ctx.r3.u64 = 1; return;
   }
   if (ctx.lr == 0x8218B944 && ctx.r4.u32 == 8 && MouseActive() && CurrentMouse().butter_mouse.controls &&
-      ctx.r31.u32 == CurrentMouse().butter_mouse.controls) {
+      ctx.r31.u32 == CurrentMouse().butter_mouse.controls &&
+      int32_t(Read(base, ctx.r31.u32 + 0xA0)) == CurrentMouse().butter_mouse.user) {
     ctx.r3.u64 = 1; return;
   }
   // Console Beghouled: LMB stands in for the held grab button (8).
