@@ -139,7 +139,10 @@ struct Recorder {
     if (REXCVAR_GET(pvz_state_frames) && frame >= REXCVAR_GET(pvz_state_frames)) {
 #ifndef PVZ_STATE_DUMP_TEST
       if (pvz::net::IsNetConfigured()) {
-        if (!pvz::net::IsSessionActive() || ++net_post_frames >= 3u) {
+        // The peer can trail by one input-delay window. Keep servicing
+        // lockstep after the last recorded frame before sending BYE.
+        const uint32_t drain_frames = std::max(3u, 1u + pvz::net::GetSessionInputDelay());
+        if (!pvz::net::IsSessionActive() || ++net_post_frames >= drain_frames) {
           pvz::net::Shutdown();
           std::_Exit(0);
         }

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'coop', 'versus', 'dualmouse', 'diffprofile', 'relay', 'desync', 'profileguard', 'profileinvalid', 'profilenew', 'profileboard', 'profileretry', 'lobby')]
+    [ValidateSet('all', 'coop', 'versus', 'dualmouse', 'diffprofile', 'impaired', 'relay', 'desync', 'profileguard', 'profileinvalid', 'profilenew', 'profileboard', 'profileretry', 'lobby')]
     [string]$Scenario = 'all',
     [uint32]$Delay = 3,
     [uint32]$HashInterval = 1,
@@ -127,6 +127,7 @@ function Invoke-LoopbackScenario {
         [bool]$ExpectDesync = $false,
         [bool]$EmptyClientProfile = $false,
         [bool]$TestUnlock = $true,
+        [int]$ProxyPort = 0,
         [int]$RelayPort = 0,
         [string]$RelayRoom = ''
     )
@@ -224,7 +225,8 @@ function Invoke-LoopbackScenario {
         $hostArgs += "--pvz_state_mutate_frame=$HostMutateFrame"
     }
 
-    $joinArg = if ($RelayPort -gt 0) { "--pvz_net_join=relay" } else { "--pvz_net_join=127.0.0.1:$Port" }
+    $joinPort = if ($ProxyPort) { $ProxyPort } else { $Port }
+    $joinArg = if ($RelayPort -gt 0) { "--pvz_net_join=relay" } else { "--pvz_net_join=127.0.0.1:$joinPort" }
     $clientArgs = @(
         "--user_data_root=$clientUser",
         "--cache_root=$dir/client-cache",
@@ -236,7 +238,18 @@ function Invoke-LoopbackScenario {
         "--pvz_state_dump=$clientState"
     ) + $commonArgs
 
+    $proxy = $null
     try {
+        if ($ProxyPort) {
+            $lossLog = Join-Path $dir 'loss.log'
+            $proxy = Start-Process -FilePath python -ArgumentList @('-I', 'tests/net_loopback_impair.py', $ProxyPort, $Port) `
+                -RedirectStandardOutput $lossLog -PassThru -WindowStyle Hidden
+            $ready = (Get-Date).AddSeconds(5)
+            while (!(Select-String -Quiet -LiteralPath $lossLog -Pattern '^ready$')) {
+                if ($proxy.HasExited -or (Get-Date) -ge $ready) { throw 'Loopback proxy failed to bind' }
+                Start-Sleep -Milliseconds 50
+            }
+        }
         $hostProc = Start-Process -FilePath $exe -ArgumentList $hostArgs -PassThru -WindowStyle Hidden
         Start-Sleep -Milliseconds 350
         $clientProc = Start-Process -FilePath $exe -ArgumentList $clientArgs -PassThru -WindowStyle Hidden
@@ -266,6 +279,9 @@ function Invoke-LoopbackScenario {
         $hostExit = $hostProc.ExitCode
         $clientExit = $clientProc.ExitCode
     } finally {
+        if ($proxy -and -not $proxy.HasExited) {
+            Stop-Process -Id $proxy.Id -Force -ErrorAction SilentlyContinue
+        }
         if ($relayProc -and -not $relayProc.HasExited) {
             Stop-Process -Id $relayProc.Id -Force -ErrorAction SilentlyContinue
         }
@@ -415,6 +431,14 @@ function Invoke-LoopbackScenario {
             }
         }
     }
+    if ($ProxyPort) {
+        $loss = Get-Content -LiteralPath $lossLog
+        if ('lost welcome' -notin $loss -or @($loss -eq 'lost profile').Count -ne 2 -or
+            @($loss -eq 'lost input host').Count -ne 20 -or @($loss -eq 'lost input client').Count -ne 20 -or
+            'retry host' -notin $loss -or 'retry client' -notin $loss) {
+            throw "Loss and recovery sequence incomplete. See $lossLog"
+        }
+    }
     if ($RelayPort -gt 0 -and ($hostSummary -notmatch 'relay=true' -or $clientSummary -notmatch 'relay=true')) {
         throw "Scenario '$Name' failed: relay=true not confirmed in summaries!"
     }
@@ -484,6 +508,12 @@ if ($Scenario -eq 'all' -or $Scenario -eq 'diffprofile') {
         -ReplayP1 'tests/replays/net_loopback_vs_p1.csv' `
         -ReplayP2 'tests/replays/net_loopback_vs_p2.csv' `
         -StateFrames 3600 -EmptyClientProfile $true -TestUnlock $true
+}
+if ($Scenario -eq 'all' -or $Scenario -eq 'impaired') {
+    $results += Invoke-LoopbackScenario -Name 'impaired' -Port 27122 -ProxyPort 27123 `
+        -ReplayP1 'tests/replays/net_loopback_vs_p1.csv' `
+        -ReplayP2 'tests/replays/net_loopback_vs_p2.csv' `
+        -StateFrames 3600 -EmptyClientProfile $true
 }
 if ($Scenario -eq 'all' -or $Scenario -eq 'relay') {
     $results += Invoke-LoopbackScenario -Name 'relay' -Port 27121 `
