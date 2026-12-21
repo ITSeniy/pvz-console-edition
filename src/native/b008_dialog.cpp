@@ -41,6 +41,8 @@ REX_EXTERN(sub_8249DBE0);
 REX_EXTERN(sub_8249DD50);
 REX_EXTERN(sub_8249E3C0);
 REX_EXTERN(sub_824A5F48);
+REX_EXTERN(sub_824A8960);
+REX_EXTERN(sub_824A92D8);
 REX_EXTERN(sub_824DCF20);
 REX_EXTERN(sub_824DD5E0);
 REX_EXTERN(sub_8254C4A0);
@@ -275,6 +277,12 @@ uint32_t Dialog::GetWordWrappedHeight(Graphics* g, uint32_t width, const DataStr
 }
 
 namespace detail {
+void EnsureDialogFonts(Dialog* dialog, CallSite site) {
+  GuestFn<sub_824A92D8, 0, void(Dialog*)>::CallAt(site.lr, dialog);
+}
+void DestroyDialog(Dialog* dialog, CallSite site) {
+  GuestFn<sub_824A8960, 0, void(Dialog*)>::CallAt(site.lr, dialog);
+}
 App* CurrentApp() {
   return pvz::native::GlobalObject<App>(0x828923E8);
 }

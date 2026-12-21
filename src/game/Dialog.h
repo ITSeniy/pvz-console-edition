@@ -322,6 +322,8 @@ static_assert(offsetof(Dialog, waiting) == offsetof(pvz::xbox::Dialog, waiting))
 // Guest runtime & address bindings provided by b008_dialog.cpp.
 namespace detail {
 App* CurrentApp();
+void EnsureDialogFonts(Dialog* dialog, CallSite site);
+void DestroyDialog(Dialog* dialog, CallSite site);
 void* GuestAlloc(uint32_t size, CallSite site);
 void GuestFree(void* ptr, CallSite site);
 bool DrawInjectErrorEnabled();

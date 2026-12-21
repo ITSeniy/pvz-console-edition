@@ -320,6 +320,16 @@ if(BUILD_TESTING)
             add_test(NAME ${batch}_synthetic COMMAND ${batch}_synthetic_test ${CMAKE_CURRENT_BINARY_DIR}/${batch}_synthetic.json)
             set_tests_properties(${batch}_synthetic PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
         endforeach()
+        add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/b008_calls.inc
+            COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/batch_synthetic_sources.py
+                ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/b008_calls.inc b008 calls
+            DEPENDS tests/batch_synthetic_sources.py src/native/b008_dialog.cpp ${PVZ_SYNTHETIC_GENERATED})
+        add_executable(b008_calls_test tests/b008_calls_test.cpp ${CMAKE_CURRENT_BINARY_DIR}/b008_calls.inc)
+        target_include_directories(b008_calls_test PRIVATE src generated/default ${CMAKE_CURRENT_BINARY_DIR})
+        target_link_libraries(b008_calls_test PRIVATE rex::runtime)
+        rexglue_apply_target_settings(b008_calls_test)
+        add_test(NAME b008_calls COMMAND b008_calls_test)
+        set_tests_properties(b008_calls PROPERTIES TIMEOUT 20)
         add_test(NAME input_audit_manifest COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/input_audit_manifest_test.py)
         add_test(NAME state_dump_compare COMMAND ${Python3_EXECUTABLE} -I

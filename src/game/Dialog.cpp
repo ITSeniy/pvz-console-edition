@@ -381,7 +381,7 @@ void Dialog::EnsureFonts() {
 // Xbox body 824A94E0; PC schema: Dialog::GetPreferredHeight
 uint32_t Dialog::GetPreferredHeight(int32_t w) {
   const auto& sites = detail::Sites();
-  EnsureFonts();
+  detail::EnsureDialogFonts(this, sites.pref_ensure);
   uint32_t h = uint32_t(content_insets.values[3]) + uint32_t(content_insets.values[1]) +
                uint32_t(background_insets.values[3]) + uint32_t(background_insets.values[1]);
   bool has_text = false;
@@ -425,7 +425,7 @@ uint32_t Dialog::GetPreferredHeight(int32_t w) {
 void Dialog::Draw(Graphics* g) {
   const auto& sites = detail::Sites();
   const auto& addrs = detail::Addresses();
-  EnsureFonts();
+  detail::EnsureDialogFonts(this, sites.draw_ensure);
 
   const bool inject = detail::DrawInjectErrorEnabled();
   auto* box = pvz::native::StackLocal<Rect>(0x50);
@@ -529,7 +529,7 @@ void Dialog::Draw(Graphics* g) {
 // Xbox body 824A9B50; deleting destructor
 Dialog* Dialog::DeletingDestructor(uint32_t flags) {
   const auto& sites = detail::Sites();
-  Destroy();
+  detail::DestroyDialog(this, sites.del_dtor_destroy);
   if (flags & 1u) detail::GuestFree(this, sites.del_dtor_free);
   return this;
 }

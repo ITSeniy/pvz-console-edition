@@ -18,28 +18,45 @@ if len(sources) != 1:
 source = sources[0]
 source_text = source.read_text()
 names = set(re.findall(r'^LEAF\(([0-9A-F]{8}),', source_text, re.M))
+calls = batch == 'b008' and sys.argv[4:] == ['calls']
+if calls:
+    names = set(re.findall(r'^SNAP\(([0-9A-F]{8}),', source_text, re.M))
 if batch == 'b005':
     # Two SnapshotOnly setters are absent from the supplied game replays. Their
     # synthetic tests compare declared guest-memory snapshots against the Xbox
     # bodies, including a deliberately corrupted negative case.
     names.update(re.findall(r'^SNAP\(([0-9A-F]{8}), true, (?:SetHorizontal|SetButtonFields)\)',
                             source_text, re.M))
-hashes, bodies = {}, {}
+hashes, bodies, helpers = {}, {}, {}
 def record(p):
     hashes[p.relative_to(root).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
 for path in sorted((root / 'generated/default').glob('pvz_recomp.*.cpp')):
     text = path.read_text()
-    for m in re.finditer(r'DEFINE_REX_FUNC\(sub_([0-9A-F]{8})\) \{', text):
-        if m[1] not in names:
+    for m in re.finditer(r'DEFINE_REX_FUNC\((?:sub_([0-9A-F]{8})|(__\w+gprlr_\d+))\) \{', text):
+        if m[1] not in names and not (calls and m[2]):
             continue
         end, depth = m.end(), 1
         while depth:
             depth += (text[end] == '{') - (text[end] == '}')
             end += 1
+        if m[2]:
+            helpers[m[2]] = text[m.start():end]
+            continue
         bodies[m[1]] = text[m.start():end]
         record(path)
 if bodies.keys() != names:
     raise ValueError(f'missing {names-bodies.keys()}')
+if calls:
+    # Keep compiler save/restore thunks. Route nested Dialog calls through the
+    # same recorder as the other guest dependencies, even for tested methods.
+    originals = '\n\n'.join(bodies[a] for a in sorted(names))
+    used = sorted(set(re.findall(r'(__\w+gprlr_\d+)\(', originals)))
+    output.write_text('\n\n'.join(helpers[a] for a in used)
+                      + '\n#undef DEFINE_REX_FUNC\n#define DEFINE_REX_FUNC(name) REX_FUNC(original_##name)\n'
+                      + originals + '\n#define DIALOG_CASES '
+                      + ' '.join(f'DIALOG_CASE({a})' for a in sorted(names)) + '\n',
+                      encoding='utf-8')
+    sys.exit(0)
 for p in [source, Path(__file__), root/'.cache/pvz-image.bin', root/'src/native/replacement.h',
           root/'tests/batch_synthetic.h', root/f'tests/{batch}_synthetic_test.cpp',
           *sorted((root/'src/xbox').glob('*.h'))]:
