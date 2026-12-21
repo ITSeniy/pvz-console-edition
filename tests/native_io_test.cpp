@@ -63,6 +63,18 @@ void TestGuestFileDispatch() {
   CHECK(!NeedsXctdHeaderProbe(mem.data(), 0x822D15E4, 4));
 }
 
+void TestLegacySaveNames() {
+  using pvz::io::IsLegacySaveName;
+  for (int i = 0; i <= 91; ++i) {
+    CHECK(IsLegacySaveName("game_" + std::to_string(i) + ".dat"));
+  }
+  for (auto path : {"", "game_.dat", "game_92.dat", "game_100.dat", "game_-1.dat",
+                    "game_00.dat", "game_+1.dat", "game_0a.dat", "Game_0.dat", "game_76.datX",
+                    "../game_0.dat", "game:\\game_0.dat", "pvz_savegame.dat/game_0.dat"}) {
+    CHECK(!IsLegacySaveName(path));
+  }
+}
+
 void TestGuestPakAllocation() {
   pvz::io::GuestPakCache cache;
   unsigned attempts = 0;
@@ -359,6 +371,7 @@ static void TestAdventureResume() {
 int main(int argc, char** argv) {
   TestAdventureResume();
   TestGuestFileDispatch();
+  TestLegacySaveNames();
   TestGuestPakAllocation();
   TestNormalization();
   TestCaseInsensitiveResolver();

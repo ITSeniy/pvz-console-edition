@@ -31,6 +31,7 @@ REXCVAR_DEFINE_BOOL(pvz_native_io,
                     "Use portable native C++23 PAK/VFS/save/profile I/O without XDK storage/file calls");
 
 // Generated guest functions chained or invoked by the native I/O seam.
+REX_EXTERN(__imp__sub_822CAD20);  // DeleteFileA
 REX_EXTERN(__imp__sub_822D13C0);  // Query XCTD compression flag
 REX_EXTERN(__imp__sub_824B2AC8);  // PakInterface::AddPakFile
 REX_EXTERN(__imp__sub_824B2428);  // PakInterface::IsPakLoaded
@@ -69,6 +70,7 @@ REX_EXTERN(sub_824B6338);  // Sexy::Buffer::GetDataPtr()
 REX_EXTERN(sub_824B5F78);  // Sexy::Buffer::GetDataLenBytes()
 REX_EXTERN(sub_824B6F18);  // Sexy::Buffer::WriteBytes(ptr, len)
 REX_EXTERN(sub_821AFD38);  // LawnApp::OnFullLicenseUnlocked()
+REX_EXTERN(sub_822CC298);  // Set last error from NT status
 REX_EXTERN(sub_822C9E48);  // XUserGetSigninState
 
 namespace {
@@ -270,6 +272,25 @@ IoSeamStats SnapshotIoSeamStats() {
 // ---------------------------------------------------------------------------
 // Seam Hooks
 // ---------------------------------------------------------------------------
+
+REX_HOOK_RAW(sub_822CAD20) {
+  // Read one byte past the longest allowed name to reject longer paths.
+  const auto path = ctx.lr == 0x824785B4
+                        ? ReadGuestCString(base, ctx.r3.u32, sizeof("game_91.dat"))
+                        : std::string{};
+  if (!pvz::io::IsLegacySaveName(path)) {
+    __imp__sub_822CAD20(ctx, base);
+    return;
+  }
+  if (rex::cvar::Query<bool>("pvz_input_trace")) {
+    REXLOG_INFO("PvZ legacy erase {} has no device", path);
+  }
+  // Match the failed NtOpenFile branch, including the thread's last error.
+  constexpr uint32_t kStatusNoSuchFile = 0xC000000F;
+  pvz::native::Frame frame(ctx, base, 0x90);
+  pvz::native::Call(ctx, base, sub_822CC298, 0x822CADBC, {kStatusNoSuchFile});
+  ctx.r3.u64 = 0;
+}
 
 REX_HOOK_RAW(sub_822D13C0) {
   if (!pvz::io::NeedsXctdHeaderProbe(base, ctx.lr, ctx.r3.u32)) {
