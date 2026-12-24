@@ -77,7 +77,7 @@ package or a disc image. The program reads them on first launch.
 ## Getting started
 
 1. Download the latest archive from [Releases](../../releases) and unpack it anywhere.
-2. Run `Start.bat`.
+2. Run `Start.bat`. On Linux and macOS, follow the `README` file in the archive instead.
 3. In the system file picker, choose either of the following files.
    - the XBLA package from your Xbox storage (folder `584109FF\000D0000`), or
    - an Xbox 360 disc image (`.iso`) that contains the game.
@@ -122,6 +122,12 @@ is no public relay or matchmaking.
 
 These are the problems we know about in 0.8.0:
 
+- **Linux and macOS versions are test builds.** The Linux and Intel Mac versions have been
+  launched but far from played through. The Apple Silicon version has never been run by the
+  developer. Reports are very welcome, including "it does not start".
+- **Native graphics, sound, files and input are new** and not fully tested on any system. If
+  something is wrong, [switch that part off](#if-graphics-sound-saves-or-controllers-misbehave)
+  and create an issue with a log.
 - **Network play is new.** So far it has been verified between two copies on one computer,
   including lost packets, not between separate computers. An interrupted match cannot be resumed.
   The Steam entry in the network window needs a Steam library that is not included.
@@ -170,18 +176,19 @@ the console releases offered, in one place, on the platforms you play on.
 - [x] Rebindable keyboard shortcuts, with seed packets on the digits and the shovel on `X`
 - [x] Native graphics (Direct3D 12), sound, files and input in place of the console's own
 - [x] Versus and Co-op over a local network or a direct connection
+- [x] First test builds for Linux and macOS
 
 **Next**
 - [ ] Widescreen-friendly UI
 - [ ] PC-style mouse art (cursor, tool icons) instead of console leftovers
 - [ ] Local leaderboard for Survival Endless
 - [ ] Wider controller testing (DualSense, Switch Pro, two pads at once)
+- [ ] Linux and macOS versions tested by more players, above all on Apple Silicon
 - [ ] Network play tested between more computers, with easier internet connections
 
 **Later**
 - [ ] Online leaderboards and mail
 - [ ] Features from other console releases, such as Zombatar from the PS Vita version
-- [ ] macOS and Linux builds
 - [ ] Mobile (Android, iOS) and Nintendo Switch — under consideration, no promises
 - [ ] Release 1.0
 

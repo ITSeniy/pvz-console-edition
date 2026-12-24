@@ -1,7 +1,8 @@
 # Linux test build (x86_64)
 
-This is an experimental native build. It has not been run on Linux by the
-developer yet, so reports of what works and what fails are very useful.
+This is an experimental native build. The developer has launched
+it but is far from having played it through, so reports of what works and what fails
+are very useful.
 It contains no game data: you need your own Xbox 360 copy of the game.
 
 ## Requirements
@@ -25,6 +26,10 @@ If no file picker is available, pass your package or disc image directly:
 ```
 
 ## Reporting a problem
+
+The graphics, sound, file and input code is new. *Options → PC Settings → Compatibility*
+switches each part back to the original code separately, from the next launch. If one
+of them helps, please say which. *Detailed log* on the same page helps to find the cause.
 
 Please attach the log from this folder and say which of these you used:
 keyboard, mouse or controller; X11 or Wayland; and your distribution.
