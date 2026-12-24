@@ -124,6 +124,18 @@ These are the problems we know about in 0.7.0:
   frame rate; if you still see double steps, `--pvz_gamepad_repeat_fix=false` restores
   the old behaviour for comparison.
 
+### If graphics, sound, saves or controllers misbehave
+
+The port replaces four parts of the console code with its own: graphics, sound, files and
+input. *Options → PC Settings → Compatibility* switches each one back to the original
+Xbox 360 code separately; the choice applies on the next launch, and saves work either way.
+If the game does not get as far as the menu, add the matching line to the top of
+`runtime-data\user\pvz.toml`: `pvz_native_render`, `pvz_native_audio`, `pvz_native_io` or
+`pvz_native_input`, followed by ` = false`.
+
+*Detailed log* on the same page records what these parts do, from that moment on. Turn it
+on, repeat the problem, and say in the issue which switch helped.
+
 Found something else? Open an issue and attach the newest file from the `logs` folder.
 
 ## Roadmap

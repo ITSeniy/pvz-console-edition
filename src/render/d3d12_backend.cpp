@@ -25,6 +25,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace pvz::render {
@@ -894,7 +895,7 @@ class D3D12Backend final : public ISeamSink {
 
   void FlushAndWait() {
     if (cmd_open_) {
-      cmd_list_->Close();
+      const HRESULT recorded = cmd_list_->Close();
       cmd_open_ = false;
       ID3D12CommandList* lists[1] = {cmd_list_.Get()};
       queue_->ExecuteCommandLists(1, lists);
@@ -903,6 +904,12 @@ class D3D12Backend final : public ISeamSink {
       if (fence_->GetCompletedValue() < val) {
         fence_->SetEventOnCompletion(val, fence_event_);
         WaitForSingleObject(fence_event_, INFINITE);
+      }
+      // A lost device completes every fence and draws nothing from then on.
+      const HRESULT removed = device_->GetDeviceRemovedReason();
+      if ((FAILED(recorded) || FAILED(removed)) && !std::exchange(device_error_logged_, true)) {
+        REXLOG_ERROR("PvZ layer render: Direct3D 12 stopped drawing (command list {:08X}, device {:08X})",
+                     uint32_t(recorded), uint32_t(removed));
       }
     }
     upload_offset_ = 0;
@@ -1559,6 +1566,7 @@ class D3D12Backend final : public ISeamSink {
   bool inject_error_ = false;
   bool initialized_ = false;
   bool cmd_open_ = false;
+  bool device_error_logged_ = false;
   bool has_presented_frame_ = false;
 
   HMODULE d3dcompiler_lib_ = nullptr;

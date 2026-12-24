@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // T33: Vulkan implementation of ISeamSink with functional parity to the D3D12 backend
@@ -1475,11 +1476,17 @@ class VulkanBackend final : public ISeamSink {
       si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
       si.commandBufferCount = 1;
       si.pCommandBuffers = &cmd_buf_;
+      VkResult submitted;
       {
         auto queue_acq = vk_dev_->AcquireQueue(vk_dev_->queue_family_graphics_compute(), 0);
-        dfn.vkQueueSubmit(queue_acq.queue(), 1, &si, fence_);
+        submitted = dfn.vkQueueSubmit(queue_acq.queue(), 1, &si, fence_);
       }
-      dfn.vkWaitForFences(dev, 1, &fence_, VK_TRUE, UINT64_MAX);
+      const VkResult waited = dfn.vkWaitForFences(dev, 1, &fence_, VK_TRUE, UINT64_MAX);
+      if ((submitted != VK_SUCCESS || waited != VK_SUCCESS) &&
+          !std::exchange(device_error_logged_, true)) {
+        REXLOG_ERROR("PvZ layer render: Vulkan stopped drawing (submit {}, wait {})",
+                     int(submitted), int(waited));
+      }
       pfn_reset_cmd_buf_(cmd_buf_, 0);
     }
     ring_offset_ = 0;
@@ -1663,6 +1670,7 @@ class VulkanBackend final : public ISeamSink {
   bool inject_error_ = false;
   bool initialized_ = false;
   bool cmd_open_ = false;
+  bool device_error_logged_ = false;
   bool has_presented_frame_ = false;
   bool bc_supported_ = false;
   VkFormat depth_format_ = VK_FORMAT_D24_UNORM_S8_UINT;

@@ -6,6 +6,7 @@
 #include "io/guest_file_compat.h"
 #include "io/guest_pak_slice.h"
 #include "io/save_storage.h"
+#include "native_log.h"
 #include "net/net_input_bridge.h"
 #include "native/guest_call.h"
 
@@ -21,6 +22,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -305,6 +307,19 @@ REX_HOOK_RAW(sub_822D13C0) {
   ctx.r3.u64 = 2;
 }
 
+// The game retries absent optional files, so name each only once. Images are
+// probed by extension and folder, thousands of misses per launch that mean
+// nothing one by one; the summary counts them.
+static void LogMissing(const std::string& path) {
+  if (!pvz::layers::Detailed()) return;
+  for (std::string_view extension : {".ptx", ".png", ".jpg", ".gif"})
+    if (path.ends_with(extension)) return;
+  static std::mutex mutex;
+  static std::unordered_set<std::string> seen;
+  std::lock_guard lock(mutex);
+  if (seen.insert(path).second) PVZ_LAYER_DETAIL("io", "not found: '{}'", path);
+}
+
 // PakInterface::AddPakFile(PakInterface*, std::string* path, PakCollection*)
 REX_HOOK_RAW(sub_824B2AC8) {
   if (!REXCVAR_GET(pvz_native_io)) {
@@ -316,14 +331,14 @@ REX_HOOK_RAW(sub_824B2AC8) {
   const uint32_t pak_collection = ctx.r5.u32;
   const auto resolved = pvz::io::AssetVfs::Global().ResolveGameFile(pak_name);
   if (!resolved) {
-    REXLOG_WARN("PvZ native PAK missing: {}", pak_name);
+    REXLOG_WARN("PvZ layer io: PAK missing: {}", pak_name);
     ctx.r3.u64 = 0;
     return;
   }
 
   std::string error;
   if (!pvz::io::AssetVfs::Global().Paks().Mount(*resolved, &error)) {
-    REXLOG_ERROR("PvZ native PAK mount failed ({}): {}", resolved->string(), error);
+    REXLOG_ERROR("PvZ layer io: PAK mount failed ({}): {}", resolved->string(), error);
     ctx.r3.u64 = 0;
     return;
   }
@@ -337,6 +352,7 @@ REX_HOOK_RAW(sub_824B2AC8) {
     g_native_pak_collections.insert(pak_collection);
   }
   g_stats.pak_mounts.fetch_add(1, std::memory_order_relaxed);
+  PVZ_LAYER_DETAIL("io", "mounted {}", pak_name);
   g_stats.xdk_bypasses.fetch_add(1, std::memory_order_relaxed);
   ctx.r3.u64 = 1;
 }
@@ -438,6 +454,7 @@ REX_HOOK_RAW(pvz_io_readfile_next) {
 
   if (out_data_ptr) pvz::guest::Write(base, out_data_ptr, 0u);
   if (out_size_ptr) pvz::guest::Write(base, out_size_ptr, 0u);
+  LogMissing(path);
   g_stats.pak_read_file_misses.fetch_add(1, std::memory_order_relaxed);
   ctx.r3.u64 = 0;
 }
@@ -471,6 +488,7 @@ REX_HOOK_RAW(sub_824B2BD0) {
     return;
   }
 
+  LogMissing(path);
   g_stats.pak_fopen_misses.fetch_add(1, std::memory_order_relaxed);
   ctx.r3.u64 = 0;
 }
@@ -651,9 +669,18 @@ REX_HOOK_RAW(sub_82497150) {
   g_stats.xdk_bypasses.fetch_add(1, std::memory_order_relaxed);
 }
 
+// Both sides of a network game must finish storage calls on the same step. The
+// original ones wait for the system's device picker and overlapped results, so a
+// session uses the native ones even with the layer off (as the input layer does).
+// Both read and write the same files.
+static bool UseNativeStorage() {
+  return REXCVAR_GET(pvz_native_io) || pvz::net::IsSessionActive() ||
+         pvz::net::IsClientProfileOverridden();
+}
+
 // StorageManager::SelectDevice(StorageManager*, int playerIdx, int minBytes)
 REX_HOOK_RAW(sub_82170B80) {
-  if (!REXCVAR_GET(pvz_native_io)) {
+  if (!UseNativeStorage()) {
     __imp__sub_82170B80(ctx, base);
     return;
   }
@@ -671,7 +698,7 @@ REX_HOOK_RAW(sub_82170B80) {
 
 // StorageManager::Save(StorageManager*)
 REX_HOOK_RAW(sub_8216FDA0) {
-  if (!REXCVAR_GET(pvz_native_io) && !pvz::net::IsClientProfileOverridden()) {
+  if (!UseNativeStorage()) {
     __imp__sub_8216FDA0(ctx, base);
     return;
   }
@@ -726,10 +753,12 @@ REX_HOOK_RAW(sub_8216FDA0) {
   g_stats.save_writes.fetch_add(1, std::memory_order_relaxed);
   g_stats.xdk_bypasses.fetch_add(1, std::memory_order_relaxed);
   if (!ok) {
+    REXLOG_ERROR("PvZ layer io: could not write save '{}' ({} B)", save_file_name, payload_bytes);
     pvz::guest::Write(base, mgr + 3164, 2u);
     ctx.r3.u64 = 0;
     return;
   }
+  PVZ_LAYER_DETAIL("io", "saved '{}' ({} B)", save_file_name, payload_bytes);
   if (rex::cvar::Query<bool>("pvz_input_trace")) {
     const auto s = pvz::io::SnapshotIoSeamStats();
     REXLOG_INFO("PvZ native I/O save write '{}' ok ({} B, xdk_bypasses={})",
@@ -740,7 +769,7 @@ REX_HOOK_RAW(sub_8216FDA0) {
 
 // StorageManager::Load(StorageManager*)
 REX_HOOK_RAW(sub_821706E0) {
-  if (!REXCVAR_GET(pvz_native_io)) {
+  if (!UseNativeStorage()) {
     __imp__sub_821706E0(ctx, base);
     return;
   }
@@ -765,10 +794,18 @@ REX_HOOK_RAW(sub_821706E0) {
         (status == pvz::io::SaveLoadStatus::kNotFound) ? 1u
         : (status == pvz::io::SaveLoadStatus::kCorrupt) ? 3u
                                                         : 2u;
+    // The game probes for saves that need not exist.
+    if (status == pvz::io::SaveLoadStatus::kNotFound)
+      PVZ_LAYER_DETAIL("io", "no save '{}'", save_file_name);
+    else
+      REXLOG_ERROR("PvZ layer io: could not read save '{}' ({})", save_file_name,
+                   status == pvz::io::SaveLoadStatus::kCorrupt ? "damaged" : "read error");
     pvz::guest::Write(base, mgr + 3164, code);
     ctx.r3.u64 = 0;
     return;
   }
+
+  PVZ_LAYER_DETAIL("io", "loaded '{}' ({} B)", save_file_name, payload.size());
 
   const uint32_t load_buf = pvz::guest::Read(base, mgr + 3096);
   if (!load_buf) {
@@ -796,7 +833,7 @@ REX_HOOK_RAW(sub_821706E0) {
 
 // StorageManager::Delete(StorageManager*)
 REX_HOOK_RAW(sub_82170C68) {
-  if (!REXCVAR_GET(pvz_native_io) && !pvz::net::IsClientProfileOverridden()) {
+  if (!UseNativeStorage()) {
     __imp__sub_82170C68(ctx, base);
     return;
   }
@@ -815,19 +852,21 @@ REX_HOOK_RAW(sub_82170C68) {
     return;
   }
   if (!storage.DeleteSaveGame(save_file_name, /*delete_container=*/false)) {
+    REXLOG_ERROR("PvZ layer io: could not delete save '{}'", save_file_name);
     pvz::guest::Write(base, mgr + 3164, 2u);
     ctx.r3.u64 = 0;
     return;
   }
   pvz::guest::Write(base, mgr + 3164, 0u);
   g_stats.save_deletes.fetch_add(1, std::memory_order_relaxed);
+  PVZ_LAYER_DETAIL("io", "deleted '{}'", save_file_name);
   g_stats.xdk_bypasses.fetch_add(1, std::memory_order_relaxed);
   ctx.r3.u64 = 1;
 }
 
 // XUserReadProfileSettings(titleId, userIdx, numIds, ids*, cbResults*, results*, overlapped*)
 REX_HOOK_RAW(sub_82657790) {
-  if (!REXCVAR_GET(pvz_native_io) && !pvz::net::IsClientProfileOverridden()) {
+  if (!UseNativeStorage()) {
     __imp__sub_82657790(ctx, base);
     return;
   }
@@ -894,7 +933,7 @@ REX_HOOK_RAW(sub_82657790) {
 
 // XUserWriteProfileSettings(userIdx, numSettings, settings*, overlapped*)
 REX_HOOK_RAW(sub_826577F8) {
-  if (!REXCVAR_GET(pvz_native_io) && !pvz::net::IsClientProfileOverridden()) {
+  if (!UseNativeStorage()) {
     __imp__sub_826577F8(ctx, base);
     return;
   }
@@ -927,11 +966,12 @@ REX_HOOK_RAW(sub_826577F8) {
     constexpr uint32_t write_fault = 29;
     CompleteProfileIo(overlapped_ptr, write_fault);
     ctx.r3.u64 = overlapped_ptr ? kErrorIoPending : write_fault;
-    REXLOG_ERROR("PvZ profile write failed, settings={}", num_settings);
+    REXLOG_ERROR("PvZ layer io: could not write the profile ({} settings)", num_settings);
     return;
   }
 
   g_stats.profile_writes.fetch_add(1, std::memory_order_relaxed);
+  PVZ_LAYER_DETAIL("io", "profile written ({} settings)", num_settings);
   g_stats.xdk_bypasses.fetch_add(1, std::memory_order_relaxed);
   if (rex::cvar::Query<bool>("pvz_input_trace")) {
     const auto s = pvz::io::SnapshotIoSeamStats();

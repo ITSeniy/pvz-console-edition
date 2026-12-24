@@ -4,6 +4,7 @@
 #include "diagnostic_policy.h"
 #include "render_trace.h"
 #include "guest_memory.h"
+#include "native_log.h"
 #include "portable_hash.h"
 #include "render/native_renderer.h"
 #include "render/xenos_common.h"
@@ -889,6 +890,7 @@ uint64_t EnsureLiveRt(pvz::render::ISeamSink* sink, uint8_t* b, uint32_t ptr, Rt
     desc.msaa = spec.msaa;
     desc.edram_base = spec.edram_base;
     sink->OnRtCreate(desc);
+    pvz::layers::render.surfaces.fetch_add(1, std::memory_order_relaxed);
   }
   return spec.live_id;
 }
@@ -1145,6 +1147,7 @@ void LiveDraw(const PPCContext& c, uint8_t* b, bool from_vb) {
     cmd.vp_maxz = pvz::render::ReadBEF32(vp + 20);
   }
   sink->OnDraw(cmd);
+  pvz::layers::render.draws.fetch_add(1, std::memory_order_relaxed);
 }
 
 void LiveResolve(const PPCContext& c, uint8_t* b) {
@@ -1182,6 +1185,7 @@ void LiveResolve(const PPCContext& c, uint8_t* b) {
     cmd.clear_surface_id = EnsureLiveRt(sink, b, clear_surf_ptr, RtSpec::Role::ColorSurface);
   }
   sink->OnResolve(cmd);
+  pvz::layers::render.resolves.fetch_add(1, std::memory_order_relaxed);
 }
 
 void LivePresent(uint8_t* b, uint32_t present_tex) {
@@ -1189,6 +1193,7 @@ void LivePresent(uint8_t* b, uint32_t present_tex) {
   if (!sink || !present_tex) return;
   const uint64_t src_id = EnsureLiveRt(sink, b, present_tex, RtSpec::Role::ResolveTexture);
   sink->OnPresent({src_id, drawn_step.load()});
+  pvz::layers::render.frames.fetch_add(1, std::memory_order_relaxed);
 }
 
 void LiveRtDestroy(uint32_t ptr) {

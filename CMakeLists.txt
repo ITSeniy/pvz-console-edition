@@ -95,6 +95,7 @@ set(PVZ_SOURCES
     src/achievement_ui.cpp
     src/key_bindings.cpp
     src/render_scale.cpp
+    src/native_layers.cpp
     src/pc_menus.cpp
     src/game_edition.cpp
     src/controller_assets.cpp

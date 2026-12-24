@@ -18,6 +18,7 @@
 #include "audio/ogg_decoder.h"
 #include "audio/xm_decoder.h"
 #include "audio/xma_decoder.h"
+#include "native_log.h"
 
 REXCVAR_DECLARE(bool, pvz_audio_trace);
 
@@ -65,6 +66,13 @@ void SDLCALL AudioStreamCallback(void* userdata, SDL_AudioStream* stream,
 
   backend->callback_buf.resize(frames * 2u);
   backend->mixer.MixFrames(backend->callback_buf.data(), frames);
+  auto& counters = pvz::layers::audio;
+  counters.mixed_frames.fetch_add(frames, std::memory_order_relaxed);
+  if (pvz::layers::Detailed()) {
+    float peak = counters.peak.load(std::memory_order_relaxed);
+    for (float s : backend->callback_buf) peak = std::max(peak, std::abs(s));
+    counters.peak.store(peak, std::memory_order_relaxed);
+  }
 
   if (REXCVAR_GET(pvz_audio_trace)) {
     for (float s : backend->callback_buf) {
@@ -579,7 +587,7 @@ void NativeAudioEngine::Initialize() {
   if (b.initialized) return;
 
   if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-    REXLOG_WARN("PvZ NativeAudio: SDL_InitSubSystem(AUDIO) failed: {}", SDL_GetError());
+    REXLOG_WARN("PvZ layer audio: SDL_InitSubSystem(AUDIO) failed: {}", SDL_GetError());
     return;
   }
   b.sdl_audio_opened = true;
@@ -592,7 +600,7 @@ void NativeAudioEngine::Initialize() {
   b.stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec,
                                          AudioStreamCallback, &b);
   if (!b.stream || !SDL_ResumeAudioStreamDevice(b.stream)) {
-    REXLOG_WARN("PvZ NativeAudio: unable to start SDL stream: {}", SDL_GetError());
+    REXLOG_WARN("PvZ layer audio: unable to start SDL stream: {}", SDL_GetError());
     if (b.stream) SDL_DestroyAudioStream(b.stream);
     b.stream = nullptr;
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
@@ -637,11 +645,14 @@ bool NativeAudioEngine::LoadSound(uint32_t sound_id, const std::string& resolved
     ok = DecodeWavOrXma(mem, data, size, pcm);
   }
   if (!ok) {
-    REXLOG_WARN("PvZ NativeAudio: failed to decode SFX id={} file='{}' size={}",
+    pvz::layers::audio.failures.fetch_add(1, std::memory_order_relaxed);
+    REXLOG_WARN("PvZ layer audio: failed to decode SFX id={} file='{}' size={}",
                 sound_id, resolved_name, size);
     return false;
   }
   GetBackend().mixer.SetSoundAsset(sound_id, std::move(pcm));
+  pvz::layers::audio.sounds.fetch_add(1, std::memory_order_relaxed);
+  PVZ_LAYER_DETAIL("audio", "sound {} '{}' loaded ({} B)", sound_id, resolved_name, size);
   return true;
 }
 
@@ -697,8 +708,12 @@ bool NativeAudioEngine::LoadMusic(int32_t song_id, const std::string& resolved_n
                                   const uint8_t* data, size_t size) {
   const bool ok = GetBackend().mixer.LoadMusicBytes(song_id, data, size);
   if (!ok) {
-    REXLOG_WARN("PvZ NativeAudio: failed to load music id={} file='{}' size={}",
+    pvz::layers::audio.failures.fetch_add(1, std::memory_order_relaxed);
+    REXLOG_WARN("PvZ layer audio: failed to load music id={} file='{}' size={}",
                 song_id, resolved_name, size);
+  } else {
+    pvz::layers::audio.songs.fetch_add(1, std::memory_order_relaxed);
+    PVZ_LAYER_DETAIL("audio", "song {} '{}' loaded ({} B)", song_id, resolved_name, size);
   }
   return ok;
 }
@@ -708,10 +723,12 @@ void NativeAudioEngine::UnloadMusic(int32_t song_id) {
 }
 
 void NativeAudioEngine::PlayMusic(int32_t song_id, int32_t offset, bool no_loop, bool keep_volume) {
+  PVZ_LAYER_DETAIL("audio", "play song {} from {}", song_id, offset);
   GetBackend().mixer.PlayMusic(song_id, offset, no_loop, keep_volume);
 }
 
 void NativeAudioEngine::StopMusic(int32_t song_id) {
+  PVZ_LAYER_DETAIL("audio", "stop song {}", song_id);
   GetBackend().mixer.StopMusic(song_id);
 }
 

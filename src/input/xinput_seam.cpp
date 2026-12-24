@@ -1,5 +1,7 @@
 #include "input/xinput_seam.h"
+#include "native_log.h"
 
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <fstream>
@@ -54,6 +56,16 @@ AtomicAudit g_audit;
 std::mutex g_trace_mutex;
 std::ofstream g_trace_file;
 bool g_trace_opened = false;
+
+// Pad arrivals and losses as the game sees them, through either path.
+void NotePad(uint32_t user, uint32_t result) {
+  static std::array<std::atomic<uint32_t>, 4> last{
+      kErrorDeviceNotConnected, kErrorDeviceNotConnected, kErrorDeviceNotConnected, kErrorDeviceNotConnected};
+  if (user >= last.size() || last[user].exchange(result, std::memory_order_relaxed) == result) return;
+  if (result == kErrorSuccess) REXLOG_INFO("PvZ layer input: player {} connected", user + 1);
+  else if (result == kErrorDeviceNotConnected) REXLOG_INFO("PvZ layer input: player {} disconnected", user + 1);
+  else REXLOG_WARN("PvZ layer input: player {} read failed ({})", user + 1, result);
+}
 
 void LogAuditOnExit() {
   if (!REXCVAR_GET(pvz_input_audit)) return;
@@ -188,6 +200,7 @@ REX_HOOK_RAW(sub_822CB588) {
     __imp__sub_822CB588(ctx, base);
     WriteTraceLine("XInputGetState", false, user, ctx.r3.u32);
   }
+  NotePad(user, ctx.r3.u32);
   static std::atomic<uint64_t> audit_tick{0};
   if (REXCVAR_GET(pvz_input_audit) && (++audit_tick % 500u) == 0u) {
     LogAuditOnExit();

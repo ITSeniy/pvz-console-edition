@@ -16,6 +16,7 @@
 #include "game_settings.h"
 #include "key_bindings.h"
 #include "render_scale.h"
+#include "native_layers.h"
 #include "native/diagnostic_policy.h"
 #include "achievement_notifications.h"
 #include <rex/ui/overlay/achievement_notification.h>
@@ -111,6 +112,7 @@ class PvzApp : public rex::ReXApp {
   bool OnWindowCloseRequested() override {
     // The SDK may exit directly from OnClosing without calling OnShutdown.
     StopPackageWork();
+    pvz::layers::StopLog();
     return true;
   }
   void OnMouseMove(rex::ui::MouseEvent& event) override { CapturePointer(event); }
@@ -146,6 +148,7 @@ class PvzApp : public rex::ReXApp {
     if (pvz::audio::IsNativeAudioEnabled()) {
       pvz::audio::NativeAudioEngine::Instance().Initialize();
     }
+    pvz::layers::StartLog();
 #ifdef _WIN32
     pvz::net::SetLobbyWindow(window()->GetNativeWindowHandle());
 #endif
@@ -277,6 +280,7 @@ class PvzApp : public rex::ReXApp {
 #endif
     pvz::net::StopLobby();
     pvz::net::Shutdown();
+    pvz::layers::StopLog();
     pvz::io::ShutdownIoSeam();
     pvz::StopHitchProfiler();
     pvz::SetHostSettingsCallback({});
