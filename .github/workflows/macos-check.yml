@@ -19,7 +19,7 @@ jobs:
       matrix:
         include:
           - { name: Apple Silicon, runner: macos-15, arch: arm64 }
-          - { name: Intel, runner: macos-15-intel, arch: amd64 }
+          - { name: Intel, runner: macos-15-intel, arch: amd64, skip_vulkan: 1 }
           - { name: Apple Silicon from Intel (compile only), runner: macos-15-intel, arch: arm64 }
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
@@ -27,6 +27,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: command -v ninja || brew install ninja
-      - run: ./build-macos.sh check
+      # The Intel runner's virtual GPU driver aborts in newArgumentEncoder, which
+      # MoltenVK calls while starting. Real Macs must pass this test.
+      - run: |
+          if [ -n "$SKIP_VULKAN" ]; then export PVZ_SKIP_VULKAN_TEST=1; fi
+          ./build-macos.sh check
         env:
           PVZ_ARCH: ${{ matrix.arch }}
+          SKIP_VULKAN: ${{ matrix.skip_vulkan }}

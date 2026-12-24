@@ -10,6 +10,7 @@ add_executable(macos_vulkan_test tests/macos_vulkan_test.cpp)
 target_link_libraries(macos_vulkan_test PRIVATE Vulkan::Headers rex::vulkan-loader)
 add_test(NAME macos_vulkan COMMAND macos_vulkan_test)
 set_tests_properties(macos_vulkan PROPERTIES
+    SKIP_RETURN_CODE 77
     ENVIRONMENT "VK_DRIVER_FILES=${REXGLUE_MOLTENVK_ICD}")
 
 add_test(NAME macos_steam_lobby COMMAND net_steam_test +connect_lobby 109775241001234567)

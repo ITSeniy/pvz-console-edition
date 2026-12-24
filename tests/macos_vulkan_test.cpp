@@ -2,6 +2,7 @@
 #include <vulkan/vulkan.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 static bool CheckGraphicsQueue(VkPhysicalDevice gpu) {
@@ -43,6 +44,7 @@ static bool CheckGraphicsQueue(VkPhysicalDevice gpu) {
 }
 
 int main() {
+  if (std::getenv("PVZ_SKIP_VULKAN_TEST")) return 77;
   VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
   app.apiVersion = VK_API_VERSION_1_1;
   const char* extension = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
