@@ -3921,6 +3921,20 @@ REX_HOOK_RAW(sub_824A6890) {
     PVZ_TRACE("PvZ pad button {} user {} ignored: menu belongs to player 1", ctx.r4.u32, ctx.r5.u32);
     return;
   }
+  // Crazy Dave can talk while SeedChooser is already the top root widget.
+  // His dialog belongs to Board: the chooser would swallow A (issue #7).
+  if (pvz::LocalPlayersActive() && ctx.r4.u32 == 6 && top && Read(base, top) == kSeedChooser) {
+    const auto board = FindRootWidget(ctx.r3.u32, kBoard, base, true);
+    const auto app = board ? BoardApp(base, board) : 0;
+    if (app && GameMode(base, app) == kModeAdventure && GameScene(base, app) == kSceneLevelIntro &&
+        int32_t(Read(base, app + 0xA24)) != -1 && !BoardPaused(base, board)) {
+      const auto user = ctx.r5.u32;
+      const auto message = int32_t(Read(base, app + 0xA24));
+      GuestCall(ctx, base, sub_8214CDC0, board);
+      PVZ_TRACE("PvZ Dave pad user {} message {} -> {}", user, message, int32_t(Read(base, app + 0xA24)));
+      return;
+    }
+  }
   if (pvz::LocalPlayersActive() && top && Read(base, top) == kSeedChooser) {
     // Co-op shares a chooser but keeps a cursor and bank per signed-in user.
     // Mouse focus on a child button must not swallow the other player's pad.
