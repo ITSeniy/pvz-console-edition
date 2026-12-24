@@ -8,6 +8,11 @@ project(pvz-console-edition VERSION 0.8.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Xcode 16's libc++ still gates std::jthread and std::stop_token.
+if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 17)
+    add_compile_definitions(_LIBCPP_ENABLE_EXPERIMENTAL)
+endif()
+
 # Keep the generated guest symbols and internal target name stable.
 set(REXGLUE_HOST_TARGET pvz)
 include(cmake/rexglue.cmake)
@@ -186,7 +191,26 @@ if(WIN32)
 else()
     add_executable(pvz ${PVZ_SOURCES})
 endif()
-set_target_properties(pvz PROPERTIES OUTPUT_NAME "pvz-console-edition")
+if(APPLE)
+    set(pvz_app_name "Plants vs. Zombies - Console Edition")
+    set(pvz_icon "${CMAKE_CURRENT_BINARY_DIR}/PvZ.icns")
+    add_custom_command(OUTPUT "${pvz_icon}"
+        COMMAND "${CMAKE_COMMAND}" "-Dinput=${CMAKE_CURRENT_SOURCE_DIR}/metadata/icons/game.png"
+            "-Doutput=${pvz_icon}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/macos-icon.cmake"
+        DEPENDS metadata/icons/game.png cmake/macos-icon.cmake VERBATIM)
+    set_source_files_properties("${pvz_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    target_sources(pvz PRIVATE "${pvz_icon}")
+    set_target_properties(pvz PROPERTIES
+        MACOSX_BUNDLE TRUE
+        OUTPUT_NAME "${pvz_app_name}"
+        MACOSX_BUNDLE_BUNDLE_NAME "${pvz_app_name}"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.itseniy.pvz-console-edition"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_ICON_FILE PvZ.icns)
+else()
+    set_target_properties(pvz PROPERTIES OUTPUT_NAME "pvz-console-edition")
+endif()
 # The SDK builds its runtime with SSE4.1, but adds that flag only for GNU-style
 # compilers; clang-cl would otherwise emulate SSSE3/SSE4.1 vector operations
 # in the recompiled code through SSE2. RelWithDebInfo also limits inlining
@@ -426,7 +450,8 @@ if(BUILD_TESTING)
     target_link_libraries(bridge_mnk_test PRIVATE rex::runtime)
     rexglue_apply_target_settings(bridge_mnk_test)
     # Register the same bridge switch without linking gameplay hooks.
-    target_sources(bridge_mnk_test PRIVATE tests/bridge_mnk_cvars.cpp src/key_bindings.cpp src/render_scale.cpp)
+    target_sources(bridge_mnk_test PRIVATE tests/bridge_mnk_cvars.cpp src/key_bindings.cpp
+        src/render_scale.cpp src/render/xenos_common.cpp)
     add_test(NAME bridge_mnk COMMAND bridge_mnk_test)
     add_executable(game_edition_test tests/game_edition_test.cpp src/game_edition.cpp)
     target_include_directories(game_edition_test PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
@@ -471,4 +496,9 @@ if(WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             $<TARGET_RUNTIME_DLLS:pvz_inspect> $<TARGET_FILE_DIR:pvz_inspect>
         COMMAND_EXPAND_LISTS)
+endif()
+
+# The packaged macOS SDK provides the loader and its matching MoltenVK manifest.
+if(APPLE AND BUILD_TESTING AND TARGET rex::vulkan-loader)
+    include(cmake/macos-check.cmake)
 endif()

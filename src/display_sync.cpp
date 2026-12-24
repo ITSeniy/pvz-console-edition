@@ -6,7 +6,7 @@
 #include <chrono>
 #include <mutex>
 #include <vector>
-REXCVAR_DEFINE_BOOL(pvz_present_trace, false, "Diagnostics", "Log DXGI present cadence every two seconds");
+REXCVAR_DEFINE_BOOL(pvz_present_trace, false, "Diagnostics", "Log present cadence every two seconds (guest frames on macOS)");
 namespace { std::atomic<uint32_t> guest_frames{0}; }
 #ifdef _WIN32
 #include <rex/ui/d3d12/d3d12_provider.h>
@@ -320,6 +320,34 @@ void pvz::NoteGuestFrame() {
   const uint32_t frame = guest_frames.fetch_add(1, std::memory_order_relaxed) + 1;
 #ifdef _WIN32
   if (REXCVAR_GET(pvz_present_trace)) ready_qpc[frame % 256].store(frame_ready_qpc, std::memory_order_relaxed);
+#elif defined(__APPLE__)
+  // Measure completed guest frames, excluding extra repaints by the SDK's UI thread.
+  using Clock = std::chrono::steady_clock;
+  static thread_local Clock::time_point previous{};
+  static thread_local std::vector<double> intervals;
+  static thread_local double elapsed_ms = 0;
+  if (!REXCVAR_GET(pvz_present_trace)) {
+    previous = {};
+    intervals.clear();
+    elapsed_ms = 0;
+    return;
+  }
+  const auto now = Clock::now();
+  if (previous != Clock::time_point{}) {
+    const double ms = std::chrono::duration<double, std::milli>(now - previous).count();
+    intervals.push_back(ms);
+    elapsed_ms += ms;
+    if (elapsed_ms >= 2000) {
+      std::sort(intervals.begin(), intervals.end());
+      const size_t count = intervals.size();
+      REXLOG_INFO("PvZ guest frames: {} in {:.1f} ms, {:.2f} FPS, p50 {:.2f} ms, p95 {:.2f} ms, max {:.2f} ms",
+          count, elapsed_ms, 1000 * count / elapsed_ms, intervals[(count - 1) / 2],
+          intervals[count - 1 - count / 20], intervals.back());
+      intervals.clear();
+      elapsed_ms = 0;
+    }
+  }
+  previous = now;
 #endif
 }
 void pvz::RemoveDisplaySync() {

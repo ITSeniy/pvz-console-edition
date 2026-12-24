@@ -294,6 +294,10 @@ int main() {
           "ParseResolutionString rejects non-WxH");
     Check(ParseRenderScaleValue("1.5", ps) && std::abs(ps - 1.5) < 1e-9,
           "ParseRenderScaleValue accepts fractional 1.5");
+    Check(ParseRenderScaleValue(" 2.5e-1\t", ps) && ps == 0.25, "Scale exponent and whitespace");
+    for (const char* invalid : {"+1", "1,5", "1.5x", "nan", "inf", "1e", "0x1p0", "8.01"}) {
+      Check(!ParseRenderScaleValue(invalid, ps) && ps == 0.25, "Invalid scale preserves output");
+    }
     Check(!ParseRenderScaleValue("0.1", ps) && !ParseRenderScaleValue("auto", ps),
           "ParseRenderScaleValue rejects out-of-range/non-numeric");
   }

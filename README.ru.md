@@ -189,8 +189,50 @@
 
 ## Сборка из исходников
 
+### macOS (экспериментальная сборка)
+
+Нужны Xcode Command Line Tools с компилятором C++23, CMake 3.25+, Ninja
+и видеокарта с поддержкой Metal. Для импорта нужен Python 3.9+.
+Скрипт выберет SDK для Intel или Apple Silicon, сверит контрольную сумму
+архива с `sdk.lock.json` и распакует его в `tools/rexglue-sdk/`.
+
+```sh
+./build-macos.sh check
+./build-macos.sh build "/путь/к/своему/пакету-XBLA-или-образу.iso"
+./build-macos.sh run
+```
+
+Для `check` игровые файлы не нужны. Скрипт компилирует код рендера Vulkan,
+повторов и импорта, запускает тесты и проверяет графическую очередь MoltenVK.
+После импорта для повторной сборки из `assets/` достаточно `./build-macos.sh build`.
+По умолчанию скрипт собирает и запускает Release. Приложение
+`Plants vs. Zombies - Console Edition.app` можно открыть и через Finder из
+`out/build/mac-<архитектура>-release/`. Оставьте его в этом каталоге,
+чтобы оно нашло `assets/`, сохранения в `runtime-data/user/` и логи в `logs/`.
+Для отладки используйте `PVZ_BUILD_TYPE=debug ./build-macos.sh build`
+и `PVZ_BUILD_TYPE=debug ./build-macos.sh run`.
+Флаг `--pvz_present_trace=true` раз в две секунды записывает в лог FPS игры,
+медиану, 95-й процентиль и максимальное время между кадрами.
+При импорте XBLA скрипт не подтверждает за вас владение полной версией.
+Управление мышью включено по умолчанию. Если заставка тормозит, её можно
+пропустить командой `./build-macos.sh run --pvz_skip_intro=true`.
+
+Для перехода на весь экран выберите **Help & Options → PC Settings → Video → Display**.
+Игра остаётся на текущем рабочем столе macOS, чтобы при переключении
+не пропадала картинка. Зелёная кнопка увеличивает окно. Для проверки
+с отдельным рабочим столом используйте `SDL_VIDEO_MAC_FULLSCREEN_SPACES=1 ./build-macos.sh run`.
+
+Сценарий [macos_display.csv](tests/replays/macos_display.csv) сравнивает
+VSync в окне и на весь экран на первом уровне. Для воспроизведения укажите
+новый каталог в `--user_data_root` и передайте игре `--pvz_skip_intro=true`,
+`--pvz_vsync=false`, `--pvz_present_trace=true` и
+`--pvz_input_replay="$PWD/tests/replays/macos_display.csv"`. Дождитесь
+`PvZ replay completed` в логе и закройте игру.
+
+### Windows
+
 Нужны Windows x64, Visual Studio 2022+ с C++, Clang/LLVM, CMake, Ninja и Python 3.10+.
-Код игры генерируется из вашей копии игры, поэтому без неё репозиторий не собрать.
+Для генерации кода и сборки игры нужна ваша копия игры.
 
 ```powershell
 .\setup.ps1 -Build -Package 'C:\путь\к\584109FF\000D0000\<пакет>'

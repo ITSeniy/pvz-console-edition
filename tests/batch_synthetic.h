@@ -65,18 +65,22 @@ struct Sparse {
       !VirtualAlloc(b+0x82000000,0x20000,MEM_COMMIT,PAGE_READWRITE))throw std::bad_alloc();}
   ~Sparse(){if(b)VirtualFree(b,0,MEM_RELEASE);}
 #else
-  uint8_t* b=nullptr;
-  Sparse(){
-    void* p=mmap(nullptr,0x83000000ULL,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE,-1,0);
-    if(p==MAP_FAILED)throw std::bad_alloc();
-    b=static_cast<uint8_t*>(p);
-    if(mprotect(b,0x8000,PROT_READ|PROT_WRITE)!=0||
-       mprotect(b+0x82000000,0x20000,PROT_READ|PROT_WRITE)!=0){
-      munmap(b,0x83000000ULL);b=nullptr;throw std::bad_alloc();
+  static constexpr size_t size = 0x83000000ULL;
+  uint8_t* b;
+  Sparse() {
+    void* mapping = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (mapping == MAP_FAILED) throw std::bad_alloc();
+    b = static_cast<uint8_t*>(mapping);
+    if (mprotect(b, 0x8000, PROT_READ | PROT_WRITE) ||
+        mprotect(b + 0x82000000, 0x20000, PROT_READ | PROT_WRITE)) {
+      munmap(b, size);
+      throw std::bad_alloc();
     }
   }
-  ~Sparse(){if(b)munmap(b,0x83000000ULL);}
+  ~Sparse() { munmap(b, size); }
 #endif
+  Sparse(const Sparse&) = delete;
+  Sparse& operator=(const Sparse&) = delete;
 };
 std::vector<uint8_t> constants;
 template<class Outputs,class Resolve,class Native,class Original>

@@ -17,6 +17,13 @@
 #include <map>
 #ifdef _WIN32
 #include <Windows.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
+static uint64_t GetCurrentThreadId() {
+  uint64_t id = 0;
+  pthread_threadid_np(nullptr, &id);
+  return id;
+}
 #else
 #include <sys/syscall.h>
 #include <unistd.h>

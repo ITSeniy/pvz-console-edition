@@ -14,7 +14,7 @@ enum class ReplayAction {
   WaitShop, WaitAlmanac, WaitChooser, WaitChallenge, WaitIdle,
   ModePc, ModeConsole, PadPress, PadNeutral, PadDrift,
   Controller, ControllerLeft, ControllerRight, Controller2, ControllerLeft2, ControllerRight2, FixtureLevel, FixtureAward,
-  FixtureMode, FixtureHeavySun, FixtureSlotSeed, FixtureGardenCoin, FixtureCoin, Capture, TwistMatch, BeghouledMatch, FixtureVsync, BatchBegin, BatchEnd,
+  FixtureMode, FixtureHeavySun, FixtureSlotSeed, FixtureGardenCoin, FixtureCoin, Capture, TwistMatch, BeghouledMatch, FixtureVsync, FixtureFullscreen, BatchBegin, BatchEnd,
   KeyDown, KeyUp
 };
 enum class ReplayGroup { Mouse, Wait, Mode, PadActivity, Controller, Fixture, Batch };
@@ -62,6 +62,7 @@ inline constexpr ReplayActionInfo kReplayActions[] = {
   {"capture", ReplayAction::Capture, ReplayGroup::Fixture},
   {"click_twist_match", ReplayAction::TwistMatch, ReplayGroup::Fixture},
   {"swipe_beghouled_match", ReplayAction::BeghouledMatch, ReplayGroup::Fixture},
+  {"fixture_fullscreen", ReplayAction::FixtureFullscreen, ReplayGroup::Fixture},
   {"fixture_vsync", ReplayAction::FixtureVsync, ReplayGroup::Fixture},
   {"batch_begin", ReplayAction::BatchBegin, ReplayGroup::Batch},
   {"batch_end", ReplayAction::BatchEnd, ReplayGroup::Batch},
@@ -87,7 +88,7 @@ inline bool ParseReplayRow(std::string line, ReplayEvent& event) {
     case FixtureLevel: return integer(event.point.x, 1, 50);
     case FixtureHeavySun: return integer(event.point.x, 0, 1000000);
     case FixtureSlotSeed: return integer(event.point.x, 0, 48);
-    case FixtureVsync: return integer(event.point.x, 0, 1);
+    case FixtureFullscreen: case FixtureVsync: return integer(event.point.x, 0, 1);
     case FixtureMode: return event.point.x == 37 || event.point.x == 51 || event.point.x == 52 ||
         event.point.x == 53 || event.point.x == 90 || event.point.x == 144 || event.point.x == 151 ||
         event.point.x == 19 || event.point.x == 20 || event.point.x == 21 || event.point.x == 23 ||

@@ -21,6 +21,10 @@
 #else
 #include <dlfcn.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace pvz::net {
@@ -84,6 +88,15 @@ std::filesystem::path ExecutableDir() {
   if (len > 0 && len < buf.size()) {
     return std::filesystem::path(buf.data()).parent_path();
   }
+#elif defined(__APPLE__)
+  uint32_t size = 0;
+  _NSGetExecutablePath(nullptr, &size);
+  std::vector<char> buf(size);
+  if (size && _NSGetExecutablePath(buf.data(), &size) == 0) {
+    std::error_code ec;
+    const auto path = std::filesystem::canonical(buf.data(), ec);
+    if (!ec) return path.parent_path();
+  }
 #else
   std::array<char, 4096> buf{};
   const ssize_t len = ::readlink("/proc/self/exe", buf.data(), buf.size() - 1);
@@ -112,7 +125,11 @@ LibHandle LoadSteamLibrary(std::string* error) {
   }
   return nullptr;
 #else
+#ifdef __APPLE__
+  const char* so_name = "libsteam_api.dylib";
+#else
   const char* so_name = "libsteam_api.so";
+#endif
   if (!exe_dir.empty()) {
     const auto candidate = exe_dir / so_name;
     if (std::filesystem::exists(candidate)) {
@@ -122,7 +139,7 @@ LibHandle LoadSteamLibrary(std::string* error) {
   if (void* h = dlopen(so_name, RTLD_NOW)) return h;
   if (error) {
     const char* dl_err = dlerror();
-    *error = std::string("libsteam_api.so not found: ") + (dl_err ? dl_err : "dlopen failed");
+    *error = std::string(so_name) + " not found: " + (dl_err ? dl_err : "dlopen failed");
   }
   return nullptr;
 #endif
@@ -686,10 +703,15 @@ std::string ExtractConnectLobbyFromCommandLine() {
   LocalFree(argv);
   return result;
 #else
+  std::vector<std::string_view> args;
+#ifdef __APPLE__
+  const int argc = *_NSGetArgc();
+  char** argv = *_NSGetArgv();
+  for (int i = 0; i < argc; ++i) args.emplace_back(argv[i]);
+#else
   std::ifstream f("/proc/self/cmdline", std::ios::binary);
   if (!f) return {};
   std::string raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-  std::vector<std::string_view> args;
   size_t pos = 0;
   while (pos < raw.size()) {
     const size_t nul = raw.find('\0', pos);
@@ -697,6 +719,7 @@ std::string ExtractConnectLobbyFromCommandLine() {
     args.emplace_back(raw.data() + pos, end - pos);
     pos = end + 1;
   }
+#endif
   for (size_t i = 0; i + 1 < args.size(); ++i) {
     if (args[i] == "+connect_lobby") {
       return std::string(args[i + 1]);

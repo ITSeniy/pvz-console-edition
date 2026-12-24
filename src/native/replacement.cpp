@@ -62,11 +62,19 @@ bool Prepare(Registration& entry) {
   entry.stats.checkpoint_data = bytes;
   entry.stats.checkpoint = [](void* data, uint64_t calls, uint64_t errors) {
     auto* slot = reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(data) + 8) + (calls % 2) * 3;
+#if defined(__APPLE__) && !defined(__cpp_lib_atomic_ref)
+    static_assert(__atomic_always_lock_free(sizeof(uint64_t), nullptr));
+    __atomic_exchange_n(slot, 0, __ATOMIC_ACQ_REL);
+    __atomic_store_n(slot + 1, calls, __ATOMIC_RELAXED);
+    __atomic_store_n(slot + 2, errors, __ATOMIC_RELAXED);
+    __atomic_store_n(slot, calls, __ATOMIC_RELEASE);
+#else
     static_assert(std::atomic_ref<uint64_t>::is_always_lock_free);
     std::atomic_ref(slot[0]).exchange(0, std::memory_order_acq_rel);
     std::atomic_ref(slot[1]).store(calls, std::memory_order_relaxed);
     std::atomic_ref(slot[2]).store(errors, std::memory_order_relaxed);
     std::atomic_ref(slot[0]).store(calls, std::memory_order_release);
+#endif
   };
   return true;
 }

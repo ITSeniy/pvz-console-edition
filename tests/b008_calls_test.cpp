@@ -232,14 +232,17 @@ int main() {
       !VirtualAlloc(base + 0x827d0000, 0x10000, MEM_COMMIT, PAGE_READWRITE) ||
       !VirtualAlloc(base + 0x82890000, 0x10000, MEM_COMMIT, PAGE_READWRITE)) return 2;
 #else
-  void* mapped = mmap(nullptr, 0x83000000ULL, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  if (mapped == MAP_FAILED) return 2;
-  auto* base = static_cast<uint8_t*>(mapped);
-  if (mprotect(base, 0x10000, PROT_READ | PROT_WRITE) != 0 ||
-      mprotect(base + 0x827d0000, 0x10000, PROT_READ | PROT_WRITE) != 0 ||
-      mprotect(base + 0x82890000, 0x10000, PROT_READ | PROT_WRITE) != 0) {
-    munmap(base, 0x83000000ULL);
-    return 2;
+  // Keep the original guest addresses and allow access only to the same
+  // three regions as in the Windows test.
+  constexpr size_t size = 0x83000000;
+  void* mapping = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (mapping == MAP_FAILED) return 2;
+  auto* base = static_cast<uint8_t*>(mapping);
+  for (size_t offset : {0u, 0x827d0000u, 0x82890000u}) {
+    if (mprotect(base + offset, 0x10000, PROT_READ | PROT_WRITE)) {
+      munmap(mapping, size);
+      return 2;
+    }
   }
 #endif
   int failures = 0;
@@ -267,7 +270,7 @@ int main() {
 #ifdef _WIN32
   VirtualFree(base, 0, MEM_RELEASE);
 #else
-  munmap(base, 0x83000000ULL);
+  munmap(mapping, size);
 #endif
   return failures != 0;
 }

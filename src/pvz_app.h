@@ -81,10 +81,35 @@ class PvzApp : public rex::ReXApp {
   }
 
   void OnConfigurePaths(rex::PathConfig& paths) override {
+#ifdef __APPLE__
+    // Finder launches the bundle without the shell launcher's path overrides.
+    // Share its profile in a checkout, and keep a moved app's data outside the bundle.
+    const auto exe = rex::filesystem::GetExecutableFolder();
+    const auto build = exe.parent_path().parent_path().parent_path();
+    const auto root = build.parent_path().parent_path().parent_path();
+    const bool in_tree = build.parent_path().filename() == "build" &&
+        std::filesystem::is_regular_file(root / "pvz_manifest.toml");
+    if (in_tree && rex::cvar::Query<std::string>("user_data_root").empty()) {
+      paths.user_data_root = root / "runtime-data/user";
+      if (rex::cvar::Query<std::string>("cache_root").empty())
+        paths.cache_root = root / "runtime-data/cache";
+    }
+    const auto base = in_tree ? root : paths.user_data_root;
+    if (paths.game_data_root.empty()) paths.game_data_root = base / "assets";
+    if (rex::cvar::Query<std::string>("log_file").empty()) {
+      std::filesystem::create_directories(base / "logs");
+      rex::cvar::SetFlagByName("log_file", (base / "logs/pvz.log").string());
+    }
+    if (std::filesystem::current_path() == "/") {
+      std::filesystem::create_directories(base);
+      std::filesystem::current_path(base);
+    }
+#else
     // Started without the launcher: keep the game files in their own folder,
     // not in the working directory.
     if (paths.game_data_root.empty())
       paths.game_data_root = rex::filesystem::GetExecutableFolder() / "assets";
+#endif
     std::filesystem::create_directories(paths.user_data_root);
     const auto config = paths.user_data_root / "pvz.toml";
     const auto defaults = rex::filesystem::GetExecutableFolder() / "pc_defaults.toml";
@@ -145,7 +170,17 @@ class PvzApp : public rex::ReXApp {
         }
         window()->SetPresenter(native_presenter_.get());
         if (immediate_drawer()) immediate_drawer()->SetPresenter(native_presenter_.get());
+#ifdef __APPLE__
+        // The SDK continuously repaints while any ImGui dialog is registered,
+        // including hidden overlays. On Metal FIFO these extra presents can
+        // consume every other refresh. Drive ImGui from guest frames instead.
+        if (imgui_drawer()) {
+          imgui_drawer()->SetPresenter(nullptr);
+          native_presenter_->AddUIDrawerFromUIThread(imgui_drawer(), 64);
+        }
+#else
         if (imgui_drawer()) imgui_drawer()->SetPresenter(native_presenter_.get());
+#endif
         pvz::render::SetNativePresenter(native_presenter_.get());
         pvz::NotifyWindowPixelSize(window()->GetActualPhysicalWidth(), window()->GetActualPhysicalHeight());
         REXLOG_INFO("T23 Stage B: attached native Presenter to window and ImGui stack");
@@ -328,7 +363,11 @@ class PvzApp : public rex::ReXApp {
     pvz::render::SetNativePresenter(nullptr);
     pvz::render::ShutdownNativeRenderer();
     if (native_presenter_) {
+#ifdef __APPLE__
+      if (imgui_drawer()) native_presenter_->RemoveUIDrawerFromUIThread(imgui_drawer());
+#else
       if (imgui_drawer()) imgui_drawer()->SetPresenter(nullptr);
+#endif
       if (immediate_drawer()) immediate_drawer()->SetPresenter(nullptr);
       if (window()) window()->SetPresenter(nullptr);
       native_presenter_.reset();
@@ -480,19 +519,24 @@ class PvzApp : public rex::ReXApp {
 #else
     if (package.empty() && window()) {
       window()->SetCursorVisibility(rex::ui::Window::CursorVisibility::kVisible);
-      error = "Install zenity or kdialog, or specify the file with --pvz_unlock_package=<file>.";
       const auto title = rex::string::to_utf8(pvz::setup::kChoose(pvz::ConfiguredLanguage()));
+#ifdef __APPLE__
+      error = "Cannot open the file picker. Use --pvz_unlock_package=<file>.";
+      const std::vector<std::vector<const char*>> pickers = {{
+          "/usr/bin/osascript", "-e", "on run argv",
+          "-e", "POSIX path of (choose file with prompt (item 1 of argv))",
+          "-e", "end run", title.c_str(), nullptr}};
+#else
+      error = "Install zenity or kdialog, or specify the file with --pvz_unlock_package=<file>.";
       const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
       const bool prefer_kde = (std::getenv("KDE_FULL_SESSION") != nullptr) ||
           (desktop && std::string_view(desktop).find("KDE") != std::string_view::npos);
-      const std::vector<const char*> kdialog_cmd = {
-          "kdialog", "--title", title.c_str(), "--getopenfilename", ".", nullptr};
-      const std::vector<const char*> zenity_cmd = {
-          "zenity", "--file-selection", "--title", title.c_str(), nullptr};
-      const std::array<const std::vector<const char*>*, 2> pickers = prefer_kde
-          ? std::array<const std::vector<const char*>*, 2>{&kdialog_cmd, &zenity_cmd}
-          : std::array<const std::vector<const char*>*, 2>{&zenity_cmd, &kdialog_cmd};
-      for (const auto* argv : pickers) {
+      std::vector<std::vector<const char*>> pickers = {
+          {"zenity", "--file-selection", "--title", title.c_str(), nullptr},
+          {"kdialog", "--title", title.c_str(), "--getopenfilename", ".", nullptr}};
+      if (prefer_kde) std::swap(pickers[0], pickers[1]);
+#endif
+      for (const auto& argv : pickers) {
         int fds[2]{-1, -1};
         if (pipe(fds) != 0) continue;
         const pid_t pid = fork();
@@ -510,7 +554,7 @@ class PvzApp : public rex::ReXApp {
             dup2(devnull, STDERR_FILENO);
             close(devnull);
           }
-          execvp((*argv)[0], const_cast<char* const*>(argv->data()));
+          execvp(argv[0], const_cast<char* const*>(argv.data()));
           _exit(127);
         }
         close(fds[1]);
@@ -583,23 +627,34 @@ class PvzApp : public rex::ReXApp {
 #else
       rex::cvar::SetFlagByName("vulkan_allow_present_mode_immediate", vsync ? "false" : "true");
       rex::cvar::SetFlagByName("vulkan_allow_present_mode_fifo_relaxed", vsync ? "false" : "true");
+#ifdef __APPLE__
+      // ReXGlue falls back to FIFO when the faster present modes are disabled.
+      // Leave guest GPU waits independent of the Metal display refresh.
+      rex::cvar::SetFlagByName("vulkan_allow_present_mode_mailbox", vsync ? "false" : "true");
+#endif
 #endif
       // Keep the same presentation path for both settings. The native swap
       // hook supplies the frame clock; SDK guest VSync waits are disabled.
       rex::cvar::SetFlagByName("host_present_from_non_ui_thread", "true");
       auto* graphics = runtime()->graphics_system();
+#ifndef __APPLE__
       const bool installed = graphics && pvz::InstallDisplaySync(graphics->provider(), window()->GetNativeWindowHandle(), vsync);
+#endif
       if (auto* presenter = native_presenter_ ? native_presenter_.get() : (graphics ? graphics->presenter() : nullptr)) {
         window()->SetPresenter(nullptr);
         window()->SetPresenter(presenter);
       }
-      if (!installed) REXLOG_WARN("PvZ display synchronization binding unavailable for this presenter");
       applied_vsync_ = vsync;
-#ifdef _WIN32
-      REXLOG_INFO("PvZ display synchronization: {} (DXGI tearing {}, frames paced by {})", vsync, !vsync,
-          vsync ? std::string("display refresh") : std::to_string(rex::cvar::Query<int32_t>("pvz_frame_limit")) + " FPS timer");
+#ifdef __APPLE__
+      REXLOG_INFO("PvZ MoltenVK presentation: {}", vsync ? "FIFO" : "prefer immediate");
 #else
-      REXLOG_INFO("PvZ display synchronization: {} (Vulkan immediate {}, frames paced by {})", vsync, !vsync,
+      if (!installed) REXLOG_WARN("PvZ display synchronization binding unavailable for this presenter");
+#ifdef _WIN32
+      constexpr const char* kTearing = "DXGI tearing";
+#else
+      constexpr const char* kTearing = "Vulkan immediate";
+#endif
+      REXLOG_INFO("PvZ display synchronization: {} ({} {}, frames paced by {})", vsync, kTearing, !vsync,
           vsync ? std::string("display refresh") : std::to_string(rex::cvar::Query<int32_t>("pvz_frame_limit")) + " FPS timer");
 #endif
     }

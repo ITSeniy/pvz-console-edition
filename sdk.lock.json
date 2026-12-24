@@ -1,5 +1,9 @@
 {
   "version": "0.10.0",
   "url": "https://github.com/rexglue/rexglue-sdk/releases/download/v0.10.0/rexglue-sdk-0.10.0-win-amd64.zip",
-  "sha256": "ad4485da853fbe932e9f5dbb643f9b5fe85dc73775ebbad4df6879fe6df0c11b"
+  "sha256": "ad4485da853fbe932e9f5dbb643f9b5fe85dc73775ebbad4df6879fe6df0c11b",
+  "macos_sha256": {
+    "amd64": "a71b12e8c91d7f9084683166c59a176634e6adc711f2c60f80cc4a286aa13642",
+    "arm64": "1192638b51a6963aa6a4f24b77ebcb90c16f7fd0b91b311e11a90100f5274326"
+  }
 }

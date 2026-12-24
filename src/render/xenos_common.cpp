@@ -5,6 +5,9 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#ifdef __APPLE__
+#include <sstream>
+#endif
 
 namespace pvz::render {
 
@@ -561,10 +564,21 @@ bool ParseRenderScaleValue(std::string_view text, double& out_scale) noexcept {
   while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.remove_suffix(1);
   if (text.empty()) return false;
   double val = 0.0;
+#ifdef __APPLE__
+  // Apple libc++ does not provide floating-point from_chars on Xcode 16.
+  // Keep the decimal point independent of the user's region and reject
+  // hexadecimal numbers, leading plus signs and partial parses.
+  if (text.front() == '+' || text.find_first_not_of("0123456789.eE+-") != std::string_view::npos)
+    return false;
+  std::istringstream input{std::string(text)};
+  input.imbue(std::locale::classic());
+  if (!(input >> std::noskipws >> val) || !input.eof()) return false;
+#else
   const auto* end = text.data() + text.size();
   auto [ptr, ec] = std::from_chars(text.data(), end, val);
-  if (ec != std::errc{} || ptr != end || !std::isfinite(val)) return false;
-  if (val < 0.25 || val > 8.0) return false;
+  if (ec != std::errc{} || ptr != end) return false;
+#endif
+  if (!std::isfinite(val) || val < 0.25 || val > 8.0) return false;
   out_scale = val;
   return true;
 }
