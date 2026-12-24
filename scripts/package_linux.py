@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "out/linux-x86_64"
 # The Linux SDK zip ships no licenses folder; the same release's Windows zip does.
 SDK = ROOT / "tools/rexglue-sdk/win-amd64"
-NAME = "pvz-console-edition-0.7.0-linux-x64-" + datetime.date.today().strftime("%Y%m%d")
+NAME = "pvz-console-edition-0.8.0-linux-x64-" + datetime.date.today().strftime("%Y%m%d")
 BINARIES = ["pvz-console-edition", "librexruntime.so", "librexgpu-xenos.so"]
 FORBIDDEN = {".xex", ".pak", ".iso", ".sav", ".dat"}
 

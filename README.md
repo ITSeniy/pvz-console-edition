@@ -21,7 +21,7 @@ to work with a mouse: menus, the lawn, every mini-game and the multiplayer modes
 **No game files are included.** You need your own copy of the Xbox 360 game: the XBLA
 package or a disc image. The program reads them on first launch.
 
-> Version **0.7.0** is a beta. It is playable from start to finish, but rough edges remain.
+> Version **0.8.0** is a beta. It is playable from start to finish, but rough edges remain.
 > See [Known issues](#known-issues).
 
 ## Screenshots
@@ -50,6 +50,10 @@ package or a disc image. The program reads them on first launch.
   You can switch modes at any time in *Options → PC Settings*.
 - **Local Versus and Co-op with a mouse and a gamepad.** One player takes the mouse, the
   other a controller. Menus belong to player 1's device, so nobody steals the pause menu.
+- **Versus and Co-op over the network (new, experimental).** Press `F9` in the main menu
+  to host or join over a local network or by IP address. Each player uses their own mouse
+  or gamepad, and the guest plays with the host's unlocks while their own save stays untouched.
+  See [Playing over the network](#playing-over-the-network).
 - **Gamepads work as on the console,** and switching between the mouse and the gamepad
   happens on the fly. The Controls page follows the active device.
 - **Bonus mini-games.** Finish every regular mini-game and a *Bonus Games* page opens with
@@ -59,14 +63,14 @@ package or a disc image. The program reads them on first launch.
 - **Easy setup.** On first launch, point it at your game package or a disc `.iso` and it
   imports and checks the files itself. A disc copy unlocks the full game right away.
 - **Six languages.** English, German, Spanish, French, Italian and Japanese, from the
-  game's own language packs. Pick one in *Options → PC Settings → Language*; it applies
+  game's own language packs. Pick one in *Options → PC Settings → Game → Language*; it applies
   on the next launch. The port's own buttons, mouse hints and menus follow it too.
-- **Sharper picture.** The game renders at 2x, 3x or 4x its 1280x720 frame. *Auto* picks
-  the size from your display (2560x1440 for 1080p and 1440p, 3840x2160 for 4K) and scales
-  it down to the window. Change it in *Options → PC Settings → Resolution*; it applies on
-  the next launch.
+- **Sharper picture.** With *Auto* the game renders at the size of its window; 1x to 4x of
+  the original 1280x720 can also be fixed. Change it in *Options → PC Settings → Video →
+  Resolution*; it applies on the next launch.
 - **Keyboard shortcuts.** `1`–`9` and `0` take seed packets, `X` the shovel. Every key,
-  including pause and screenshot, can be changed in *Options → PC Settings → Keyboard*.
+  including pause and screenshot, can be changed in *Options → PC Settings → Controls →
+  Keyboard*.
 - **Small PC touches.** A quit confirmation, achievements and cheat codes in a PC menu,
   `Escape` for pause, and a "Skip" button on the credits.
 
@@ -95,21 +99,34 @@ because the recompiled code is tied to this exact executable.
 | `1`–`9`, `0` | pick up (or put back) seed packet 1–10 | select seed packet 1–10 |
 | `X` | pick up (or put back) the shovel | dig up (hold) |
 | `Escape` | pause | pause |
+| `F9` | network game (main menu) | network game (main menu) |
 | `F12` | screenshot (PNG in `screenshots`) | screenshot |
 
-Keys can be changed in *Options → PC Settings → Keyboard*. Saves and settings live in
+Keys can be changed in *Options → PC Settings → Controls → Keyboard*. Saves and settings live in
 `runtime-data\user`.
+
+### Playing over the network
+
+Both players need the same version of the port.
+
+1. Both open the main menu and press `F9`.
+2. One chooses *Host*. The other chooses *LAN* on the same network, or *Join* and enters the
+   host's address.
+3. Once connected, start Versus or Co-op as usual.
+
+Over the internet the host's router has to let the UDP port through (27015 unless changed),
+or both players can use a relay server (`pvz-udp-relay`, built from this repository). There
+is no public relay or matchmaking.
 
 ## Known issues
 
-These are the problems we know about in 0.7.0:
+These are the problems we know about in 0.8.0:
 
-- **No online features.** Leaderboards, Xbox LIVE mail and friends' houses need LIVE; the
+- **Network play is new.** So far it has been verified between two copies on one computer,
+  including lost packets, not between separate computers. An interrupted match cannot be resumed.
+  The Steam entry in the network window needs a Steam library that is not included.
+- **No Xbox LIVE features.** Leaderboards, mail and friends' houses need LIVE; the
   game explains this instead of failing. Survival Endless has no local leaderboard yet.
-- **Zombiquarium:** thin dark lines flash around the *Menu* button for a frame or two on
-  hover. This looks like a renderer edge case, not a game bug.
-- **The first-run import window is in English**, as are the rare file-check errors of the
-  in-game unlock. Everything else the port adds follows the game language.
 - **I, Zombie:** very fast repeated clicks can occasionally miss a placement.
 - **Physical controllers** were tested less than the mouse. In particular, DualShock and
   DualSense detection and two real gamepads in one match need more testing.
@@ -149,18 +166,20 @@ the console releases offered, in one place, on the platforms you play on.
 - [x] First-run import from an XBLA package or a disc image
 - [x] Choose the game language (English, German, Spanish, French, Italian, Japanese)
 - [x] PC additions (buttons, mouse hints, PC menus) in every game language
-- [x] Higher rendering resolutions (whole multiples of 720p, with Auto)
+- [x] Higher rendering resolutions, up to the size of the window
 - [x] Rebindable keyboard shortcuts, with seed packets on the digits and the shovel on `X`
+- [x] Native graphics (Direct3D 12), sound, files and input in place of the console's own
+- [x] Versus and Co-op over a local network or a direct connection
 
 **Next**
 - [ ] Widescreen-friendly UI
 - [ ] PC-style mouse art (cursor, tool icons) instead of console leftovers
 - [ ] Local leaderboard for Survival Endless
 - [ ] Wider controller testing (DualSense, Switch Pro, two pads at once)
-- [ ] Fix the Zombiquarium hover artifact in the renderer
+- [ ] Network play tested between more computers, with easier internet connections
 
 **Later**
-- [ ] Online play: Versus and Co-op over the network, leaderboards, mail
+- [ ] Online leaderboards and mail
 - [ ] Features from other console releases, such as Zombatar from the PS Vita version
 - [ ] macOS and Linux builds
 - [ ] Mobile (Android, iOS) and Nintendo Switch — under consideration, no promises

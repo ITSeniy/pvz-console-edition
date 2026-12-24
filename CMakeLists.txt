@@ -3,7 +3,7 @@
 # SDK boilerplate is pinned alongside the project; guest code is generated.
 
 cmake_minimum_required(VERSION 3.25)
-project(pvz-console-edition VERSION 0.7.0 LANGUAGES CXX)
+project(pvz-console-edition VERSION 0.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
