@@ -23,7 +23,6 @@ def main():
                (ROOT / "packaging/linux/start.sh", "start.sh", 0o755),
                (ROOT / "packaging/linux/README-LINUX.md", "README-LINUX.md", 0o644),
                (ROOT / "third_party/rexglue-LICENSE.txt", "licenses/RexGlue-LICENSE.txt", 0o644)]
-    entries += [(p, "mouse/" + p.name, 0o644) for p in sorted((BUILD / "mouse").iterdir())]
     entries += [(p, "licenses/" + p.relative_to(SDK / "licenses").as_posix(), 0o644)
                 for p in sorted((SDK / "licenses").rglob("*")) if p.is_file()]
     archive = dist / (NAME + ".zip")
