@@ -60,22 +60,19 @@ void TestLanLoopback() {
   std::string error;
   Check(advertiser.Start(5555, "loopback host", 0, &error), "advertiser binds: " + error);
   pvz::net::LanDiscovery discovery;
-  uint16_t client_port = 0;
-  {
-    // Bind the discovery socket on a distinct ephemeral port.
-    pvz::net::UdpSocket temp;
-    Check(temp.Bind(0, &error), "temp bind");
-    client_port = temp.LocalPort();
-  }
-  Check(discovery.Start(client_port + 1, &error), "discovery binds: " + error);
+  Check(discovery.Start(0, &error), "discovery binds: " + error);
 
   pvz::net::Endpoint host{};
   host.ip = {127, 0, 0, 1};
   host.port = advertiser.AnnouncePort();
   Check(discovery.SendProbe(host, &error), "probe sent: " + error);
-  advertiser.Tick();  // answers the probe
-
-  const auto games = discovery.Poll(500);
+  // Loopback delivery can be asynchronous. Keep servicing the nonblocking
+  // host while waiting for the reply, as the lobby does each frame.
+  std::vector<pvz::net::LanGameInfo> games;
+  for (int i = 0; i < 50 && games.empty(); ++i) {
+    advertiser.Tick();
+    games = discovery.Poll(10);
+  }
   Check(!games.empty(), "discovery heard the host");
   if (!games.empty()) {
     Check(games[0].game_port == 5555, "discovered game port");

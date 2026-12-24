@@ -93,7 +93,7 @@ class ISteamApi {
   virtual int ReceiveMessageOnConnection(uint32_t conn, std::span<uint8_t> out_buffer) = 0;
 };
 
-// Dynamic runtime loader for steam_api64.dll (Windows) / libsteam_api.so (Linux)
+// Dynamic runtime loader for steam_api64.dll, libsteam_api.so or libsteam_api.dylib
 // using flat C-ABI symbols without Steamworks SDK headers.
 class DynamicSteamApi final : public ISteamApi {
  public:

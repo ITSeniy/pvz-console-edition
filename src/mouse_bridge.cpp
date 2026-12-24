@@ -35,7 +35,12 @@
 #include <rex/logging.h>
 #include <rex/ppc/func.h>
 
-REXCVAR_DEFINE_BOOL(pvz_mouse_cursor, false, "PvZ", "Experimental absolute mouse control for player 1");
+#ifdef __APPLE__
+constexpr bool kDefaultMouseCursor = true;
+#else
+constexpr bool kDefaultMouseCursor = false;
+#endif
+REXCVAR_DEFINE_BOOL(pvz_mouse_cursor, kDefaultMouseCursor, "PvZ", "Experimental absolute mouse control for player 1");
 REXCVAR_DEFINE_STRING(pvz_cursor_mode, "pc", "PvZ", "Mouse cursor behavior: pc or console")
     .allowed({"pc", "console"});
 REXCVAR_DEFINE_DOUBLE(pvz_mouse_canvas_width, 800, "PvZ", "Mouse coordinate canvas width");

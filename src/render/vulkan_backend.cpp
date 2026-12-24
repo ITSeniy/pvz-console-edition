@@ -511,7 +511,8 @@ class VulkanBackend final : public ISeamSink {
     has_presented_frame_ = true;
 
     if (auto* presenter = GetNativePresenter()) {
-      FlushAndWait();
+      // Record the present pass and its blit in one submission. Waiting on
+      // both separately can cost two display refreshes on a FIFO Metal queue.
       presenter->RefreshGuestOutput(
           shadow_output_w_, shadow_output_h_, shadow_output_w_, shadow_output_h_,
           [this](rex::ui::Presenter::GuestOutputRefreshContext& ctx) -> bool {
@@ -565,9 +566,9 @@ class VulkanBackend final : public ISeamSink {
             vk_ctx.SetIs8bpc(true);
             return true;
           });
-    } else {
-      FlushAndWait();
     }
+    // A disconnected presenter may skip the refresh callback.
+    if (cmd_open_) FlushAndWait();
     EnsureMainRtSizesLocked(GetTargetViewport());
   }
 

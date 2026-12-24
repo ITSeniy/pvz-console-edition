@@ -24,6 +24,7 @@ int main(int argc, char** argv) {
       "1,0,0,move trailing", "1,51,0,fixture_level", "1,1.5,0,fixture_level",
       "1,999999999999,0,controller", "1,3,0,fixture_mode", "1,0,5,controller", "1,0,0,fixture_garden_coin",
       "1,0,0,fixture_coin", "1,31,0,fixture_coin", "1,0,0,capture", "1,33,0,capture",
+      "1,2,0,fixture_fullscreen", "1,0.5,0,fixture_fullscreen",
       "1,0,0,key_down", "1,256,0,key_up", "1,88.5,0,key_down"})
     check(!pvz::ParseReplayRow(row, event));
   // Controller y 3/4: the press also stands for keyboard Escape / F12.

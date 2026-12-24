@@ -38,7 +38,6 @@
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/out/build/${presetName}",
             "cacheVariables": {
-                "CMAKE_C_COMPILER": "clang",
                 "CMAKE_CXX_COMPILER": "clang++",
                 "CMAKE_OSX_ARCHITECTURES": "x86_64"
             },
@@ -71,8 +70,6 @@
             "hidden": true,
             "inherits": "mac-base",
             "cacheVariables": {
-                "CMAKE_C_FLAGS": "-march=armv8-a",
-                "CMAKE_CXX_FLAGS": "-march=armv8-a",
                 "CMAKE_OSX_ARCHITECTURES": "arm64"
             }
         },

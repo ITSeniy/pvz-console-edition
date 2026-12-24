@@ -1,10 +1,10 @@
 #include "render_scale.h"
+#include "render/xenos_common.h"
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <algorithm>
 #include <atomic>
 #include <cctype>
-#include <charconv>
 #include <cmath>
 #include <string>
 #ifdef _WIN32
@@ -31,36 +31,6 @@ std::string ToLowerAscii(std::string_view s) {
   std::string out(s);
   for (char& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
   return out;
-}
-
-bool ParseScale(std::string_view text, double& out_scale) noexcept {
-  while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
-  while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.remove_suffix(1);
-  if (text.empty()) return false;
-  double val = 0.0;
-  const auto* end = text.data() + text.size();
-  auto [ptr, ec] = std::from_chars(text.data(), end, val);
-  if (ec != std::errc{} || ptr != end || !std::isfinite(val)) return false;
-  if (val < 0.25 || val > 8.0) return false;
-  out_scale = val;
-  return true;
-}
-
-bool ParseResolution(std::string_view text, uint32_t& out_w, uint32_t& out_h) noexcept {
-  while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
-  while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.remove_suffix(1);
-  const size_t sep = text.find_first_of("xX");
-  if (sep == std::string_view::npos || sep == 0 || sep + 1 >= text.size()) return false;
-  const std::string_view lhs = text.substr(0, sep);
-  const std::string_view rhs = text.substr(sep + 1);
-  uint32_t w = 0, h = 0;
-  auto [p1, e1] = std::from_chars(lhs.data(), lhs.data() + lhs.size(), w);
-  auto [p2, e2] = std::from_chars(rhs.data(), rhs.data() + rhs.size(), h);
-  if (e1 != std::errc{} || e2 != std::errc{} || p1 != lhs.data() + lhs.size() || p2 != rhs.data() + rhs.size()) return false;
-  if (w < 64u || w > 16384u || h < 64u || h > 16384u) return false;
-  out_w = w;
-  out_h = h;
-  return true;
 }
 
 void StoreTarget(uint32_t w, uint32_t h) noexcept {
@@ -104,7 +74,7 @@ int MonitorHeight() { return 720; }
 int pvz::ResolveRenderScale(std::string_view setting, int output_height) {
   if (setting != "auto") {
     double dscale = 1.0;
-    if (ParseScale(setting, dscale)) {
+    if (pvz::render::ParseRenderScaleValue(setting, dscale)) {
       return std::clamp(static_cast<int>(std::llround(dscale)), 1, 4);
     }
     const int scale = setting.size() == 1 ? setting[0] - '0' : 1;
@@ -147,7 +117,7 @@ void pvz::ApplyRenderScale() {
     running_native_scale = InscribedScaleFor(init_w, init_h);
   } else if (!native_res.empty() && native_res != "off") {
     uint32_t w = 0, h = 0;
-    if (ParseResolution(native_res, w, h)) {
+    if (pvz::render::ParseResolutionString(native_res, w, h)) {
       StoreTarget(w, h);
       running_native_scale = InscribedScaleFor(w, h);
     } else {
@@ -157,7 +127,7 @@ void pvz::ApplyRenderScale() {
     }
   } else if (setting != "auto") {
     double dscale = 1.0;
-    if (ParseScale(setting, dscale)) {
+    if (pvz::render::ParseRenderScaleValue(setting, dscale)) {
       const uint32_t w = static_cast<uint32_t>(std::llround(double(kLogicalW) * dscale));
       const uint32_t h = static_cast<uint32_t>(std::llround(double(kLogicalH) * dscale));
       StoreTarget(w, h);

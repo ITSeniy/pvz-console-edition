@@ -179,6 +179,10 @@ std::jthread StartInputReplay() {
           }
           case TwistMatch: pvz::PublishTestTwistClick(); break;
           case BeghouledMatch: pvz::PublishTestBeghouledSwipe(); break;
+          case FixtureFullscreen:
+            rex::cvar::SetFlagByName("pvz_display_mode", event.point.x ? "fullscreen" : "windowed");
+            pvz::RefreshHostSettings();
+            REXLOG_INFO("PvZ replay fullscreen {}", event.point.x != 0); break;
           case FixtureVsync:
             rex::cvar::SetFlagByName("pvz_vsync", event.point.x ? "true" : "false");
             pvz::RefreshHostSettings();
@@ -290,6 +294,10 @@ void ReplayLogicalStep(uint64_t step) {
           }
           case TwistMatch: pvz::PublishTestTwistClick(); break;
           case BeghouledMatch: pvz::PublishTestBeghouledSwipe(); break;
+          case FixtureFullscreen:
+            rex::cvar::SetFlagByName("pvz_display_mode", event.point.x ? "fullscreen" : "windowed");
+            pvz::RefreshHostSettings();
+            REXLOG_INFO("PvZ replay fullscreen {}", event.point.x != 0); break;
           case FixtureVsync:
             rex::cvar::SetFlagByName("pvz_vsync", event.point.x ? "true" : "false");
             pvz::RefreshHostSettings();

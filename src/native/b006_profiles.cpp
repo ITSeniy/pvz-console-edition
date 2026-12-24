@@ -178,10 +178,20 @@ uint32_t TextPointer(uint8_t* b, uint32_t s) {
   return uint32_t(At<ProfileString>(b, s).capacity) >= 16u ? Read(b, s + 4) : s + 4;
 }
 void AtomicIncrement(uint8_t* b, uint32_t address) {
+#if defined(__APPLE__) && !defined(__cpp_lib_atomic_ref)
+  // Xcode 16's libc++ lacks atomic_ref. Preserve the big-endian CAS loop
+  // and sequential consistency on the existing guest storage.
+  auto* word = reinterpret_cast<uint32_t*>(b + address);
+  uint32_t old = __atomic_load_n(word, __ATOMIC_SEQ_CST);
+  while (!__atomic_compare_exchange_n(word, &old, std::byteswap(uint32_t(std::byteswap(old) + 1)),
+                                      true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+  }
+#else
   std::atomic_ref<uint32_t> word(*reinterpret_cast<uint32_t*>(b + address));
   uint32_t old = word.load();
   while (!word.compare_exchange_weak(old, std::byteswap(uint32_t(std::byteswap(old) + 1)))) {
   }
+#endif
 }
 // Shared tail: acquire the profile through its vtable and stamp the use serial.
 void Touch(PPCContext& c, uint8_t* b, uint32_t self, uint32_t player, uint32_t lr) {

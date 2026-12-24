@@ -187,9 +187,49 @@ the console releases offered, in one place, on the platforms you play on.
 
 ## Building from source
 
+### macOS (experimental)
+
+Use Xcode Command Line Tools with a C++23 compiler, CMake 3.25+, Ninja and a
+Metal-capable GPU. Importing an Xbox package also requires Python 3.9+.
+The build script selects the Intel or Apple Silicon SDK, checks the downloaded
+archive against `sdk.lock.json` and keeps the SDK under `tools/rexglue-sdk/`.
+
+```sh
+./build-macos.sh check
+./build-macos.sh build "/path/to/your/XBLA-package-or-disc.iso"
+./build-macos.sh run
+```
+
+`check` works without game files. It compiles the Vulkan backend, replay and import
+code and runs the host tests, including a MoltenVK graphics queue check.
+After the first import, use `./build-macos.sh build` to rebuild from `assets/`.
+The script builds and launches Release by default. You can also use Finder to open
+`Plants vs. Zombies - Console Edition.app` from `out/build/mac-<arch>-release/`.
+Keep the app there so it can find `assets/`, saves in `runtime-data/user/` and logs in `logs/`.
+For Debug, use `PVZ_BUILD_TYPE=debug ./build-macos.sh build` and
+`PVZ_BUILD_TYPE=debug ./build-macos.sh run`.
+Pass `--pvz_present_trace=true` to log guest FPS and median, 95th percentile and
+maximum frame intervals every two seconds. The script makes no ownership
+declaration for an XBLA import. Mouse controls are enabled by default.
+If the intro stutters, use `./build-macos.sh run --pvz_skip_intro=true`.
+
+For fullscreen, use **Help & Options → PC Settings → Video → Display**. The game stays in
+the current macOS Space to keep the picture visible during transitions. The
+green button zooms the window. To test native fullscreen Spaces, use
+`SDL_VIDEO_MAC_FULLSCREEN_SPACES=1 ./build-macos.sh run`.
+
+The [macos_display.csv](tests/replays/macos_display.csv) replay compares VSync
+in windowed and fullscreen modes on level 1-1. Set `--user_data_root` to a
+fresh directory and pass `--pvz_skip_intro=true`, `--pvz_vsync=false`,
+`--pvz_present_trace=true` and
+`--pvz_input_replay="$PWD/tests/replays/macos_display.csv"` to the game.
+Close the game after `PvZ replay completed` appears in the log.
+
+### Windows
+
 You need Windows x64, Visual Studio 2022+ with the C++ workload, Clang/LLVM, CMake,
 Ninja and Python 3.10+. The game's code is generated from your own copy of the game, so
-the repository cannot be built without it.
+building the game requires that copy.
 
 ```powershell
 .\setup.ps1 -Build -Package 'C:\path\to\584109FF\000D0000\<package>'

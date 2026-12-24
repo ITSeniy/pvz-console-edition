@@ -1,0 +1,14 @@
+# Use a fresh profile, 1280x720 window, --pvz_present_trace=true and --pvz_vsync=false.
+# Keep the tutorial at its first prompt. Times after wait_board are relative to its completion.
+0,400,200,wait_title
+1,400,500,left_down
+1.15,400,500,left_up
+2,400,200,wait_menu
+3,230,320,left_down
+3.15,230,320,left_up
+4,400,320,wait_board
+20,1,0,fixture_vsync
+33,1,0,fixture_fullscreen
+47,0,0,fixture_vsync
+60,0,0,fixture_fullscreen
+66,400,320,move

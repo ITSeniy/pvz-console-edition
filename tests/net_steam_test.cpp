@@ -445,7 +445,11 @@ void TestLockstepSessionOverSteamSdr() {
 
 }  // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
+  if (argc == 3 && std::strcmp(argv[1], "+connect_lobby") == 0) {
+    Require(ExtractConnectLobbyFromCommandLine() == argv[2], "Steam lobby from process arguments");
+    return 0;
+  }
   TestMissingDllGracefulDegradation();
   TestSteamTransportLobbyAndDatagrams();
   TestLockstepSessionOverSteamSdr();
