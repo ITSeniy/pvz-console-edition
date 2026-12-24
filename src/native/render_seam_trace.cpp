@@ -1244,7 +1244,11 @@ void Xdk(PPCFunc* body, PPCContext& c, uint8_t* b) try {
     };
     if constexpr (Address == 0x822B5B00) {
       sync_writeback(in_r3);
-      c.r3.u64 = in_r3 ? Read(b, in_r3 + 48) : 0;
+      if (!in_r3) { c.r3.u64 = 0; return; }
+      const uint32_t write = Read(b, in_r3 + 48);
+      const uint32_t next = pvz::render::BypassedCommandWrite(write, Read(b, in_r3 + 56), Read(b, in_r3 + 15136));
+      if (next != write) pvz::guest::Write(b, in_r3 + 48, next);
+      c.r3.u64 = next;
       return;
     } else if constexpr (Address == 0x822B5C00) {
       const uint32_t fence = in_r3 ? Read(b, in_r3 + 10908) : 0;

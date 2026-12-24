@@ -27,6 +27,15 @@ constexpr bool CanBypassXenos(bool present, bool shadow, bool backend_ready, boo
   return present && !shadow && backend_ready && presenter_ready;
 }
 
+// With Xenos bypassed nobody consumes the guest D3D command segment, but D3D
+// still appends to it. Its write pointer addresses the last word written, so an
+// empty segment starts at start - 4 (as in 822B5040). The limit is soft: D3D
+// checks it before a packet, leaving slack for one. Past it, reuse the segment;
+// otherwise the stream runs over neighbouring memory, including VdGlobalXamDevice.
+constexpr uint32_t BypassedCommandWrite(uint32_t write, uint32_t limit, uint32_t start) {
+  return start && start <= limit && write > limit ? start - 4 : write;
+}
+
 // The original renderer remains authoritative until both native components are ready.
 bool IsBypassXenos();
 

@@ -65,6 +65,21 @@ int main() {
   static_assert(!CanBypassXenos(true, false, true, false));
   static_assert(!CanBypassXenos(false, false, true, true));
   static_assert(!CanBypassXenos(true, true, true, true));
+  // Bypassed D3D command segment: continue inside it, reuse it past the limit.
+  static_assert(BypassedCommandWrite(0xBF7A2820, 0xBF7BFF60, 0xBF7A0000) == 0xBF7A2820);
+  static_assert(BypassedCommandWrite(0xBF7BFF60, 0xBF7BFF60, 0xBF7A0000) == 0xBF7BFF60);
+  static_assert(BypassedCommandWrite(0xBF7BFF64, 0xBF7BFF60, 0xBF7A0000) == 0xBF79FFFC);
+  static_assert(BypassedCommandWrite(0xBF7BFF64, 0xBF7BFF60, 0) == 0xBF7BFF64);
+  static_assert(BypassedCommandWrite(0xBF7BFF64, 0xBF7BFF60, 0xBF800000) == 0xBF7BFF64);
+  {
+    // Ten minutes of appends at the measured rate stay within the segment slack.
+    uint32_t write = 0xBF79FFFC, highest = write;
+    for (int frame = 0; frame < 60'000; ++frame) {
+      write = BypassedCommandWrite(write, 0xBF7BFF60, 0xBF7A0000) + 160;
+      if (write > highest) highest = write;
+    }
+    Check(highest <= 0xBF7C0000, "bypassed command segment stays bounded");
+  }
 
   // 1. Shader catalog mapping (all 18 shaders).
   const char* kNames[18] = {
