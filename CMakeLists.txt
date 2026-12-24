@@ -8,9 +8,16 @@ project(pvz-console-edition VERSION 0.8.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Xcode 16's libc++ still gates std::jthread and std::stop_token.
-if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 17)
-    add_compile_definitions(_LIBCPP_ENABLE_EXPERIMENTAL)
+# Some Xcode versions, 16.4 among them, still gate std::jthread and std::stop_token.
+if(APPLE)
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles("
+        #include <stop_token>
+        #include <thread>
+        int main() { std::jthread thread([](std::stop_token) {}); }" PVZ_HAS_JTHREAD)
+    if(NOT PVZ_HAS_JTHREAD)
+        add_compile_definitions(_LIBCPP_ENABLE_EXPERIMENTAL)
+    endif()
 endif()
 
 # Keep the generated guest symbols and internal target name stable.
