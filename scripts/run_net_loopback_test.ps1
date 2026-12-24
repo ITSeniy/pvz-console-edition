@@ -1,14 +1,17 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'coop', 'versus', 'dualmouse', 'diffprofile', 'impaired', 'relay', 'desync', 'profileguard', 'profileinvalid', 'profilenew', 'profileboard', 'profileretry', 'lobby')]
+    [ValidateSet('all', 'soak', 'reconnect', 'coop', 'versus', 'dualmouse', 'diffprofile', 'impaired', 'relay', 'desync', 'profileguard', 'profileinvalid', 'profilenew', 'profileboard', 'profileretry', 'lobby')]
     [string]$Scenario = 'all',
     [uint32]$Delay = 3,
     [uint32]$HashInterval = 1,
+    [ValidateRange(5000, 1000000)][int]$StressFrames = 36000,
+    [ValidateRange(4, 200)][int]$Cycles = 16,
     [int]$TimeoutSeconds = 120,
     [string]$BuildDirectory = 'build'
 )
 
 $ErrorActionPreference = 'Stop'
+$maxLogFiles = 100  # 500 MB per process, the SDK maximum; long runs must keep their first lines
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
 $exe = [System.IO.Path]::GetFullPath((Join-Path $BuildDirectory 'pvz-console-edition.exe'))
@@ -24,6 +27,30 @@ if (-not (Test-Path -LiteralPath $baselineUser)) {
 $runRoot = Join-Path (Get-Location) ('runtime-data/net-loopback/' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $runRoot -Force | Out-Null
 
+if ($Scenario -in 'soak','reconnect') {
+    . "$PSScriptRoot/net_resource_samples.ps1"
+    if (!$PSBoundParameters.ContainsKey('TimeoutSeconds')) {
+        $TimeoutSeconds = 120 + $(if ($Scenario -eq 'soak') { [int]($StressFrames / 50) } else { 16 * $Cycles })
+    }
+    Write-Host "Resource samples in $runRoot"
+}
+
+# The game rotates its log at 5 MB: name.1.log is newer than name.2.log and
+# name.log is the newest. Oldest part first, so marker order is preserved.
+function Get-LogParts([string]$Path) {
+    $item = [IO.FileInfo]$Path
+    $rotated = '^' + [regex]::Escape($item.BaseName) + '\.(\d+)' + [regex]::Escape($item.Extension) + '$'
+    $older = @(Get-ChildItem -LiteralPath $item.DirectoryName -File | Where-Object { $_.Name -match $rotated } |
+        Sort-Object { [int][regex]::Match($_.Name, $rotated).Groups[1].Value } -Descending)
+    if ($older.Count -ge $maxLogFiles) { throw "Log exceeded $maxLogFiles rotated files, its start may be lost: $Path" }
+    $older | ForEach-Object { $_.FullName }
+    if (Test-Path -LiteralPath $Path) { $Path }
+}
+
+function Read-RunLog([string]$Path) {
+    (Get-LogParts $Path | ForEach-Object { [IO.File]::ReadAllText($_) }) -join ''
+}
+
 function Get-ClientSaveSnapshot([string]$Directory) {
     Get-ChildItem -LiteralPath $Directory -Recurse -File |
         Where-Object { $_.Name -match '^(game_\d+\.dat|63E83FF[DEF]|__thumbnail\.png|pvz_savegame\.dat\.header)$' } |
@@ -34,9 +61,11 @@ function Get-ClientSaveSnapshot([string]$Directory) {
 }
 
 # Exercise the UI after the guest has already loaded a profile. No CLI host,
-# join, seed or clock flags: both games must negotiate twice through F9.
+# join, seed or clock flags. Both games negotiate each session through F9.
 function Invoke-LobbyReplay {
     param([string[]]$Names)
+    $stress = $Scenario -eq 'reconnect'
+    $expected = if ($stress) { $Cycles } else { 2 }
     $processes = @{}
     $logs = @{}
     try {
@@ -50,21 +79,32 @@ function Invoke-LobbyReplay {
             }
             if ($name -eq 'join') { $before = @(Get-ClientSaveSnapshot "$dir/user") }
             $logs[$name] = "$dir/play.log"
+            $replay = "tests/replays/lobby_$name.csv"
+            if ($stress) {
+                $replay = "$dir/reconnect.csv"
+                Write-ReconnectReplay $name $replay $Cycles
+            }
             $arguments = @('--game_data_root=assets', "--user_data_root=$dir/user", "--cache_root=$dir/cache",
-                "--log_file=$dir/play.log", '--log_flush_interval=1', '--pvz_skip_intro=true',
+                "--log_file=$dir/play.log", "--log_max_files=$maxLogFiles", '--log_flush_interval=1', '--pvz_skip_intro=true',
                 '--pvz_input_trace=true', '--pvz_pause_on_focus_loss=false', '--pvz_mouse_cursor=true',
                 '--pvz_replay_controller=true', '--pvz_net_hash_interval=1', "--pvz_net_desync_dump=$dir/desync.json",
-                "--pvz_input_replay=tests/replays/lobby_$name.csv")
+                "--pvz_input_replay=$replay")
             $processes[$name] = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -WindowStyle Hidden
         }
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+        $nextSample = Get-Date
         foreach ($name in $Names) {
             do {
                 Start-Sleep -Milliseconds 250
+                if ($stress -and (Get-Date) -ge $nextSample) {
+                    Write-NetResourceSample @{host=$processes.host;client=$processes.join} "$runRoot/resources.csv"
+                    $nextSample = (Get-Date).AddSeconds(1)
+                }
                 if ($processes[$name].HasExited -or (Get-Date) -gt $deadline) {
                     throw "Lobby $name exited early or timed out. See $runRoot"
                 }
-            } until ((Test-Path $logs[$name]) -and (Select-String -Quiet -LiteralPath $logs[$name] -Pattern 'PvZ replay completed'))
+            } until ((Test-Path $logs[$name]) -and
+                     (Select-String -Quiet -ErrorAction SilentlyContinue -LiteralPath @(Get-LogParts $logs[$name]) -Pattern 'PvZ replay completed'))
         }
     } finally {
         foreach ($p in $processes.Values) {
@@ -75,7 +115,7 @@ function Invoke-LobbyReplay {
         }
     }
     foreach ($name in $Names) {
-        $text = Get-Content -Raw -LiteralPath $logs[$name]
+        $text = Read-RunLog $logs[$name]
         if ($processes[$name].ExitCode -ne 0 -or $text -match '\[critical\]|timed out|desync at|Unhandled guest') {
             throw "Lobby $name failed. See $runRoot"
         }
@@ -85,21 +125,23 @@ function Invoke-LobbyReplay {
             }
             if ([regex]::Matches($text, 'PvZ lobby closed').Count -ne 3) { throw "Dialog leak in $runRoot" }
         } else {
-            if ([regex]::Matches($text, 'PvZ net summary:.*hashes=[1-9]\d+ desyncs=0').Count -ne 2) {
-                throw "Expected two clean connections in $runRoot"
+            if ([regex]::Matches($text, 'PvZ net summary:.*hashes=[1-9]\d+ desyncs=0').Count -ne $expected -or
+                [regex]::Matches($text, 'PvZ net summary:').Count -ne $expected) {
+                throw "Expected $expected clean connections in $runRoot"
             }
             $seeds = @([regex]::Matches($text, 'PvZ lobby synchronized seed \d+') | ForEach-Object { $_.Value })
             if ($name -eq 'host') {
                 $hostSeeds = $seeds
-                if ([regex]::Matches($text, 'PvZ lobby status closed').Count -ne 2) { throw "F9 status failed" }
-            } elseif ($seeds.Count -ne 2 -or ($seeds -join ',') -ne ($hostSeeds -join ',')) {
+                if ([regex]::Matches($text, 'PvZ lobby status closed').Count -ne $expected) { throw "F9 status failed" }
+            } elseif ($seeds.Count -ne $expected -or ($seeds -join ',') -ne ($hostSeeds -join ',')) {
                 throw "Session seeds differ in $runRoot"
             }
         }
     }
     if ($Names -contains 'join') {
         $offset = 0
-        foreach ($level in 7,11) {
+        for ($index = 0; $index -lt $expected; $index++) {
+            $level = if ($index % 2) { 11 } else { 7 }
             foreach ($marker in "PvZ replay fixture Adventure level $level",
                                 "PvZ lobby applied host profile: adventure=$hostLevel ",
                                 'PvZ lobby synchronized seed', 'PvZ net summary: role=client',
@@ -111,6 +153,12 @@ function Invoke-LobbyReplay {
         }
         $after = @(Get-ClientSaveSnapshot "$runRoot/join/user")
         if ($before.Count -lt 3 -or (Compare-Object $before $after)) { throw "Client saves changed in $runRoot" }
+    }
+    if ($stress) {
+        & python -I scripts/analyze_net_resources.py $runRoot --cycles $Cycles | Out-Host
+        if ($LASTEXITCODE) { throw "Resource verification failed in $runRoot" }
+        Write-Host "PASS F9: $Cycles sessions, $($before.Count) client files unchanged"
+        return @{scenario='reconnect'; passed=$true; cycles=$Cycles; files_checked=$before.Count; dir=$runRoot}
     }
     Write-Host "PASS F9: $Names"
     return @{ scenario = "lobby-$($Names[0])"; dir = $runRoot }
@@ -199,7 +247,7 @@ function Invoke-LoopbackScenario {
         $before = @(Get-ClientSaveSnapshot $clientUser)
         if ($before.Count -lt 3) { throw 'Profile protection requires a populated test profile' }
     }
-    if ($Name -eq 'dualmouse') { $commonArgs += '--pvz_input_trace=true' }
+    if ($Name -in 'dualmouse','soak') { $commonArgs += '--pvz_input_trace=true' }
     $relayProc = $null
     if ($RelayPort -gt 0) {
         if (-not (Test-Path -LiteralPath $relayExe)) {
@@ -215,6 +263,7 @@ function Invoke-LoopbackScenario {
         "--user_data_root=$hostUser",
         "--cache_root=$dir/host-cache",
         "--log_file=$hostLog",
+        "--log_max_files=$maxLogFiles",
         "--pvz_net_host=$Port",
         "--pvz_net_desync_dump=$hostDesyncDump",
         "--pvz_input_replay=$([System.IO.Path]::GetFullPath($ReplayP1))",
@@ -231,6 +280,7 @@ function Invoke-LoopbackScenario {
         "--user_data_root=$clientUser",
         "--cache_root=$dir/client-cache",
         "--log_file=$clientLog",
+        "--log_max_files=$maxLogFiles",
         $joinArg,
         "--pvz_net_desync_dump=$clientDesyncDump",
         "--pvz_input_replay=$([System.IO.Path]::GetFullPath($ReplayP2))",
@@ -255,10 +305,15 @@ function Invoke-LoopbackScenario {
         $clientProc = Start-Process -FilePath $exe -ArgumentList $clientArgs -PassThru -WindowStyle Hidden
 
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+        $nextSample = Get-Date
         while ((-not $hostProc.HasExited -or -not $clientProc.HasExited) -and (Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 200
+            if ($Name -eq 'soak' -and (Get-Date) -ge $nextSample) {
+                Write-NetResourceSample @{host=$hostProc;client=$clientProc} "$dir/resources.csv"
+                $nextSample = (Get-Date).AddSeconds(1)
+            }
             if ($Name -eq 'profileretry' -and !$repaired -and (Test-Path $clientLog) -and
-                (Select-String -Quiet -LiteralPath $clientLog -Pattern 'net local profile unavailable')) {
+                (Select-String -Quiet -ErrorAction SilentlyContinue -LiteralPath @(Get-LogParts $clientLog) -Pattern 'net local profile unavailable')) {
                 [IO.File]::WriteAllBytes($summaryFile, $corrected)
                 $repaired = $true
             }
@@ -287,8 +342,8 @@ function Invoke-LoopbackScenario {
         }
     }
 
-    $hostText = if (Test-Path $hostLog) { Get-Content $hostLog -Raw } else { '' }
-    $clientText = if (Test-Path $clientLog) { Get-Content $clientLog -Raw } else { '' }
+    $hostText = Read-RunLog $hostLog
+    $clientText = Read-RunLog $clientLog
 
     if ($Name -eq 'coop' -and ($hostText -notmatch 'PvZ lobby status opened' -or
         $hostText -notmatch 'PvZ lobby status closed' -or $clientText -match 'PvZ lobby status opened')) {
@@ -414,7 +469,7 @@ function Invoke-LoopbackScenario {
         return [ordered]@{scenario=$Name;passed=$true;host_exit=$hostExit;client_exit=$clientExit;
                          files_checked=$before.Count;host_summary=$hostSummary;client_summary=$clientSummary;dir=$dir}
     }
-    if ($Name -eq 'dualmouse') {
+    if ($Name -in 'dualmouse','soak') {
         foreach ($marker in 'VS pick side click user 0 target 1 side -1 -> 1',
                             'VS pick side click user 1 target 0 side -1 -> 0',
                             'phase 2 sides 1,0 ready 1,1') {
@@ -463,10 +518,17 @@ function Invoke-LoopbackScenario {
     if ($Name -eq 'dualmouse' -and [int]$compare.a.playing_modes.'76' -le 0) {
         throw 'Dual mouse test stopped before active VS gameplay'
     }
+    if ($Name -eq 'soak' -and ($compare.a.frames -ne $StateFrames -or $compare.a.playing_modes.'76' -lt 1000)) {
+        throw 'Incomplete Versus stress run'
+    }
     if ($compare.a.board_frames -le 0) {
         throw "Scenario '$Name' never reached Board (board_frames=$($compare.a.board_frames))!"
     }
 
+    if ($Name -eq 'soak') {
+        & python -I scripts/analyze_net_resources.py $dir | Out-Host
+        if ($LASTEXITCODE) { throw "Resource verification failed in $dir" }
+    }
     Write-Host "  PASS: frames=$($compare.a.frames), board_frames=$($compare.a.board_frames), peak=$($compare.a.peak_counts | ConvertTo-Json -Compress), differing_frames=0"
     return [ordered]@{
         scenario = $Name
@@ -485,6 +547,19 @@ function Invoke-LoopbackScenario {
 }
 
 $results = @()
+if ($Scenario -eq 'soak') {
+    foreach ($player in 'p1','p2') {
+        $baseReplay = Get-Content "tests/replays/net_loopback_dualmouse_$player.csv"
+        $moves = for ($step = 4600; $step -lt $StressFrames; $step += 50) {
+            $x = 160 + ($step % 500)
+            if ($player -eq 'p2') { $x = 800 - $x }
+            "$step,$x,300,move"
+        }
+        ($baseReplay + $moves) | Set-Content -Encoding ascii -LiteralPath "$runRoot/$player.csv"
+    }
+    $results += Invoke-LoopbackScenario -Name 'soak' -Port 27376 -StateFrames $StressFrames `
+        -ReplayP1 "$runRoot/p1.csv" -ReplayP2 "$runRoot/p2.csv"
+}
 if ($Scenario -eq 'all' -or $Scenario -eq 'coop') {
     $results += Invoke-LoopbackScenario -Name 'coop' -Port 27115 `
         -ReplayP1 'tests/replays/net_loopback_coop_p1.csv' `
@@ -549,6 +624,10 @@ if ($Scenario -eq 'all' -or $Scenario -eq 'profileboard') {
     $results += Invoke-LoopbackScenario -Name 'profileboard' -Port 27374 -StateFrames 680 `
         -ReplayP1 'tests/replays/net_loopback_profileguard_host.csv' `
         -ReplayP2 'tests/replays/net_loopback_profileboard_client.csv'
+}
+
+if ($Scenario -eq 'reconnect') {
+    $results += Invoke-LobbyReplay -Names @('host', 'join')
 }
 
 if ($Scenario -eq 'lobby' -or $Scenario -eq 'all') {

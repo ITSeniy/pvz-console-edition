@@ -397,6 +397,8 @@ if(BUILD_TESTING)
         target_link_libraries(pvz-udp-relay PRIVATE ws2_32)
     endif()
     if(Python3_Interpreter_FOUND)
+        add_test(NAME net_resource_report COMMAND ${Python3_EXECUTABLE} -I -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/net_resource_test.py)
         add_test(NAME net_relay COMMAND ${Python3_EXECUTABLE} -I
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/net_relay_test.py $<TARGET_FILE:pvz-udp-relay>)
     endif()
