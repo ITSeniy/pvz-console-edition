@@ -1,0 +1,32 @@
+# Host code and tests only. The game itself is generated from the player's own
+# copy, so neither it nor the generated sources may reach this runner.
+name: macOS check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["port/macos*"]
+  pull_request:
+    paths: ["src/**", "tests/**", "cmake/**", "CMakeLists.txt", "CMakePresets.json", "build-macos.sh", "sdk.lock.json"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Apple Silicon, runner: macos-15, arch: arm64 }
+          - { name: Intel, runner: macos-15-intel, arch: amd64 }
+          - { name: Apple Silicon from Intel (compile only), runner: macos-15-intel, arch: arm64 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - run: command -v ninja || brew install ninja
+      - run: ./build-macos.sh check
+        env:
+          PVZ_ARCH: ${{ matrix.arch }}

@@ -16,6 +16,7 @@ endif()
 # Keep the generated guest symbols and internal target name stable.
 set(REXGLUE_HOST_TARGET pvz)
 include(cmake/rexglue.cmake)
+include(cmake/arm64.cmake)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     config/game.lock.json metadata/icons/app.ico metadata/icons/game.png)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/config/game.lock.json" PVZ_GAME_LOCK)
@@ -274,6 +275,10 @@ if(BUILD_TESTING)
     add_executable(portable_hash_test tests/portable_hash_test.cpp)
     target_include_directories(portable_hash_test PRIVATE src)
     add_test(NAME portable_hash COMMAND portable_hash_test)
+    add_test(NAME guest_barriers COMMAND ${CMAKE_COMMAND}
+        -Dscript=${CMAKE_CURRENT_SOURCE_DIR}/cmake/guest-barriers.cmake
+        -Dwork=${CMAKE_CURRENT_BINARY_DIR}/guest-barriers-test
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/guest_barriers_test.cmake)
     add_executable(xbox_layout_test tests/xbox_layout_test.cpp)
     target_include_directories(xbox_layout_test PRIVATE src
         $<TARGET_PROPERTY:rex::runtime,INTERFACE_INCLUDE_DIRECTORIES>)
@@ -465,6 +470,7 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/Plants vs. Zombies (USA) (En,Ja,Fr,De,Es,It).iso")
 endif()
 
+pvz_keep_guest_barriers()
 rexglue_setup_target(pvz GPU_PLUGINS xenos)
 add_custom_command(TARGET pvz POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different

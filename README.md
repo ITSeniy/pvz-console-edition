@@ -213,6 +213,17 @@ maximum frame intervals every two seconds. The script makes no ownership
 declaration for an XBLA import. Mouse controls are enabled by default.
 If the intro stutters, use `./build-macos.sh run --pvz_skip_intro=true`.
 
+An Intel Mac can also build the Apple Silicon version, but cannot run it:
+
+```sh
+PVZ_ARCH=arm64 ./build-macos.sh build
+PVZ_ARCH=arm64 ./build-macos.sh package
+```
+
+`package` puts a signed-to-run-locally app without game data into `dist/`. Leave out
+`PVZ_ARCH` to package the version for the Mac you are on. Generated code contains parts
+of the game, so build the app on your own computer. The GitHub workflow runs only `check`.
+
 For fullscreen, use **Help & Options → PC Settings → Video → Display**. The game stays in
 the current macOS Space to keep the picture visible during transitions. The
 green button zooms the window. To test native fullscreen Spaces, use
