@@ -10,6 +10,10 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#else
+#include <cstdlib>
+#include <pwd.h>
+#include <unistd.h>
 #endif
 
 REX_EXTERN(__imp__sub_82616510); // Native HRESULT wrapper for XamUserGetSigninInfo.
@@ -24,6 +28,21 @@ const std::string& WindowsName() {
       std::string utf8(bytes, '\0');
       WideCharToMultiByte(CP_UTF8, 0, wide, int(length - 1), utf8.data(), bytes, nullptr, nullptr);
       // Xbox's local sign-in buffer is 16 bytes including its terminator.
+      size_t end = std::min<size_t>(utf8.size(), 15);
+      while (end < utf8.size() && end && (static_cast<unsigned char>(utf8[end]) & 0xC0) == 0x80) --end;
+      utf8.resize(end);
+      if (!utf8.empty()) return utf8;
+    }
+#else
+    std::string utf8;
+    if (const passwd* pw = getpwuid(geteuid()); pw && pw->pw_name && *pw->pw_name) {
+      utf8 = pw->pw_name;
+    } else if (const char* env = std::getenv("USER"); env && *env) {
+      utf8 = env;
+    } else if (const char* env = std::getenv("LOGNAME"); env && *env) {
+      utf8 = env;
+    }
+    if (!utf8.empty()) {
       size_t end = std::min<size_t>(utf8.size(), 15);
       while (end < utf8.size() && end && (static_cast<unsigned char>(utf8[end]) & 0xC0) == 0x80) --end;
       utf8.resize(end);

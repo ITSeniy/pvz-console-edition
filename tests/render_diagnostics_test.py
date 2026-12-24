@@ -31,7 +31,8 @@ with tempfile.TemporaryDirectory() as temp:
         result = subprocess.run([exe, f'--game_data_root={assets}', f'--user_data_root={root / "user"}',
                                  f'--cache_root={root / "cache"}', f'--log_file={log}', *args],
                                 env={k: v for k, v in os.environ.items() if k != 'PVZ_TEST_IMPORT_DIALOG'},
-                                timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+                                timeout=10,
+                                **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
         text = log.read_text(encoding='utf-8', errors='replace')
         if (result.returncode != 2 or 'PvZ render diagnostic failed' not in text or expected not in text
                 or 'PvZ edition:' in text or trace.exists()):

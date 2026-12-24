@@ -204,6 +204,32 @@ struct DisplayClock {
   }
 };
 }
+#else
+#include <SDL3/SDL.h>
+#include <cmath>
+#include <thread>
+
+namespace {
+std::atomic<bool> sdl_synchronize{false};
+std::atomic<unsigned> sdl_display_hz{60};
+
+unsigned QuerySdlRefreshRate() {
+  if (!SDL_WasInit(SDL_INIT_VIDEO)) return 60;
+  SDL_DisplayID display = 0;
+  int window_count = 0;
+  if (SDL_Window** windows = SDL_GetWindows(&window_count)) {
+    if (window_count > 0 && windows[0]) display = SDL_GetDisplayForWindow(windows[0]);
+    SDL_free(windows);
+  }
+  if (!display) display = SDL_GetPrimaryDisplay();
+  const SDL_DisplayMode* mode = display ? SDL_GetCurrentDisplayMode(display) : nullptr;
+  if (!mode && display) mode = SDL_GetDesktopDisplayMode(display);
+  if (mode && mode->refresh_rate > 1.0f) {
+    return std::clamp(static_cast<unsigned>(std::lround(mode->refresh_rate)), 30u, 360u);
+  }
+  return 60;
+}
+}
 #endif
 bool pvz::WaitForDisplayRefresh() {
 #ifdef _WIN32
@@ -233,7 +259,27 @@ bool pvz::WaitForDisplayRefresh() {
     if (waits) { clock.last = now; return false; }
   }
 #else
-  return false;
+  if (!sdl_synchronize.load(std::memory_order_relaxed)) return false;
+  const unsigned hz = std::max(sdl_display_hz.load(std::memory_order_relaxed), 1u);
+  if (rex::cvar::Query<bool>("pvz_fps_cap_60") && hz > 65) return false;
+  const unsigned refreshes = (hz + 99u) / 100u;
+  static thread_local unsigned logged_hz = 0, logged_refreshes = 0;
+  if (hz != logged_hz || refreshes != logged_refreshes) {
+    REXLOG_INFO("PvZ frame pacing: {} Hz display, a frame every {} refresh(es)", hz, refreshes);
+    logged_hz = hz;
+    logged_refreshes = refreshes;
+  }
+  using Clock = std::chrono::steady_clock;
+  static thread_local Clock::time_point next{};
+  const auto period = std::chrono::nanoseconds(1000000000ll * refreshes / hz);
+  const auto now = Clock::now();
+  if (next == Clock::time_point{} || now > next + period * 2) {
+    next = now;
+  } else if (now < next) {
+    std::this_thread::sleep_until(next);
+  }
+  next += period;
+  return true;
 #endif
 }
 bool pvz::InstallDisplaySync(rex::ui::GraphicsProvider* provider, void* window, bool enabled) {
@@ -248,7 +294,18 @@ bool pvz::InstallDisplaySync(rex::ui::GraphicsProvider* provider, void* window, 
   // driver code is modified; recreation/resizing keeps using the same path.
   return Bind(table + 15, reinterpret_cast<void*>(&Create));
 #else
-  return false;
+  (void)window;
+  if (!provider) return false;
+  sdl_display_hz.store(QuerySdlRefreshRate(), std::memory_order_relaxed);
+  sdl_synchronize.store(enabled, std::memory_order_relaxed);
+  return true;
+#endif
+}
+void pvz::RefreshDisplaySyncRate() {
+#ifndef _WIN32
+  if (sdl_synchronize.load(std::memory_order_relaxed)) {
+    sdl_display_hz.store(QuerySdlRefreshRate(), std::memory_order_relaxed);
+  }
 #endif
 }
 #ifdef _WIN32
@@ -276,5 +333,7 @@ void pvz::RemoveDisplaySync() {
       DWORD ignored; VirtualProtect(it->slot, sizeof(void*), protection, &ignored);
     }
   }
+#else
+  sdl_synchronize.store(false, std::memory_order_relaxed);
 #endif
 }

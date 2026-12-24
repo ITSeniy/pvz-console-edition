@@ -9,6 +9,8 @@
 #include <string>
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <SDL3/SDL.h>
 #endif
 
 REXCVAR_DEFINE_STRING(pvz_render_scale, "auto", "PvZ",
@@ -97,7 +99,21 @@ int MonitorHeight() {
   return int(mode.dmPelsHeight);
 }
 #else
-int MonitorHeight() { return 720; }
+int MonitorHeight() {
+  if (!SDL_WasInit(SDL_INIT_VIDEO)) return 720;
+  SDL_DisplayID display = 0;
+  const int wanted = std::max(rex::cvar::Query<int32_t>("monitor"), 1);
+  int count = 0;
+  if (SDL_DisplayID* displays = SDL_GetDisplays(&count)) {
+    if (wanted > 1 && wanted <= count) display = displays[wanted - 1];
+    SDL_free(displays);
+  }
+  if (!display) display = SDL_GetPrimaryDisplay();
+  const SDL_DisplayMode* mode = display ? SDL_GetDesktopDisplayMode(display) : nullptr;
+  if (!mode || mode->h <= 0) return 720;
+  const double density = mode->pixel_density > 0.0f ? double(mode->pixel_density) : 1.0;
+  return std::max(int(std::lround(double(mode->h) * density)), 1);
+}
 #endif
 }
 

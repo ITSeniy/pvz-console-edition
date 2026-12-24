@@ -428,15 +428,16 @@ if(BUILD_TESTING)
     # Register the same bridge switch without linking gameplay hooks.
     target_sources(bridge_mnk_test PRIVATE tests/bridge_mnk_cvars.cpp src/key_bindings.cpp src/render_scale.cpp)
     add_test(NAME bridge_mnk COMMAND bridge_mnk_test)
+    add_executable(game_edition_test tests/game_edition_test.cpp src/game_edition.cpp)
+    target_include_directories(game_edition_test PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
+    target_link_libraries(game_edition_test PRIVATE rex::runtime)
     if(WIN32)
-        add_executable(game_edition_test tests/game_edition_test.cpp src/game_edition.cpp)
-        target_include_directories(game_edition_test PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
-        target_link_libraries(game_edition_test PRIVATE rex::runtime bcrypt)
-        rexglue_apply_target_settings(game_edition_test)
-        add_test(NAME game_edition COMMAND game_edition_test ${CMAKE_CURRENT_SOURCE_DIR}/assets
-            "${CMAKE_CURRENT_SOURCE_DIR}/Plants vs. Zombies (World) (XBLA)/584109FF/000D0000/281104A67F7C961E2736A5F6F524D43FC81EB79158"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Plants vs. Zombies (USA) (En,Ja,Fr,De,Es,It).iso")
+        target_link_libraries(game_edition_test PRIVATE bcrypt)
     endif()
+    rexglue_apply_target_settings(game_edition_test)
+    add_test(NAME game_edition COMMAND game_edition_test ${CMAKE_CURRENT_SOURCE_DIR}/assets
+        "${CMAKE_CURRENT_SOURCE_DIR}/Plants vs. Zombies (World) (XBLA)/584109FF/000D0000/281104A67F7C961E2736A5F6F524D43FC81EB79158"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Plants vs. Zombies (USA) (En,Ja,Fr,De,Es,It).iso")
 endif()
 
 rexglue_setup_target(pvz GPU_PLUGINS xenos)

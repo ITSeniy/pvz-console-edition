@@ -2,6 +2,7 @@
 namespace rex::ui { class GraphicsProvider; }
 namespace pvz {
 bool InstallDisplaySync(rex::ui::GraphicsProvider*, void* window, bool enabled);
+void RefreshDisplaySyncRate();
 void RemoveDisplaySync();
 // The game finished drawing a frame, before the frame clock wait (trace only).
 void NoteFrameReady();

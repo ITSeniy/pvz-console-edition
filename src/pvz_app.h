@@ -36,6 +36,7 @@
 #include <rex/ui/imgui_dialog.h>
 #include <rex/ui/windowed_app_context.h>
 #include <imgui.h>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -48,9 +49,15 @@
 #include <Windows.h>
 #include <commdlg.h>
 #else
+#include <cerrno>
 #include <cstdio>
+#include <fcntl.h>
 #include <string>
+#include <string_view>
+#include <sys/file.h>
 #include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
 #include <SDL3/SDL_messagebox.h>
 #endif
 
@@ -118,6 +125,7 @@ class PvzApp : public rex::ReXApp {
   void OnMouseMove(rex::ui::MouseEvent& event) override { CapturePointer(event); }
   void OnWindowPixelSizeChanged(uint32_t pixel_width, uint32_t pixel_height) override {
     pvz::NotifyWindowPixelSize(pixel_width, pixel_height);
+    pvz::RefreshDisplaySyncRate();
     ReXApp::OnWindowPixelSizeChanged(pixel_width, pixel_height);
   }
   void OnPostSetup() override {
@@ -178,6 +186,7 @@ class PvzApp : public rex::ReXApp {
     if (auto point = CapturePointer(event)) pvz::PublishWheel(*point, event.scroll_y());
   }
   void OnWindowFocusChanged(bool focused) override {
+    if (focused) pvz::RefreshDisplaySyncRate();
     if (pvz::net::IsSessionActive()) {
       if (!focused) pvz::ResetKeyboardInput();
       return;
@@ -210,6 +219,30 @@ class PvzApp : public rex::ReXApp {
       CloseHandle(handle);
     };
     std::unique_ptr<void, decltype(release)> guard(mutex, release);
+    return ReXApp::ConstructRuntime(paths);
+  }
+#else
+  bool ConstructRuntime(const rex::PathConfig& paths) override {
+    const char* runtime_dir = std::getenv("XDG_RUNTIME_DIR");
+    std::error_code ec;
+    const auto lock_dir = (runtime_dir && *runtime_dir)
+        ? std::filesystem::path(runtime_dir)
+        : std::filesystem::temp_directory_path(ec);
+    const auto lock_path = (lock_dir.empty() ? std::filesystem::path("/tmp") : lock_dir) /
+        "pvz-console-edition-guest-memory.lock";
+    const int fd = open(lock_path.c_str(), O_CREAT | O_RDWR, 0600);
+    if (fd >= 0) {
+      while (flock(fd, LOCK_EX) != 0 && errno == EINTR) {}
+    }
+    struct Guard {
+      int fd;
+      ~Guard() {
+        if (fd >= 0) {
+          flock(fd, LOCK_UN);
+          close(fd);
+        }
+      }
+    } guard{fd};
     return ReXApp::ConstructRuntime(paths);
   }
 #endif
@@ -448,19 +481,55 @@ class PvzApp : public rex::ReXApp {
     if (package.empty() && window()) {
       window()->SetCursorVisibility(rex::ui::Window::CursorVisibility::kVisible);
       error = "Install zenity or kdialog, or specify the file with --pvz_unlock_package=<file>.";
-      for (const char* command : {
-          "zenity --file-selection --title='Choose your Plants vs. Zombies package or Xbox 360 disc image' 2>/dev/null",
-          "kdialog --getopenfilename . 2>/dev/null"}) {
-        FILE* pipe = popen(command, "r");
-        if (!pipe) continue;
+      const auto title = rex::string::to_utf8(pvz::setup::kChoose(pvz::ConfiguredLanguage()));
+      const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
+      const bool prefer_kde = (std::getenv("KDE_FULL_SESSION") != nullptr) ||
+          (desktop && std::string_view(desktop).find("KDE") != std::string_view::npos);
+      const std::vector<const char*> kdialog_cmd = {
+          "kdialog", "--title", title.c_str(), "--getopenfilename", ".", nullptr};
+      const std::vector<const char*> zenity_cmd = {
+          "zenity", "--file-selection", "--title", title.c_str(), nullptr};
+      const std::array<const std::vector<const char*>*, 2> pickers = prefer_kde
+          ? std::array<const std::vector<const char*>*, 2>{&kdialog_cmd, &zenity_cmd}
+          : std::array<const std::vector<const char*>*, 2>{&zenity_cmd, &kdialog_cmd};
+      for (const auto* argv : pickers) {
+        int fds[2]{-1, -1};
+        if (pipe(fds) != 0) continue;
+        const pid_t pid = fork();
+        if (pid < 0) {
+          close(fds[0]);
+          close(fds[1]);
+          continue;
+        }
+        if (pid == 0) {
+          close(fds[0]);
+          dup2(fds[1], STDOUT_FILENO);
+          close(fds[1]);
+          const int devnull = open("/dev/null", O_WRONLY);
+          if (devnull >= 0) {
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+          }
+          execvp((*argv)[0], const_cast<char* const*>(argv->data()));
+          _exit(127);
+        }
+        close(fds[1]);
         std::string chosen;
-        for (int c; (c = std::fgetc(pipe)) != EOF;) chosen += static_cast<char>(c);
-        const int status = pclose(pipe);
+        char chunk[512];
+        for (;;) {
+          const ssize_t got = read(fds[0], chunk, sizeof(chunk));
+          if (got > 0) chosen.append(chunk, size_t(got));
+          else if (got == 0) break;
+          else if (errno != EINTR) break;
+        }
+        close(fds[0]);
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
         // 127: this picker is not installed. Any other status is the player's answer.
-        if (status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) > 1) continue;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) > 1) continue;
         error.clear();
         if (WEXITSTATUS(status) == 1) break;
-        if (!chosen.empty() && chosen.back() == '\n') chosen.pop_back();
+        while (!chosen.empty() && (chosen.back() == '\n' || chosen.back() == '\r')) chosen.pop_back();
         package = chosen;
         break;
       }
@@ -507,11 +576,16 @@ class PvzApp : public rex::ReXApp {
         rex::ui::Window::CursorVisibility::kHidden);
     const bool vsync = rex::cvar::Query<bool>("pvz_vsync");
     if (applied_vsync_ != vsync) {
-      // Recreate the swap chain with the matching tearing capability. The
-      // display-sync binding also supplies the actual DXGI Present interval.
+      // Recreate the swap chain with the matching tearing capability.
+#ifdef _WIN32
+      // The display-sync binding also supplies the actual DXGI Present interval.
       rex::cvar::SetFlagByName("d3d12_allow_variable_refresh_rate_and_tearing", vsync ? "false" : "true");
+#else
+      rex::cvar::SetFlagByName("vulkan_allow_present_mode_immediate", vsync ? "false" : "true");
+      rex::cvar::SetFlagByName("vulkan_allow_present_mode_fifo_relaxed", vsync ? "false" : "true");
+#endif
       // Keep the same presentation path for both settings. The native swap
-      // hook supplies the 60 FPS clock; SDK guest VSync waits are disabled.
+      // hook supplies the frame clock; SDK guest VSync waits are disabled.
       rex::cvar::SetFlagByName("host_present_from_non_ui_thread", "true");
       auto* graphics = runtime()->graphics_system();
       const bool installed = graphics && pvz::InstallDisplaySync(graphics->provider(), window()->GetNativeWindowHandle(), vsync);
@@ -519,10 +593,15 @@ class PvzApp : public rex::ReXApp {
         window()->SetPresenter(nullptr);
         window()->SetPresenter(presenter);
       }
-      if (!installed) REXLOG_WARN("PvZ DXGI synchronization binding unavailable for this presenter");
+      if (!installed) REXLOG_WARN("PvZ display synchronization binding unavailable for this presenter");
       applied_vsync_ = vsync;
+#ifdef _WIN32
       REXLOG_INFO("PvZ display synchronization: {} (DXGI tearing {}, frames paced by {})", vsync, !vsync,
           vsync ? std::string("display refresh") : std::to_string(rex::cvar::Query<int32_t>("pvz_frame_limit")) + " FPS timer");
+#else
+      REXLOG_INFO("PvZ display synchronization: {} (Vulkan immediate {}, frames paced by {})", vsync, !vsync,
+          vsync ? std::string("display refresh") : std::to_string(rex::cvar::Query<int32_t>("pvz_frame_limit")) + " FPS timer");
+#endif
     }
     const auto mode = rex::cvar::Query<std::string>("pvz_display_mode");
     if (applied_display_ == mode) return;

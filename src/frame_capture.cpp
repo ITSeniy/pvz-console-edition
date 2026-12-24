@@ -317,8 +317,91 @@ bool SavePng(const rex::ui::RawImage& frame, const std::filesystem::path& target
   if (SUCCEEDED(init)) CoUninitialize();
   return saved;
 #else
-  (void)frame; (void)target;
-  return false;
+  if (!frame.width || !frame.height || frame.stride < frame.width * 4) return false;
+  const size_t min_bytes = size_t(frame.height - 1) * frame.stride + size_t(frame.width) * 4;
+  if (frame.data.size() < min_bytes) return false;
+
+  const auto be32 = [](std::vector<uint8_t>& dst, uint32_t v) {
+    dst.push_back(uint8_t(v >> 24));
+    dst.push_back(uint8_t(v >> 16));
+    dst.push_back(uint8_t(v >> 8));
+    dst.push_back(uint8_t(v));
+  };
+  const auto crc32 = [](const uint8_t* data, size_t len) -> uint32_t {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+      c ^= data[i];
+      for (int bit = 0; bit < 8; ++bit) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return c ^ 0xFFFFFFFFu;
+  };
+  const auto write_chunk = [&](std::vector<uint8_t>& dst, const char type[4],
+                               const uint8_t* payload, size_t len) {
+    be32(dst, uint32_t(len));
+    const size_t start = dst.size();
+    dst.insert(dst.end(), type, type + 4);
+    if (len) dst.insert(dst.end(), payload, payload + len);
+    be32(dst, crc32(dst.data() + start, 4 + len));
+  };
+
+  const size_t row_bytes = 1 + size_t(frame.width) * 3;
+  std::vector<uint8_t> raw;
+  raw.reserve(size_t(frame.height) * row_bytes);
+  for (uint32_t y = 0; y < frame.height; ++y) {
+    raw.push_back(0);  // PNG filter type 0 (None)
+    const uint8_t* row = frame.data.data() + size_t(y) * frame.stride;
+    for (uint32_t x = 0; x < frame.width; ++x) {
+      const uint8_t* px = row + size_t(x) * 4;
+      raw.push_back(px[0]);
+      raw.push_back(px[1]);
+      raw.push_back(px[2]);
+    }
+  }
+
+  // RFC 1950 zlib stream with RFC 1951 uncompressed (stored) DEFLATE blocks.
+  constexpr size_t kBlockMax = 65535;
+  std::vector<uint8_t> zstream;
+  zstream.reserve(2 + raw.size() + (raw.size() / kBlockMax + 1) * 5 + 4);
+  zstream.push_back(0x78);
+  zstream.push_back(0x01);
+  for (size_t pos = 0; pos < raw.size();) {
+    const size_t n = std::min(kBlockMax, raw.size() - pos);
+    const bool final_block = (pos + n == raw.size());
+    const uint16_t len16 = uint16_t(n);
+    const uint16_t nlen16 = uint16_t(~len16);
+    zstream.push_back(final_block ? 0x01 : 0x00);
+    zstream.push_back(uint8_t(len16 & 0xFF));
+    zstream.push_back(uint8_t(len16 >> 8));
+    zstream.push_back(uint8_t(nlen16 & 0xFF));
+    zstream.push_back(uint8_t(nlen16 >> 8));
+    zstream.insert(zstream.end(), raw.begin() + ptrdiff_t(pos), raw.begin() + ptrdiff_t(pos + n));
+    pos += n;
+  }
+  uint32_t s1 = 1, s2 = 0;
+  for (uint8_t b : raw) {
+    s1 += b;
+    if (s1 >= 65521u) s1 -= 65521u;
+    s2 += s1;
+    if (s2 >= 65521u) s2 -= 65521u;
+  }
+  be32(zstream, (s2 << 16) | s1);
+
+  std::vector<uint8_t> png;
+  png.reserve(8 + 25 + zstream.size() + 24);
+  static constexpr uint8_t kSig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+  png.insert(png.end(), std::begin(kSig), std::end(kSig));
+  std::vector<uint8_t> ihdr;
+  ihdr.reserve(13);
+  be32(ihdr, frame.width);
+  be32(ihdr, frame.height);
+  ihdr.insert(ihdr.end(), {8, 2, 0, 0, 0});  // 8-bit RGB, deflate, adaptive, non-interlaced
+  write_chunk(png, "IHDR", ihdr.data(), ihdr.size());
+  write_chunk(png, "IDAT", zstream.data(), zstream.size());
+  write_chunk(png, "IEND", nullptr, 0);
+
+  std::ofstream out(target, std::ios::binary);
+  out.write(reinterpret_cast<const char*>(png.data()), std::streamsize(png.size()));
+  return bool(out);
 #endif
 }
 

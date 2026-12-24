@@ -1,9 +1,13 @@
 // Compare b008's non-leaf wrappers against the extracted Xbox bodies. Each
 // side starts with fresh guest memory. External calls stop at the ABI boundary.
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
 #include "pvz_pch.h"
 #include <algorithm>
 #include <cstdio>
@@ -222,10 +226,22 @@ Trace Run(uint8_t* base, uint32_t addr, PPCFunc* fn, uint32_t i) {
 } // namespace
 
 int main() {
+#ifdef _WIN32
   auto* base = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x83000000, MEM_RESERVE, PAGE_NOACCESS));
   if (!base || !VirtualAlloc(base, 0x10000, MEM_COMMIT, PAGE_READWRITE) ||
       !VirtualAlloc(base + 0x827d0000, 0x10000, MEM_COMMIT, PAGE_READWRITE) ||
       !VirtualAlloc(base + 0x82890000, 0x10000, MEM_COMMIT, PAGE_READWRITE)) return 2;
+#else
+  void* mapped = mmap(nullptr, 0x83000000ULL, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (mapped == MAP_FAILED) return 2;
+  auto* base = static_cast<uint8_t*>(mapped);
+  if (mprotect(base, 0x10000, PROT_READ | PROT_WRITE) != 0 ||
+      mprotect(base + 0x827d0000, 0x10000, PROT_READ | PROT_WRITE) != 0 ||
+      mprotect(base + 0x82890000, 0x10000, PROT_READ | PROT_WRITE) != 0) {
+    munmap(base, 0x83000000ULL);
+    return 2;
+  }
+#endif
   int failures = 0;
   for (auto m : methods) {
     for (unsigned i = 0; i < 512; ++i) {
@@ -248,6 +264,10 @@ int main() {
     std::fprintf(stderr, "Missed injected Draw error\n");
     ++failures;
   }
+#ifdef _WIN32
   VirtualFree(base, 0, MEM_RELEASE);
+#else
+  munmap(base, 0x83000000ULL);
+#endif
   return failures != 0;
 }
