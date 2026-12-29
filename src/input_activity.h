@@ -13,8 +13,11 @@ struct PadSample {
 // A held button, neutral release or small analog noise is not a new action.
 class PadActivity {
  public:
+  uint16_t PressedButtons(const PadSample& sample) const {
+    return sample.buttons & ~previous_.buttons;
+  }
   bool Observe(PadSample sample) {
-    bool active = (sample.buttons & ~previous_.buttons) != 0;
+    bool active = PressedButtons(sample) != 0;
     for (size_t i = 0; i < sample.axes.size(); ++i) {
       const int threshold = i < 4 ? 7849 : 30;
       if (std::abs(sample.axes[i]) <= threshold) sample.axes[i] = 0;

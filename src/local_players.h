@@ -2,8 +2,13 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <string_view>
 
 namespace pvz {
+// Device numbers follow the input system's enumeration for this match.
+inline constexpr std::array<std::string_view, 7> kLocalLayouts{
+    "auto", "mouse_pad1", "pad1_mouse", "pad1_pad2", "pad2_pad1", "mouse_pad2", "pad2_mouse"};
+
 // Stable physical IDs survive re-enumeration and disconnection. Never promote
 // the other player when a controller is unplugged.
 class LocalPlayers {
@@ -29,7 +34,7 @@ class LocalPlayers {
     owner = key;
     return true;
   }
-  void Reset() { active_ = false; players_ = {}; adventure_pad_ = none; }
+  void Reset() { active_ = false; players_ = {}; adventure_pad_ = none; last_ = none; }
   // Adventure has no lobby. Separate physical pads before polling START,
   // while keeping solo mouse/keyboard ownership until a second pad joins.
   void PrepareAdventure(Key first) {
@@ -43,7 +48,32 @@ class LocalPlayers {
     Begin(adventure_pad_);
     return Observe(key) == 1;
   }
+  // With a mouse on the lawn the first pad is still polled as P1 for
+  // solo handover. Only START makes it a second player.
+  bool JoinMouseAdventure(Key key) {
+    if (active_ || !key || IsMouse(key)) return false;
+    Begin(mouse);
+    return Observe(key) == 1;
+  }
   void Begin(Key first) { active_ = true; players_ = {first ? first : mouse, none}; }
+  // Resolve both slots together. A missing device leaves automatic assignment
+  // intact, including the last pad which operated the main menu.
+  bool BeginConfigured(std::string_view layout, const std::array<Key, 2>& pads, bool mouse_enabled) {
+    if (active_ || layout == "auto") return false;
+    const auto device = [&](std::string_view name) {
+      if (name == "mouse" && mouse_enabled) return mouse;
+      if (name == "pad1") return pads[0];
+      if (name == "pad2") return pads[1];
+      return none;
+    };
+    const auto split = layout.find('_');
+    if (split == layout.npos) return false;
+    const auto first = device(layout.substr(0, split)), second = device(layout.substr(split + 1));
+    if (!first || !second || first == second) return false;
+    Begin(first);
+    players_[1] = second;
+    return true;
+  }
   bool Active() const { return active_; }
   int User(Key key) const {
     for (int i = 0; i < 2; ++i) if (key && players_[i] == key) return i;

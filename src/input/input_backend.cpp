@@ -28,6 +28,8 @@ using rex::X_STATUS;
 
 REXCVAR_DEFINE_BOOL(pvz_replay_controller, false, "Diagnostics",
                     "Use a diagnostic pad state source during an explicit input replay");
+REXCVAR_DEFINE_INT32(pvz_replay_pad_count, 2, "Diagnostics",
+                    "Number of virtual controllers enumerated by the replay driver").range(1, 2);
 
 namespace {
 std::mutex replay_pad_mutex;
@@ -35,6 +37,22 @@ std::array<pvz::PadSample, 2> replay_pad{};
 std::array<uint32_t, 2> replay_packet{};
 std::mutex players_mutex;
 pvz::LocalPlayers players;
+bool adventure_mouse_join = false;
+bool adventure_layout_checked = false;
+std::array<pvz::LocalPlayers::Key, 2> local_pads{};
+
+// Called once at local mode entry, under players_mutex. Network slots are
+// assigned by the session and must never depend on a peer's preferences.
+bool BeginConfiguredPlayers() {
+  const auto layout = rex::cvar::Query<std::string>("pvz_local_players");
+  if (layout == "auto") return false;
+  if (!players.BeginConfigured(layout, local_pads, rex::cvar::Query<bool>("pvz_mouse_cursor"))) {
+    REXLOG_INFO("PvZ local layout {} unavailable, using auto", layout);
+    return false;
+  }
+  REXLOG_INFO("PvZ local layout {} P1 {} P2 {}", layout, players.Player(0), players.Player(1));
+  return true;
+}
 // PlayStation pads by device, for the glyphs of each local player.
 std::unordered_map<uint64_t, bool> sony_devices;
 
@@ -58,7 +76,7 @@ class ReplayPad final : public InputDriver {
   ReplayPad() : InputDriver(nullptr, 0) {}
   X_STATUS Setup() override { return X_STATUS_SUCCESS; }
   void EnumerateDevices(std::vector<DeviceInfo>& out) override {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < REXCVAR_GET(pvz_replay_pad_count); ++i) {
       DeviceInfo info;
       info.id = static_cast<DeviceId>(replay_id + i);
       info.name = "PvZ regression pad " + std::to_string(i + 1);
@@ -112,8 +130,11 @@ class Assignment final : public DeviceAssignment {
     pad_->id = DeviceId::kInvalid;
     pvz::PublishSonyController(false);
     sony_devices.clear();
+    local_pads = {};
+    size_t count = 0;
     for (const auto& device : devices) {
       if (device.synthetic) continue;
+      if (count < local_pads.size()) local_pads[count++] = uint64_t(device.id);
       sony_devices[uint64_t(device.id)] = SonyDevice(device);
       if (device.ordinal == 0) {
         pad_->id = device.id;
@@ -174,15 +195,27 @@ class ObservedDriver final : public InputDriver {
                             {int16_t(g.thumb_lx), int16_t(g.thumb_ly), int16_t(g.thumb_rx),
                              int16_t(g.thumb_ry), g.left_trigger, g.right_trigger}};
       std::lock_guard lock(activity_mutex_);
-      const bool activity = activity_[id].Observe(sample);
+      auto& history = activity_[id];
+      const bool start = (history.PressedButtons(sample) & 0x0010) != 0;
+      const bool activity = history.Observe(sample);
       bool may_switch = true, may_rumble = false, accepted = true;
       {
         std::lock_guard players_lock(players_mutex);
         const auto key = uint64_t(id);
-        if (players.WaitingPad(key)) {
+        const bool waiting = players.WaitingPad(key);
+        if (start && adventure_mouse_join && pvz::MouseOwnsInput() &&
+            players.JoinMouseAdventure(key)) {
+          REXLOG_INFO("PvZ Adventure mouse P1 joined by pad P2 device {}", key);
+          // A pad already reserved for P2 is being polled as user 1.
+          // Otherwise hide this sample from P1. The user 1 poll reads it.
+          if (!waiting) {
+            *out = {};
+            return X_ERROR_SUCCESS;
+          }
+        } else if (waiting) {
           // Other buttons and stick motion on a spare pad must not take
           // control of the board or switch away from the solo mouse.
-          if (!activity || !(sample.buttons & 0x0010) || !players.JoinAdventure(key)) {
+          if (!start || !players.JoinAdventure(key)) {
             *out = {};
             return X_ERROR_SUCCESS;
           }
@@ -306,21 +339,50 @@ void pvz::PublishReplayPad(PadSample sample, uint32_t device) {
 
 void pvz::PrepareAdventurePads() {
   if (pvz::net::IsSessionActive()) return;
-  std::lock_guard lock(players_mutex);
+  std::unique_lock lock(players_mutex);
+  if (!adventure_layout_checked && !players.Active()) {
+    adventure_layout_checked = true;
+    if (BeginConfiguredPlayers()) {
+      lock.unlock();
+      PublishControllerActivity();
+      return;
+    }
+  }
   if (sony_devices.size() >= 2 && sony_devices.contains(players.FirstDevice()))
     players.PrepareAdventure(players.FirstDevice());
 }
 
-void pvz::BeginLocalPlayers(bool mouse_first) {
+void pvz::SetAdventureMouseJoin(bool available) {
   std::lock_guard lock(players_mutex);
+  adventure_mouse_join = available;
+}
+
+bool pvz::AdventureMouseJoinAvailable() {
+  std::lock_guard lock(players_mutex);
+  // A configured pad can own slot 1 before START signs it into the board.
+  return adventure_mouse_join && !sony_devices.empty() &&
+         (!players.Active() || (players.Player(0) == LocalPlayers::mouse &&
+                                sony_devices.contains(players.Player(1))));
+}
+
+void pvz::BeginLocalPlayers(bool mouse_first) {
+  std::unique_lock lock(players_mutex);
   if (players.Active()) return;
-  const auto pad = pvz::net::IsSessionActive() ? LocalPlayers::NetworkPad(0) : players.FirstDevice();
-  players.Begin(mouse_first ? LocalPlayers::mouse : pad);
+  const bool net = pvz::net::IsSessionActive();
+  const bool configured = !net && BeginConfiguredPlayers();
+  if (!configured) {
+    const auto pad = net ? LocalPlayers::NetworkPad(0) : players.FirstDevice();
+    players.Begin(mouse_first ? LocalPlayers::mouse : pad);
+  }
   REXLOG_INFO("PvZ local players started: player 1 device {}", players.Player(0));
+  lock.unlock();
+  if (configured) PublishControllerActivity();
 }
 
 void pvz::ResetLocalPlayers() {
   std::lock_guard lock(players_mutex);
+  adventure_mouse_join = false;
+  adventure_layout_checked = false;
   players.Reset();
 }
 

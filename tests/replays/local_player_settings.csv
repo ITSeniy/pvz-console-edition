@@ -1,0 +1,15 @@
+0,400,300,wait_title
+1,400,500,left_down
+1.15,400,500,left_up
+2,400,300,wait_menu
+4,478,444,left_down
+4.15,478,444,left_up
+9,398,351,left_down
+9.15,398,351,left_up
+10,398,252,left_down
+10.15,398,252,left_up
+11,398,327,left_down
+11.15,398,327,left_up
+12,398,327,left_down
+12.15,398,327,left_up
+14,400,300,move

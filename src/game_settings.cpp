@@ -4,6 +4,7 @@
 #include "game_edition.h"
 #include "mouse_bridge.h"
 #include "input_backend.h"
+#include "local_players.h"
 #include "pc_menus.h"
 #include "native_dialog.h"
 #include "cheats.h"
@@ -33,6 +34,8 @@
 #include <cmath>
 
 REXCVAR_DEFINE_BOOL(pvz_vsync, true, "PvZ", "Synchronize host presentation without guest GPU wait throttling");
+REXCVAR_DEFINE_STRING(pvz_local_players, "auto", "PvZ", "Local P1 and P2 devices for the next match")
+    .allowed({"auto", "mouse_pad1", "pad1_mouse", "pad1_pad2", "pad2_pad1", "mouse_pad2", "pad2_mouse"});
 REXCVAR_DEFINE_INT32(pvz_frame_limit, 60, "PvZ", "Frames per second without VSync; with VSync the display refresh paces frames (simulation keeps its native clock)").range(30, 240);
 REXCVAR_DEFINE_BOOL(pvz_fps_cap_60, false, "PvZ", "Cap presentation rate at 60 FPS (even with VSync on high-refresh displays or higher pvz_frame_limit)");
 REXCVAR_DEFINE_BOOL(pvz_skip_intro, false, "PvZ", "Skip startup intro videos (restart to replay)");
@@ -122,11 +125,11 @@ constexpr uint32_t kVsyncRow = 1003, kPauseRow = 1004, kDisplayRow = 1005, kIntr
     kLanguageRow = 1008, kResolutionRow = 1009, kKeyboardRow = 1010, kFpsCapRow = 1011,
     kCatVideo = 1012, kCatControls = 1013, kCatGame = 1014, kCatNative = 1015,
     kNativeRenderRow = 1016, kNativeAudioRow = 1017, kNativeIoRow = 1018, kNativeInputRow = 1019,
-    kNativeLogRow = 1020;
+    kNativeLogRow = 1020, kPlayersRow = 1021;
 constexpr std::array kExtraRows{
     kVsyncRow, kPauseRow, kDisplayRow, kResolutionRow, kIntroRow, kLanguageRow, kKeyboardRow,
     kFpsCapRow, kCatVideo, kCatControls, kCatGame, kCatNative,
-    kNativeRenderRow, kNativeAudioRow, kNativeIoRow, kNativeInputRow, kNativeLogRow};
+    kNativeRenderRow, kNativeAudioRow, kNativeIoRow, kNativeInputRow, kNativeLogRow, kPlayersRow};
 uint32_t ExtraRowId(size_t i) { return kExtraRows[i]; }
 enum class PcPage : uint8_t { Main, Categories, Video, Controls, Game, Native, Cheats, TreeCodes, Keyboard };
 // Cheats and Keyboard reuse Video's four buttons and the Game page's Cheats button.
@@ -446,6 +449,7 @@ void CancelCapture(SettingButton& setting) {
 
 void UpdateLabel(PPCContext& ctx, uint8_t* base, SettingButton& button) {
   const auto mode = rex::cvar::Query<std::string>("pvz_cursor_mode");
+  const auto players = REXCVAR_GET(pvz_local_players);
   const bool vsync = rex::cvar::Query<bool>("pvz_vsync");
   const bool fps_cap = REXCVAR_GET(pvz_fps_cap_60);
   const bool pause = REXCVAR_GET(pvz_pause_on_focus_loss);
@@ -456,7 +460,7 @@ void UpdateLabel(PPCContext& ctx, uint8_t* base, SettingButton& button) {
   const bool layer_log = rex::cvar::Query<bool>("pvz_native_log");
   std::string native = std::to_string(layer_log);
   for (size_t i = 0; i < kLayers.size(); ++i) native += std::to_string(pvz::layers::Chosen(pvz::layers::Layer(i)));
-  const auto signature = native + mode + display + language + scale + std::to_string(vsync) + std::to_string(fps_cap) +
+  const auto signature = native + mode + players + display + language + scale + std::to_string(vsync) + std::to_string(fps_cap) +
       std::to_string(pause) + std::to_string(uint8_t(button.page)) + std::to_string(REXCVAR_GET(pvz_skip_intro));
   if (button.mode == signature) return;
   const auto ui = pvz::RunningLanguage();
@@ -499,6 +503,15 @@ void UpdateLabel(PPCContext& ctx, uint8_t* base, SettingButton& button) {
   constexpr pvz::Localized restart{u" (restart)", u" (Neustart)", u" (reinicio)", u" (relancer)",
       u" (riavvio)", u"(次回起動時)"};
   constexpr pvz::Localized keyboard{u"Keyboard", u"Tastatur", u"Teclado", u"Clavier", u"Tastiera", u"キーボード"};
+  constexpr pvz::Localized mouse_label{u"Mouse", u"Maus", u"Ratón", u"Souris", u"Mouse", u"マウス"};
+  constexpr pvz::Localized pad_label{u"Pad", u"Pad", u"Pad", u"Pad", u"Pad", u"パッド"};
+  const auto device_label = [&](std::string_view device) {
+    if (device == "mouse") return text(mouse_label);
+    return text(pad_label) + (device == "pad1" ? u" 1" : u" 2");
+  };
+  const auto separator = players.find('_');
+  const auto layout = separator == std::string::npos ? text(automatic) :
+      device_label(players.substr(0, separator)) + u" / " + device_label(players.substr(separator + 1));
   constexpr pvz::Localized cat_native{u"Compatibility", u"Kompatibilität", u"Compatibilidad", u"Compatibilité",
       u"Compatibilità", u"システム"};
   // In pvz::layers::Layer order. "Original" is the Xbox 360 code.
@@ -541,7 +554,8 @@ void UpdateLabel(PPCContext& ctx, uint8_t* base, SettingButton& button) {
       layer_label(pvz::layers::Layer::Audio),
       layer_label(pvz::layers::Layer::Io),
       layer_label(pvz::layers::Layer::Input),
-      text(layer_log ? log_on : log_off)};
+      text(layer_log ? log_on : log_off),
+      u"P1/P2: " + layout};
   for (size_t i = 0; i < labels.size(); ++i) {
     const auto widget = i ? button.extra[i - 1] : button.widget;
     SetLabel(ctx, base, widget, labels[i]);
@@ -611,7 +625,7 @@ void Layout(PPCContext& ctx, uint8_t* base, uint32_t dialog, uint32_t button) {
            FindExtraWidget(setting, kVsyncRow), FindExtraWidget(setting, kFpsCapRow)};
   } else if (setting.page == PcPage::Controls) {
     top = 156; step = 62;
-    row = {button, FindExtraWidget(setting, kKeyboardRow)};
+    row = {button, FindExtraWidget(setting, kKeyboardRow), FindExtraWidget(setting, kPlayersRow)};
   } else if (setting.page == PcPage::Game) {
     top = 122; step = 56;
     row = {FindExtraWidget(setting, kPauseRow), FindExtraWidget(setting, kIntroRow),
@@ -1161,6 +1175,10 @@ REX_HOOK_RAW(sub_8220A0F8) {
         Read(base, chooser + 0xE74), Read(base, chooser + 0xE78), base[chooser + 0xD8]};
     if (state != previous) {
       REXLOG_INFO("PvZ local chooser selected {} banks {},{} ready {}", state[1], state[2], state[3], state[4]);
+      const auto card = chooser + 0xE0 + 48 * 0x40;
+      if (Read(base, card + 0x28) <= 1)
+        REXLOG_INFO("PvZ chooser Imitater player {} slot {} copy {}", Read(base, card + 0x20),
+                    Read(base, card + 0x2C), Read(base, card + 0x38));
       previous = state;
     }
   }
@@ -1393,7 +1411,7 @@ REX_HOOK_RAW(sub_82198B30) {
     } else if (back_pressed) {
       setting.page = (setting.page == PcPage::Categories) ? PcPage::Main : PcPage::Categories;
     } else if (((id >= kMouseMode && id <= kIntroRow) || id == kLanguageRow ||
-                id == kResolutionRow || id == kFpsCapRow || id == kNativeLogRow) && in_pc) {
+                id == kResolutionRow || id == kFpsCapRow || id == kNativeLogRow || id == kPlayersRow) && in_pc) {
       std::string key, value;
       bool quoted = false;
       if (id == kResolutionRow) { key = "pvz_render_scale"; quoted = true;
@@ -1405,6 +1423,10 @@ REX_HOOK_RAW(sub_82198B30) {
         do next = (next + 1) % kLanguages.size();
         while (next && !LanguageAvailable(kLanguages[next].code));
         value = kLanguages[next].code;
+      } else if (id == kPlayersRow) { key = "pvz_local_players"; quoted = true;
+        const auto& layouts = pvz::kLocalLayouts;
+        const auto at = std::find(layouts.begin(), layouts.end(), REXCVAR_GET(pvz_local_players));
+        value = at == layouts.end() || at + 1 == layouts.end() ? layouts.front() : at[1];
       } else if (id == kMouseMode) { key = "pvz_cursor_mode"; quoted = true;
         value = rex::cvar::Query<std::string>("pvz_cursor_mode") == "pc" ? "console" : "pc";
       } else if (id == kVsyncRow) { key = "pvz_vsync";

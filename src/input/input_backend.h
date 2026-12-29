@@ -22,6 +22,8 @@ void PublishReplayPad(PadSample sample, uint32_t device = 0);
 void ObserveNetPadActivity(uint32_t slot, PadSample sample);
 void BeginLocalPlayers(bool mouse_first);
 void PrepareAdventurePads();
+void SetAdventureMouseJoin(bool available);
+bool AdventureMouseJoinAvailable();
 void ResetLocalPlayers();
 bool LocalPlayersActive();
 bool LocalMouseAssigned();

@@ -32,5 +32,10 @@ int main() {
   check(!activity.Observe(s), "trigger release takes ownership");
   s.buttons = 0x2000;
   check(activity.Observe(s), "second button not detected");
+  s.buttons = 0x0010;
+  check(activity.PressedButtons(s) == 0x0010 && activity.Observe(s), "START not detected");
+  s.buttons |= 0x1000;
+  s.axes[0] = 18000;
+  check(activity.PressedButtons(s) == 0x1000 && activity.Observe(s), "held START joined again");
   std::cout << "input activity checks passed\n";
 }

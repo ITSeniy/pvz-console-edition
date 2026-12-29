@@ -32,6 +32,27 @@ int main() {
   check(players.User(22) == 0 && players.User(11) == 1 && !players.Accepts(1, 33));
   players.Reset();
   check(!players.WaitingPad(11) && players.Accepts(0, 11) && !players.Accepts(1, 11));
+  check(!players.JoinMouseAdventure(mouse) && !players.JoinMouseAdventure(0));
+  check(players.JoinMouseAdventure(11) && players.Accepts(0, mouse));
+  check(!players.Accepts(0, 11) && players.Accepts(1, 11));
+  check(!players.JoinMouseAdventure(22) && !players.Accepts(1, 22));
+  players.Reset();
+  check(!players.FirstDevice() && players.Accepts(0, 11));
+  players.Observe(22);
+  check(!players.BeginConfigured("pad1_pad2", {11, 0}, true));
+  check(!players.BeginConfigured("pad1_mouse", {11, 22}, false));
+  check(!players.BeginConfigured("pad1_pad1", {11, 22}, true));
+  check(!players.BeginConfigured("auto", {11, 22}, true));
+  check(!players.Active() && players.FirstDevice() == 22);
+  for (auto layout : pvz::kLocalLayouts) {
+    if (layout == "auto") continue;
+    players.Reset();
+    check(players.BeginConfigured(layout, {11, 22}, true));
+    check(players.Accepts(0, layout.starts_with("mouse") ? mouse : layout.starts_with("pad1") ? 11 : 22));
+    check(players.Accepts(1, layout.ends_with("mouse") ? mouse : layout.ends_with("pad1") ? 11 : 22));
+    check(!players.BeginConfigured("pad1_mouse", {33, 44}, true));
+    check(!players.Accepts(0, 33) && !players.Accepts(1, 44));
+  }
   // T38 dual-mouse: player 2 can join with the second mouse slot when slot 1 is free;
   // it never steals slot 1 from an existing gamepad or slot 0 from player 1's mouse.
   players.Reset(); players.Begin(mouse);

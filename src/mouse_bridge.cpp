@@ -678,6 +678,32 @@ uint32_t MouseGuestCall(PPCContext& ctx, uint8_t* base, PPCFunc* fn, uint32_t se
   return work.r3.u32;
 }
 
+// The native Imitater branch compares the combined count (+E70) with
+// one bank's capacity. Once four cards are chosen it falls through to a
+// hit test at the old cursor position, even for an empty second bank.
+bool CoopImitater(PPCContext& ctx, uint8_t* base, uint32_t chooser, uint32_t user) {
+  if (user > 1 || !CoopMode(GameMode(base, Read(base, chooser + 0xE60))) ||
+      Read(base, chooser + 0xE9C) || Read(base, chooser + 0xEAC + user * 4) != 48) return false;
+  const auto card = chooser + 0xE0 + 48 * 0x40;
+  if (int32_t(Read(base, chooser + 0xE6C)) > 0)
+    for (unsigned i = 0; i < 49; ++i)
+      GuestCall(ctx, base, sub_8220A060, chooser, chooser + 0xE0 + i * 0x40);
+  if (Read(base, card + 0x28) == 1) {
+    if (Read(base, card + 0x20) == user && !base[card + 0x3C])
+      GuestCall(ctx, base, sub_8220B1C0, chooser, card, user);
+    return true;
+  }
+  const auto own = Read(base, chooser + 0xE74 + user * 4);
+  if (own >= 4) return true;
+  // Opening the modal only creates the widget. Confirming later uses the
+  // original counters in ImitaterDialog::GamepadButtonDown.
+  const auto total = Read(base, chooser + 0xE70);
+  Write(base, chooser + 0xE70, own);
+  GuestCall(ctx, base, sub_8220C280, chooser, 6, user, 0);
+  Write(base, chooser + 0xE70, total);
+  return true;
+}
+
 // Empties the mouse player's hand. A dropped seed packet goes back to the
 // lawn through native B; ClearCursor alone leaves that coin unpickable.
 void DropMouseItem(PPCContext& ctx, uint8_t* base, uint32_t board) {
@@ -710,7 +736,8 @@ bool PlantMouse(uint32_t controls, uint8_t* base) {
   const bool single_player = mode == kModeAdventure || (mode == 1 && IsWhackAZombie(base, app)) || mode == 90 ||
       (mode >= 2 && mode <= 71 && mode != kModeHeavyWeapon && mode != kModeZenGarden && mode != kModeTreeOfWisdom);
   const bool izombie = (mode >= 53 && mode <= 69 && (mode & 1)) || mode == 71;
-  const bool multiplayer = pvz::LocalPlayersActive() && (mode >= 73 && mode <= 89);
+  const bool multiplayer = pvz::LocalPlayersActive() &&
+      (mode == kModeAdventure || (mode >= 73 && mode <= 89));
   if (!board || Read(base, board) != kBoard || !app ||
       (!single_player && !multiplayer) ||
       !bank || Read(base, bank) != kSeedBank ||
@@ -1481,6 +1508,8 @@ class MouseDispatch {
   }
   bool ImitaterClick() {
     if (const auto imitater = VisibleDescendant(manager, kImitaterDialog, base)) {
+      if (pvz::LocalPlayersActive() && int32_t(Read(base, imitater + 0x1CC)) != ActiveMouseUser())
+        return true;
       if (event.down) {
         if (event.click < 0) Call(sub_822074F0, imitater, 7, int(Read(base, imitater + 0x1CC)), 0);
         else if (auto local = pvz::MapBoardPointer(event.point)) {
@@ -1571,8 +1600,10 @@ class MouseDispatch {
                 (state == 1 && base[chosen + 0x3C])) PlaySample(app, 0x82D0AA24);
             else if (state == 1) Call(sub_8220B1C0, chooser, int(chosen), 0, 0);
             else if (index == 48 && state != 1) {
-              Write(base, chooser + 0xEAC + (pvz::LocalPlayersActive() ? uint32_t(ActiveMouseUser()) * 4 : 0), 48);
-              Call(sub_8220C280, chooser, 6, int(Read(base, chooser + 0xEA8)), 0);
+              const auto user = pvz::LocalPlayersActive() ? uint32_t(ActiveMouseUser()) : 0u;
+              Write(base, chooser + 0xEAC + user * 4, 48);
+              if (!CoopImitater(ctx, base, chooser, user))
+                Call(sub_8220C280, chooser, 6, int(Read(base, chooser + 0xEA8)), 0);
             }
             else if (state == 3) Call(sub_8220B440, chooser, int(chosen), 0, 0);
             PVZ_TRACE("PvZ chooser click seed {} state {}", seed, state);
@@ -2243,6 +2274,10 @@ void DispatchWidgets(PPCContext& ctx, uint8_t* base) {
   }
   second_player_prompt.store(VisibleDescendant(ctx.r3.u32, kWaitForSecondPlayer, base) != 0, std::memory_order_relaxed);
   const auto ready_root = TopRootWidget(ctx.r3.u32, base);
+  const bool adventure = ready_root && Read(base, ready_root) == kBoard &&
+      BoardMode(base, ready_root) == kModeAdventure &&
+      GameScene(base, BoardApp(base, ready_root)) == kScenePlaying && !BoardPaused(base, ready_root);
+  pvz::SetAdventureMouseJoin(adventure && enabled && !pvz::net::IsSessionActive());
   replay_screen.store(ready_root ? Read(base, ready_root) : 0, std::memory_order_relaxed);
   bool queue_empty;
   { std::lock_guard lock(pointer_mutex); queue_empty = !mouse_events.Pending() && !mouse_events_2.Pending(); }
@@ -3399,7 +3434,12 @@ REX_HOOK_RAW(sub_8220AFA8) {
 REX_EXTERN(__imp__sub_82206A18);
 REX_HOOK_RAW(sub_82206A18) {
   const auto dialog = ctx.r3.u32;
-  if (!PcMouseMode()) { __imp__sub_82206A18(ctx, base); return; }
+  const auto owner = Read(base, dialog + 0x1CC);
+  ScopeMouse slot(mouse_slot, dual_mouse_active.load() && owner == 1 ? 1u : 0u);
+  if (!PcMouseMode() || (pvz::LocalPlayersActive() && int32_t(owner) != ActiveMouseUser())) {
+    __imp__sub_82206A18(ctx, base);
+    return;
+  }
   std::optional<pvz::Point> position;
   { std::lock_guard lock(pointer_mutex); position = mouse_slot ? pointer_2 : pointer; }
   const auto local = position ? pvz::MapBoardPointer(*position) : std::nullopt;
@@ -3814,7 +3854,8 @@ REX_HOOK_RAW(sub_82146678) {
   // Board::DrawOverlay renders the blinking P2_JOIN independently of the
   // shared prompt strip. Match its string key so P2_JOINED stays visible.
   const auto key = board + 0x5864;
-  if (MouseActive() && Read(base, board) == kBoard && Read(base, key + 0x14) == 9) {
+  if (MouseActive() && Read(base, board) == kBoard && Read(base, key + 0x14) == 9 &&
+      !pvz::AdventureMouseJoinAvailable()) {
     const auto data = Read(base, key + 0x18) >= 8 ? Read(base, key + 4) : key + 4;
     constexpr std::u16string_view join = u"[P2_JOIN]";
     bool matches = data != 0;
@@ -3901,12 +3942,28 @@ REX_HOOK_RAW(sub_824A6890) {
   // focus before forwarding this first press, rather than one Update later.
   if (REXCVAR_GET(pvz_mouse_cursor) && !MouseActive()) DispatchWidgets(ctx, base);
   const auto top = TopRootWidget(ctx.r3.u32, base);
+  // Imitater is a child of the shared chooser. Its owner alone may
+  // navigate, confirm or cancel while the dialog is modal.
+  if (pvz::LocalPlayersActive() && top && Read(base, top) == kSeedChooser) {
+    if (const auto dialog = VisibleDescendant(top, kImitaterDialog, base)) {
+      if (Read(base, dialog + 0x1CC) == ctx.r5.u32) {
+        PVZ_TRACE("PvZ imitater pad user {} button {} seed {}", ctx.r5.u32, ctx.r4.u32,
+                  int32_t(Read(base, dialog + 0x1C8)));
+        GuestCall(ctx, base, sub_822074F0, dialog);
+      }
+      return;
+    }
+  }
   // With the mouse in a local match the pause belongs to player 1 (the
   // dialog accepts only the user who opened it): player 2's Start on the
   // lawn, from a pad or Escape for a player 2 mouse, opens player 1's pause.
   if (pvz::LocalMouseAssigned() && ctx.r5.u32 != 0 && ctx.r4.u32 == 5 && top && Read(base, top) == kBoard) {
-    PVZ_TRACE("PvZ Start of user {} pauses for player 1", ctx.r5.u32);
-    ctx.r5.u64 = 0;
+    const auto secondary = Read(base, top + 0x1B4);
+    if (BoardMode(base, top) != kModeAdventure || !secondary ||
+        Read(base, secondary + 0xA0) != uint32_t(-1)) {
+      PVZ_TRACE("PvZ Start of user {} pauses for player 1", ctx.r5.u32);
+      ctx.r5.u64 = 0;
+    }
   }
   // Escape is PC's pause key. On the seed chooser (or its intro bar) Start
   // has no pause; open the same pause menu as the chooser's Menu button.
@@ -3950,7 +4007,8 @@ REX_HOOK_RAW(sub_824A6890) {
         if (Read(base, widget) == kSeedChooser && base[widget + 0x70] && Read(base, widget + 0xEA8) == ctx.r5.u32) target = widget;
         return target == top;
       }, true);
-    GuestCall(ctx, base, sub_8220C280, target);
+    if (ctx.r4.u32 != 6 || !CoopImitater(ctx, base, target, ctx.r5.u32))
+      GuestCall(ctx, base, sub_8220C280, target);
     if (REXCVAR_GET(pvz_input_trace) && ctx.r4.u32 <= 9)
       REXLOG_INFO("PvZ native co-op chooser button {} user {} panel {} cursors {},{} banks {},{}", ctx.r4.u32,
           ctx.r5.u32, int32_t(Read(base, target + 0xEA8)), Read(base, target + 0xEAC), Read(base, target + 0xEB0), Read(base, target + 0xE74), Read(base, target + 0xE78));
@@ -3998,7 +4056,8 @@ REX_HOOK_RAW(sub_824A6890) {
   const auto root = FindRootWidget(ctx.r3.u32, kBoard, base, true);
   if (root && !BoardPaused(base, root) && (top == root || (top && Read(base, top) == kHelpBar)) && (ctx.r5.u32 == 0 || pvz::LocalPlayersActive())) {
     GuestCall(ctx, base, __imp__sub_824A5F48, ctx.r3.u32, root);
-    PVZ_TRACE("PvZ native board pad button {} routed", ctx.r4.u32);
+    PVZ_TRACE("PvZ native board pad button {} routed user {} scene {}", ctx.r4.u32, ctx.r5.u32,
+              GameScene(base, BoardApp(base, root)));
   }
   __imp__sub_824A6890(ctx, base);
 }
