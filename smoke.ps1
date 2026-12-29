@@ -7,7 +7,8 @@ param([ValidateRange(1,180)][int]$Seconds = 20,
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $rootArgument = $PSScriptRoot.Replace('\', '/')
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+# Parallel replay workers can launch within the same millisecond.
+$stamp = (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + "-$PID"
 $profile = "$rootArgument/runtime-data/smoke/$stamp"
 $testUserRoot = if ($UserDataRoot) { [System.IO.Path]::GetFullPath($UserDataRoot).Replace('\', '/') } else { "$profile/user" }
 $log = "$rootArgument/logs/smoke-$stamp.log"

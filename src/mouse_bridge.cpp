@@ -200,6 +200,10 @@ thread_local std::optional<pvz::Point> console_draw_offset;
 thread_local std::optional<pvz::Point> heavy_weapon_aim;
 struct HeavyWeaponMouse { uint32_t board = 0; bool firing = false; };
 thread_local bool explicit_mouse_collect = false;
+// In I, Zombie a used card is re-enabled by the next logical board update.
+// The fractional update can also dispatch input, but cannot refresh the bank.
+thread_local bool waiting_for_zombie_bank = false;
+constexpr bool IZombieMode(uint32_t mode) { return mode >= 53 && mode <= 71 && (mode & 1); }
 struct LateCursor { uint32_t board = 0, controls = 0; std::array<uint32_t, 17> graphics{}; };
 thread_local std::array<LateCursor, 2> late_cursors;
 // VS zombie-side currency (Coin type), collected like sun.
@@ -735,7 +739,7 @@ bool PlantMouse(uint32_t controls, uint8_t* base) {
   // this route, along with Heavy Weapon's separate input model.
   const bool single_player = mode == kModeAdventure || (mode == 1 && IsWhackAZombie(base, app)) || mode == 90 ||
       (mode >= 2 && mode <= 71 && mode != kModeHeavyWeapon && mode != kModeZenGarden && mode != kModeTreeOfWisdom);
-  const bool izombie = (mode >= 53 && mode <= 69 && (mode & 1)) || mode == 71;
+  const bool izombie = IZombieMode(mode);
   const bool multiplayer = pvz::LocalPlayersActive() &&
       (mode == kModeAdventure || (mode >= 73 && mode <= 89));
   if (!board || Read(base, board) != kBoard || !app ||
@@ -974,6 +978,7 @@ class MouseDispatch {
     if (const auto cursor = whack_cursor ? MouseCursor(board, base) : 0) Write(base, cursor + 0x4C, 7);
     const bool planted = selection.packet < 0 || Read(base, packet + 0x68) != uses;
     if (planted) {
+      if (IZombieMode(GameMode(base, app))) waiting_for_zombie_bank = true;
       selection.packet = -1;
       selection.packets.clear();
       HideUnselectedCursor(controls, base);
@@ -2220,7 +2225,9 @@ void DispatchWidgets(PPCContext& ctx, uint8_t* base) {
   // Pop one at a time: a purchase callback can enter a nested modal loop.
   // Such a loop must still receive new input, and cancellations invalidate its
   // caller's old generation without retaining pointers into a drained batch.
-  for (size_t i = 0; i < pvz::MouseInputStream::kCapacity; ++i) {
+  // Keep the remaining clicks in the normal cancellable queue. Never replay
+  // a purchase directly or bypass the guest's price and placement checks.
+  for (size_t i = 0; !waiting_for_zombie_bank && i < pvz::MouseInputStream::kCapacity; ++i) {
     std::optional<pvz::MouseInputEvent> event;
     bool lost_focus = false;
     {
@@ -2747,6 +2754,7 @@ REX_HOOK_RAW(sub_824A6140) {
   }
   DispatchWidgets(ctx, base);
   __imp__sub_824A6140(ctx, base);
+  waiting_for_zombie_bank = false;
   // Let board updates post tutorial and wave messages first.
   if (Read(base, manager) == kWidgetManager)
     pvz::achievements::Notify(ctx, base, manager, TopRootWidget);
