@@ -50,7 +50,7 @@ class NativeAudioEngine {
   void SetMusicMaxVolume(double volume);
   bool IsMusicPlaying(int32_t song_id);
   void UpdateMusic();
-  uint32_t GetMusicOrderPos(int32_t song_id);
+  uint32_t GetMusicOrderPos(int32_t song_id, bool night_burst);
   void SetMusicOrderPos(int32_t song_id, int32_t order);
   void SetMusicChannelVolume(int32_t song_id, int32_t channel, float volume);
 

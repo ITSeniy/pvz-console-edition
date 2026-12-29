@@ -137,8 +137,9 @@ XAudio Render Driver Client. Вступительный ролик WMV испо�
 
 В задаче T30 выбранный командный шов (`Sexy::FModSoundManager`, `Sexy::FModSoundInstance`,
 `Sexy::FModMusicInterface`, `0x821C7638`, `0x821C81F0`, `0x824E50C0` и граница WMV
-`0x822DB228`/`0x822DAC58`/`0x822DAC48`) реализован под флагом `--pvz_native_audio=true`
-(по умолчанию `false`, либо переменная окружения `PVZ_NATIVE_AUDIO=1` для неизменяемых скриптов регрессии) в `src/audio/`:
+`0x822DB228`/`0x822DAC58`/`0x822DAC48`) реализован в `src/audio/`.
+По умолчанию включён `--pvz_native_audio=true`. Для запуска оригинального FMOD
+нужен `--pvz_native_audio=false` без принудительного включения через `PVZ_NATIVE_AUDIO=1`.
 
 - **Stage A (трасса и аудит):** `src/audio/audio_seam.cpp` пишет детерминированный JSONL через
   `--pvz_audio_seam_trace=<file>` (+ `--pvz_audio_seam_max_step=<N>`) с шаговыми метками и
@@ -159,7 +160,10 @@ XAudio Render Driver Client. Вступительный ролик WMV испо�
   - `PakInterface::GetFilePtr` (`0x824B2D20`) использует глобальный указатель `0x828A3498`.
   - В `FModSoundManager` (vtable `0x82071A5C`) слоты 7, 8, 10 (`0x8261DF00`) являются no-op заглушками;
     `0x824E50C0` создаёт мастеринг-голос XAudio2 до `FMOD::System_Create` (`0x823B7520`).
-  - В `Music::GetMusicOrder` / `0x821C81F0` старшие 16 бит — `row`, младшие — `order`;
+  - Обычно нативный проигрыватель возвращает `row` в старших 16 битах и `order` в младших.
+    С [0.8.3](reports/0.8.3.md) при воспроизведении ночной темы обработчик усиления
+    (`0x821C81F0`, адрес возврата `0x821C826C`) получает только номер позиции с упреждением
+    на 375 мс по шкале XM. Текущий звук и позиция для анимаций при этом не сдвигаются.
     `sub_82558668` (`FadeIn`), `sub_825587E0` (`FadeOut`) и `sub_82557F50` проверены по генерату.
 - **Fallback для вступительного WMV (`PopCap_Logo_MedQual_720p.wmv`):**
   декодирование и аудио-вывод интро остаются на встроенной связке XMedia2 → `SDLAudioSystem`

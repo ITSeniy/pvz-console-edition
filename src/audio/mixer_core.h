@@ -56,7 +56,7 @@ class MixerCore {
   void SetMusicMaxVolume(double volume);
   bool IsMusicPlaying(int32_t song_id) const;
   void UpdateMusic();
-  uint32_t GetMusicOrderPos(int32_t song_id) const;
+  uint32_t GetMusicOrderPos(int32_t song_id, bool night_burst = false) const;
   void SetMusicOrderPos(int32_t song_id, int32_t order);
   void SetMusicChannelVolume(int32_t song_id, int32_t channel, float volume);
 

@@ -226,14 +226,10 @@ void XmPlayer::Reset(bool reset_channel_gains) {
   if (!reset_channel_gains) {
     for (size_t i = 0; i < 32; ++i) channels_[i].channel_mute = saved_gains[i];
   }
-  cur_order_ = 0;
-  cur_row_ = 0;
-  cur_tick_ = 0;
-  speed_ = module_.default_speed ? module_.default_speed : 6;
-  bpm_ = module_.default_bpm ? module_.default_bpm : 125;
+  seq_ = {};
+  seq_.speed = module_.default_speed;
+  seq_.bpm = module_.default_bpm;
   global_vol_ = 64.0f;
-  pending_jump_order_ = -1;
-  pending_break_row_ = -1;
   tick_sample_accum_ = 0.0;
   finished_ = !loaded_;
 }
@@ -243,20 +239,20 @@ void XmPlayer::SetSampleRate(uint32_t sample_rate) {
 }
 
 uint32_t XmPlayer::GetOrderRow() const {
-  return (static_cast<uint32_t>(cur_row_) << 16) | static_cast<uint32_t>(cur_order_);
+  return (static_cast<uint32_t>(seq_.row) << 16) | static_cast<uint32_t>(seq_.order);
 }
 
 void XmPlayer::SetOrder(int32_t order) {
   if (!loaded_ || module_.song_length == 0) return;
   int32_t clamped = std::max<int32_t>(0, order);
   if (clamped >= module_.song_length) clamped %= module_.song_length;
-  cur_order_ = static_cast<uint16_t>(clamped);
-  cur_row_ = 0;
-  cur_tick_ = 0;
-  tick_sample_accum_ = 0.0;
-  pending_jump_order_ = -1;
-  pending_break_row_ = -1;
-  finished_ = false;
+  // A seek starts fresh voices. Retain the current tempo and the game's
+  // channel mask, including channels muted before the original PlayMusic.
+  const auto speed = seq_.speed, bpm = seq_.bpm;
+  Reset(false);
+  seq_.order = static_cast<uint16_t>(clamped);
+  seq_.speed = speed;
+  seq_.bpm = bpm;
 }
 
 void XmPlayer::SetChannelGain(int32_t channel, float vol_0_to_100) {
@@ -385,25 +381,85 @@ void XmPlayer::AdvanceEnvelopes(ChannelState& ch) {
   }
 }
 
-void XmPlayer::ProcessRow() {
-  if (!loaded_ || module_.patterns.empty()) {
-    finished_ = true;
-    return;
-  }
-  if (cur_order_ >= module_.song_length) {
-    if (!loop_) {
-      finished_ = true;
-      return;
-    }
-    cur_order_ = (module_.restart_pos < module_.song_length) ? module_.restart_pos : 0;
-  }
-  const uint8_t pat_idx = module_.order_table[cur_order_];
-  const XmPattern& pat =
-      module_.patterns[(pat_idx < module_.patterns.size()) ? pat_idx : 0u];
-  if (cur_row_ >= pat.num_rows) cur_row_ = 0;
+double XmPlayer::TickFrames(const Sequence& pos) const {
+  return std::max(1.0, sample_rate_ * 2.5 / pos.bpm);
+}
 
+bool XmPlayer::BeginTick(Sequence& pos) const {
+  if (module_.patterns.empty()) return false;
+  if (pos.tick >= pos.speed) {
+    // Advance only after the last tick has actually sounded.
+    const auto index = module_.order_table[pos.order];
+    const auto& pattern = module_.patterns[index < module_.patterns.size() ? index : 0];
+    if (pos.jump >= 0 || pos.break_row >= 0 || pos.row + 1 >= pattern.num_rows) {
+      const auto next = pos.jump >= 0 ? pos.jump : pos.order + 1;
+      if (next >= module_.song_length && !loop_) return false;
+      pos.order = next < module_.song_length ? next :
+          (module_.restart_pos < module_.song_length ? module_.restart_pos : 0);
+      pos.row = std::max(0, pos.break_row);
+      pos.jump = pos.break_row = -1;
+    } else {
+      ++pos.row;
+    }
+    pos.tick = 0;
+  }
+  if (pos.tick != 0) return true;
+  const auto index = module_.order_table[pos.order];
+  const auto& pattern = module_.patterns[index < module_.patterns.size() ? index : 0];
+  if (pos.row >= pattern.num_rows) pos.row = 0;
+  for (unsigned c = 0; c < module_.num_channels; ++c) {
+    const auto& cell = pattern.cells[size_t(pos.row) * module_.num_channels + c];
+    switch (cell.effect) {
+      case 0x0B: pos.jump = cell.param; break;
+      case 0x0D: pos.break_row = (cell.param >> 4) * 10 + (cell.param & 15); break;
+      case 0x0E:
+        if ((cell.param >> 4) == 6) {
+          const auto count = cell.param & 15;
+          if (!count) {
+            pos.loop_row[c] = pos.row;
+          } else {
+            auto& left = pos.loop_count[c];
+            left = left ? left - 1 : count;
+            if (left) {
+              pos.jump = pos.order;
+              pos.break_row = pos.loop_row[c];
+            }
+          }
+        }
+        break;
+      case 0x0F:
+        if (cell.param >= 32) pos.bpm = cell.param;
+        else if (cell.param) pos.speed = cell.param;
+        break;
+    }
+  }
+  return true;
+}
+
+uint16_t XmPlayer::OrderAfterFrames(uint32_t frames) const {
+  if (!loaded_ || finished_) return seq_.order;
+  Sequence pos = seq_;
+  double next = tick_sample_accum_;
+  while (next <= frames && BeginTick(pos)) {
+    next += (pos.speed - pos.tick) * TickFrames(pos);
+    pos.tick = pos.speed;
+  }
+  return pos.order;
+}
+
+void XmPlayer::ApplyVolumeColumn(ChannelState& ch, uint8_t vol) {
+  if (vol >= 0x10 && vol <= 0x50) {
+    ch.volume = static_cast<float>(vol - 0x10);
+  } else if (vol >= 0xC0 && vol <= 0xCF) {
+    ch.pan = static_cast<float>((vol - 0xC0) * 16 + 8);
+  }
+}
+
+void XmPlayer::ProcessRow() {
+  const auto index = module_.order_table[seq_.order];
+  const auto& pat = module_.patterns[index < module_.patterns.size() ? index : 0];
   for (uint16_t c = 0; c < module_.num_channels; ++c) {
-    const XmCell& cell = pat.cells[size_t(cur_row_) * module_.num_channels + c];
+    const XmCell& cell = pat.cells[size_t(seq_.row) * module_.num_channels + c];
     ChannelState& ch = channels_[c];
     ch.effect = cell.effect;
     ch.param = cell.param;
@@ -422,12 +478,9 @@ void XmPlayer::ProcessRow() {
       }
     }
 
-    // Volume column tick 0
-    if (cell.vol >= 0x10 && cell.vol <= 0x50) {
-      ch.volume = static_cast<float>(cell.vol - 0x10);
-    } else if (cell.vol >= 0xC0 && cell.vol <= 0xCF) {
-      ch.pan = static_cast<float>((cell.vol - 0xC0) * 16 + 8);
-    }
+    // EDx leaves the previous voice alone until tick x. TriggerNote resets
+    // instrument volume and pan, so apply this column after the trigger.
+    if (!is_note_delay) ApplyVolumeColumn(ch, cell.vol);
 
     switch (cell.effect) {
       case 0x01: if (cell.param) ch.mem_porta_up = cell.param; break;
@@ -439,23 +492,11 @@ void XmPlayer::ProcessRow() {
         break;
       case 0x08: ch.pan = static_cast<float>(cell.param); break;
       case 0x0A: if (cell.param) ch.mem_vol_slide = cell.param; break;
-      case 0x0B: pending_jump_order_ = cell.param; break;
       case 0x0C: ch.volume = static_cast<float>(std::min<uint8_t>(64u, cell.param)); break;
-      case 0x0D:
-        pending_break_row_ = ((cell.param >> 4) * 10) + (cell.param & 0x0F);
-        break;
       case 0x0E: {
         const uint8_t sub = cell.param >> 4;
         const uint8_t val = cell.param & 0x0F;
-        if (sub == 0x06) {
-          if (val == 0) {
-            ch.pat_loop_row = static_cast<uint8_t>(cur_row_);
-          } else {
-            if (ch.pat_loop_count == 0) ch.pat_loop_count = val;
-            else --ch.pat_loop_count;
-            if (ch.pat_loop_count > 0) pending_break_row_ = ch.pat_loop_row;
-          }
-        } else if (sub == 0x0A) {
+        if (sub == 0x0A) {
           if (val) ch.mem_fine_vol_up = val;
           ch.volume = std::min(64.0f, ch.volume + ch.mem_fine_vol_up);
         } else if (sub == 0x0B) {
@@ -466,10 +507,6 @@ void XmPlayer::ProcessRow() {
         }
         break;
       }
-      case 0x0F:
-        if (cell.param > 0 && cell.param < 0x20) speed_ = cell.param;
-        else if (cell.param >= 0x20) bpm_ = cell.param;
-        break;
       case 0x10:  // G
         global_vol_ = static_cast<float>(std::min<uint8_t>(64u, cell.param));
         break;
@@ -483,7 +520,11 @@ void XmPlayer::ProcessRow() {
 
 void XmPlayer::ProcessTick() {
   if (finished_) return;
-  if (cur_tick_ == 0) {
+  if (!BeginTick(seq_)) {
+    finished_ = true;
+    return;
+  }
+  if (seq_.tick == 0) {
     ProcessRow();
   } else {
     for (uint16_t c = 0; c < module_.num_channels; ++c) {
@@ -535,17 +576,18 @@ void XmPlayer::ProcessTick() {
         case 0x0E: {
           const uint8_t sub = ch.param >> 4;
           const uint8_t val = ch.param & 0x0F;
-          if (sub == 0x0C && cur_tick_ == val) ch.volume = 0.0f;
-          else if (sub == 0x0D && cur_tick_ == val) {
-            const uint8_t pat_idx = module_.order_table[cur_order_];
+          if (sub == 0x0C && seq_.tick == val) ch.volume = 0.0f;
+          else if (sub == 0x0D && seq_.tick == val) {
+            const uint8_t pat_idx = module_.order_table[seq_.order];
             const auto& pat = module_.patterns[(pat_idx < module_.patterns.size()) ? pat_idx : 0u];
-            const auto& cell = pat.cells[size_t(cur_row_) * module_.num_channels + c];
+            const auto& cell = pat.cells[size_t(seq_.row) * module_.num_channels + c];
             TriggerNote(ch, cell.note, cell.inst, true);
+            ApplyVolumeColumn(ch, cell.vol);
           }
           break;
         }
         case 0x14:
-          if (cur_tick_ == ch.param) ch.key_off = true;
+          if (seq_.tick == ch.param) ch.key_off = true;
           break;
         default: break;
       }
@@ -556,54 +598,22 @@ void XmPlayer::ProcessTick() {
     if (channels_[c].active) AdvanceEnvelopes(channels_[c]);
   }
 
-  ++cur_tick_;
-  if (cur_tick_ >= speed_) {
-    cur_tick_ = 0;
-    if (pending_jump_order_ >= 0 || pending_break_row_ >= 0) {
-      if (pending_jump_order_ >= 0) {
-        cur_order_ = static_cast<uint16_t>(pending_jump_order_);
-      } else {
-        ++cur_order_;
-      }
-      cur_row_ = (pending_break_row_ >= 0) ? static_cast<uint16_t>(pending_break_row_) : 0;
-      pending_jump_order_ = -1;
-      pending_break_row_ = -1;
-      if (cur_order_ >= module_.song_length) {
-        if (!loop_) finished_ = true;
-        else cur_order_ = (module_.restart_pos < module_.song_length) ? module_.restart_pos : 0;
-      }
-    } else {
-      ++cur_row_;
-      const uint8_t pat_idx =
-          (cur_order_ < module_.song_length) ? module_.order_table[cur_order_] : 0;
-      const uint16_t max_rows =
-          (pat_idx < module_.patterns.size()) ? module_.patterns[pat_idx].num_rows : 64;
-      if (cur_row_ >= max_rows) {
-        cur_row_ = 0;
-        ++cur_order_;
-        if (cur_order_ >= module_.song_length) {
-          if (!loop_) finished_ = true;
-          else cur_order_ = (module_.restart_pos < module_.song_length) ? module_.restart_pos : 0;
-        }
-      }
-    }
-  }
+  ++seq_.tick;
 }
 
 void XmPlayer::Render(float* stereo_out, size_t frames) {
   std::fill_n(stereo_out, frames * 2u, 0.0f);
   if (!loaded_ || finished_ || frames == 0) return;
 
-  const float master_norm = (global_vol_ / 64.0f) * 0.35f;
   for (size_t f = 0; f < frames; ++f) {
     if (tick_sample_accum_ <= 0.0) {
       ProcessTick();
       if (finished_) break;
-      const double spt = (static_cast<double>(sample_rate_) * 2.5) / static_cast<double>(bpm_);
-      tick_sample_accum_ += std::max(1.0, spt);
+      tick_sample_accum_ += TickFrames(seq_);
     }
     tick_sample_accum_ -= 1.0;
 
+    const float master_norm = (global_vol_ / 64.0f) * 0.35f;
     float mix_l = 0.0f;
     float mix_r = 0.0f;
     for (uint16_t c = 0; c < module_.num_channels; ++c) {

@@ -25,6 +25,7 @@
 #include <rex/system/kernel_state.h>
 
 #include "audio/native_audio.h"
+#include "audio/music_probe.h"
 
 REXCVAR_DEFINE_STRING(pvz_audio_seam_trace, "", "Diagnostics",
                       "T30 deterministic JSONL log of audio seam commands");
@@ -707,6 +708,7 @@ REX_HOOK_RAW(sub_8254A558) {
 
 REX_HOOK_RAW(sub_8254A360) {
   SeamScope scope;
+  if (pvz::audio::MusicProbeEnabled()) ctx.f1.f64 = 0.0;
   const uint32_t self = ctx.r3.u32;
   const double vol = ctx.f1.f64;
   std::ostringstream oss;
@@ -1178,6 +1180,14 @@ REX_HOOK_RAW(sub_82558898) {
   SeamScope scope;
   const int32_t song_id = ctx.r4.s32;
   const double volume = ctx.f1.f64;
+  if (pvz::audio::MusicProbeEnabled() && (song_id == 3 || song_id == 4)) {
+    static bool audible[5]{};
+    if (audible[song_id] != (volume > 0)) {
+      audible[song_id] = volume > 0;
+      REXLOG_INFO("PvZ wave layer {} active {} step {} frame {}", song_id, audible[song_id],
+                  pvz::replay_step.load(), pvz::audio::music_probe_frames.load());
+    }
+  }
   {
     std::ostringstream oss;
     oss << "\"cmd\":\"SetSongVolume\",\"song_id\":" << song_id << ",\"volume\":" << volume;
@@ -1242,7 +1252,11 @@ REX_HOOK_RAW(sub_825580C0) {
 REX_HOOK_RAW(sub_82558AE8) {
   SeamScope scope;
   if (pvz::audio::IsNativeAudioEnabled()) {
-    ctx.r3.u64 = pvz::audio::NativeAudioEngine::Instance().GetMusicOrderPos(ctx.r4.s32);
+    // Only the night burst controller uses order changes to restart the
+    // drum module. Other consumers (e.g. animations) need the current row.
+    const bool night = ctx.lr == 0x821C826C && GuestLoadU32(base, ctx.r31.u32 + 36) == 2;
+    const auto pos = pvz::audio::NativeAudioEngine::Instance().GetMusicOrderPos(ctx.r4.s32, night);
+    ctx.r3.u64 = pos;
     return;
   }
   pvz_orig_82558AE8(ctx, base);
@@ -1281,5 +1295,23 @@ REX_HOOK_RAW(sub_821C7638) {
 
 REX_HOOK_RAW(sub_821C81F0) {
   SeamScope scope;
+  if (pvz::audio::MusicProbeEnabled()) {
+    // Give both backends the same one-update Music::Burst request. The
+    // original game still chooses the order, channel gains and fade times.
+    const uint32_t music = ctx.r3.u32;
+    static unsigned night_ticks = 0;
+    if (GuestLoadU32(base, music + 36) == 2) {
+      if (++night_ticks == 450) {
+        const uint32_t previous = GuestLoadU32(base, music + 56);
+        GuestStoreU32(base, music + 56, 1);
+        REXLOG_INFO("PvZ wave request step {}", pvz::replay_step.load());
+        pvz_orig_821C81F0(ctx, base);
+        GuestStoreU32(base, music + 56, previous);
+        return;
+      }
+    } else {
+      night_ticks = 0;
+    }
+  }
   pvz_orig_821C81F0(ctx, base);
 }

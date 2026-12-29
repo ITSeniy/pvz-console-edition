@@ -84,6 +84,7 @@ class XmPlayer {
   uint16_t NumChannels() const { return module_.num_channels; }
   uint16_t SongLength() const { return module_.song_length; }
   uint32_t GetOrderRow() const;  // (row << 16) | order
+  uint16_t OrderAfterFrames(uint32_t frames) const;
   void SetOrder(int32_t order);
   void SetChannelGain(int32_t channel, float vol_0_to_100);
 
@@ -129,13 +130,12 @@ class XmPlayer {
     uint8_t mem_sample_offset = 0;
     uint8_t mem_retrig = 0;
     uint8_t vibrato_pos = 0;
-    uint8_t pat_loop_row = 0;
-    uint8_t pat_loop_count = 0;
     float channel_mute = 1.0f;  // 0..1 controlled via SetChannelGain
   };
 
   void ProcessTick();
   void ProcessRow();
+  static void ApplyVolumeColumn(ChannelState& ch, uint8_t vol);
   void TriggerNote(ChannelState& ch, uint8_t note, uint8_t inst_idx, bool reset_pos);
   float NoteToPeriod(int note, int8_t finetune) const;
   double PeriodToStep(float period) const;
@@ -147,15 +147,19 @@ class XmPlayer {
   bool finished_ = false;
   uint32_t sample_rate_ = 48000;
 
-  uint16_t cur_order_ = 0;
-  uint16_t cur_row_ = 0;
-  uint16_t cur_tick_ = 0;
-  uint16_t speed_ = 6;
-  uint16_t bpm_ = 125;
+  // The game queries the decoder's read position ahead of the audible mix.
+  // Only sequence state is needed to look ahead, never samples or voices.
+  struct Sequence {
+    uint16_t order = 0, row = 0, tick = 0;
+    uint16_t speed = 6, bpm = 125;
+    int jump = -1, break_row = -1;
+    std::array<uint16_t, 32> loop_row{};
+    std::array<uint8_t, 32> loop_count{};
+  };
+  bool BeginTick(Sequence& pos) const;
+  double TickFrames(const Sequence& pos) const;
+  Sequence seq_;
   float global_vol_ = 64.0f;
-
-  int32_t pending_jump_order_ = -1;
-  int32_t pending_break_row_ = -1;
   double tick_sample_accum_ = 0.0;
 
   std::array<ChannelState, 32> channels_{};

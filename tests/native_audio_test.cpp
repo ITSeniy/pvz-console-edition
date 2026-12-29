@@ -20,6 +20,7 @@
 
 REXCVAR_DEFINE_BOOL(pvz_audio_trace, false, "Diagnostics",
                     "Measure PCM output energy once per second");
+REXCVAR_DEFINE_BOOL(pvz_test_music_wave, false, "Diagnostics", "Replay music probe");
 
 namespace {
 
@@ -117,7 +118,7 @@ std::vector<uint8_t> BuildSyntheticXma2Wav(uint32_t rate, uint16_t channels) {
   return wav;
 }
 
-std::vector<uint8_t> BuildTestXmModule() {
+std::vector<uint8_t> BuildTestXmModule(pvz::audio::XmCell second_row = {}, uint16_t speed = 2) {
   std::vector<uint8_t> xm;
   const char magic[] = "Extended Module: ";
   xm.insert(xm.end(), magic, magic + 17);
@@ -132,7 +133,7 @@ std::vector<uint8_t> BuildTestXmModule() {
   AppendLe16(xm, 1u);                              // Patterns
   AppendLe16(xm, 1u);                              // Instruments
   AppendLe16(xm, 1u);                              // Linear freq table
-  AppendLe16(xm, 2u);                              // Speed
+  AppendLe16(xm, speed);
   AppendLe16(xm, 125u);                            // BPM
   for (int i = 0; i < 256; ++i) xm.push_back(0u);  // Orders -> pattern 0
 
@@ -144,7 +145,10 @@ std::vector<uint8_t> BuildTestXmModule() {
   pat_data.push_back(1u);
   pat_data.push_back(0x50u);
   for (int c = 1; c < 4; ++c) pat_data.push_back(0x80u);
-  for (int r = 1; r < 4; ++r) {
+  pat_data.insert(pat_data.end(), {second_row.note, second_row.inst, second_row.vol,
+                                    second_row.effect, second_row.param});
+  for (int c = 1; c < 4; ++c) pat_data.push_back(0x80u);
+  for (int r = 2; r < 4; ++r) {
     for (int c = 0; c < 4; ++c) pat_data.push_back(0x80u);
   }
   AppendLe32(xm, 9u);
@@ -365,6 +369,116 @@ void TestXmPlayer() {
   assert((xm.GetOrderRow() & 0xFFFFu) == 1u);
 }
 
+void TestXmTiming() {
+  using pvz::audio::XmPlayer;
+  constexpr size_t tick = 960;  // 48 kHz, BPM 125
+  auto load = [](XmPlayer& player, pvz::audio::XmCell row) {
+    const auto bytes = BuildTestXmModule(row);
+    assert(player.LoadFromMemory(bytes.data(), bytes.size()));
+  };
+  XmPlayer reference, delayed;
+  load(reference, {});
+  load(delayed, {49, 1, 0x14, 0x0E, 0xD1});
+  std::vector<float> original(16 * tick * 2), result(original.size());
+  reference.Render(original.data(), 16 * tick);
+  delayed.Render(result.data(), 4 * tick);
+  // The pending quiet hit must not turn down the previous note at tick 0.
+  for (size_t i = 0; i < 3 * tick * 2; ++i) assert(original[i] == result[i]);
+  // At tick 1 the sample restarts at 4/64, not the sample default of 64.
+  for (size_t i = 0; i < tick * 2; ++i)
+    assert(std::abs(result[6 * tick + i] - original[i] / 16) < 1e-6f);
+  load(delayed, {49, 1, 0xC0, 0x0E, 0xD1});  // pan left on the delayed hit
+  delayed.Render(result.data(), 4 * tick);
+  for (size_t i = 0; i < 6 * tick; ++i) assert(original[i] == result[i]);
+  double left = 0, right = 0;
+  for (size_t i = 6 * tick; i < 8 * tick; i += 2) {
+    left += result[i] * result[i];
+    right += result[i + 1] * result[i + 1];
+  }
+  assert(left > 0 && left > 20 * right);
+  load(delayed, {49, 1, 0x10, 0x0E, 0xD2});  // tick 2 never occurs at speed 2
+  delayed.Render(result.data(), 4 * tick);
+  for (size_t i = 0; i < 4 * tick * 2; ++i) assert(original[i] == result[i]);
+
+  XmPlayer player;
+  load(player, {});
+  assert(player.OrderAfterFrames(8 * tick - 1) == 0);
+  assert(player.OrderAfterFrames(8 * tick) == 1);
+  assert(player.OrderAfterFrames(16 * tick) == 0);
+  assert(player.GetOrderRow() == 0);  // predicting must not advance the mixer
+  player.Render(result.data(), 8 * tick - 5);
+  assert(player.OrderAfterFrames(4) == 0 && player.OrderAfterFrames(5) == 1);
+  player.Render(result.data() + 2 * (8 * tick - 5), 8 * tick + 5);
+  assert(result == original);
+  load(player, {0, 0, 0, 0x0F, 250});  // remaining rows at twice the tempo
+  assert(player.OrderAfterFrames(5 * tick - 1) == 0);
+  assert(player.OrderAfterFrames(5 * tick) == 1);
+  load(player, {0, 0, 0, 0x0F, 3});  // remaining rows at three ticks per row
+  assert(player.OrderAfterFrames(11 * tick - 1) == 0);
+  assert(player.OrderAfterFrames(11 * tick) == 1);
+  load(player, {0, 0, 0, 0x0F, 137});  // fractional frames per tick
+  const auto boundary = 2 * tick + size_t(std::ceil(6 * 120000.0 / 137));
+  player.Render(result.data(), 3 * tick);
+  assert(player.OrderAfterFrames(boundary - 3 * tick - 1) == 0);
+  assert(player.OrderAfterFrames(boundary - 3 * tick) == 1);
+  player.Render(result.data(), boundary - 3 * tick + 1);
+  assert(player.GetOrderRow() == 1);
+  load(player, {0, 0, 0, 0x0B, 1});  // jump to order 1
+  assert(player.OrderAfterFrames(4 * tick - 1) == 0);
+  assert(player.OrderAfterFrames(4 * tick) == 1);
+  player.Render(result.data(), 4 * tick + 1);
+  assert(player.GetOrderRow() == 1);
+  load(player, {0, 0, 0, 0x0D, 2});  // break to row 2 of the next order
+  assert(player.OrderAfterFrames(4 * tick) == 1);
+  player.Render(result.data(), 4 * tick + 1);
+  assert(player.GetOrderRow() == (2u << 16 | 1u));
+  load(player, {});
+  player.SetLooping(false);
+  player.Render(result.data(), 16 * tick);
+  assert(result == original);
+  player.Render(result.data(), 1);
+  assert(player.IsFinished());
+
+  // Two rows loop twice before the final two rows. A lookahead across
+  // the repeats must not consume any loop counters on the real player.
+  load(player, {0, 0, 0, 0x0E, 0x62});
+  player.SetLooping(true);
+  assert(player.OrderAfterFrames(16 * tick - 1) == 0);
+  assert(player.OrderAfterFrames(16 * tick) == 1);
+  player.Render(result.data(), 16 * tick);
+  player.Render(result.data(), 1);
+  assert(player.GetOrderRow() == 1);
+}
+
+void TestMusicLayers() {
+  const auto xm = BuildTestXmModule({}, 10);  // 800 ms per order
+  for (uint32_t rate : {44100u, 48000u}) {
+    pvz::audio::MixerCore mixer(rate);
+    for (int id : {1, 3}) {
+      assert(mixer.LoadMusicBytes(id, xm.data(), xm.size()));
+      mixer.PlayMusic(id, 0, false, false);
+    }
+    mixer.SetSongVolume(3, 0);
+    std::vector<float> output(rate * 2u);
+    mixer.MixFrames(output.data(), rate * 42 / 100);
+    assert(mixer.GetMusicOrderPos(1, true) == 0);
+    mixer.MixFrames(output.data(), rate / 100);
+    assert(mixer.GetMusicOrderPos(1, true) == 1);
+    assert(mixer.GetMusicOrderPos(1) == (2u << 16));
+    assert(mixer.GetMusicOrderPos(3) == mixer.GetMusicOrderPos(1));
+    mixer.PauseMusic(1);
+    assert(mixer.GetMusicOrderPos(1, true) == mixer.GetMusicOrderPos(1));
+    mixer.SetMusicChannelVolume(3, 0, 0);
+    mixer.SetMusicOrderPos(3, 1);
+    mixer.SetSongVolume(3, 1);
+    mixer.MixFrames(output.data(), 512);
+    assert(ComputeRms(std::span(output).first(1024)) == 0);
+    mixer.SetMusicChannelVolume(3, 0, 100);
+    mixer.MixFrames(output.data(), 512);
+    assert(ComputeRms(std::span(output).first(1024)) > .01);
+  }
+}
+
 void TestOggVorbisDecoder() {
   std::cout << "[test] Ogg Vorbis I container & synthesis..." << std::endl;
   pvz::audio::DecodedPcm out;
@@ -458,6 +572,8 @@ void TestMixerCore() {
 int main() {
   TestXmaAndWavDecoder();
   TestXmPlayer();
+  TestXmTiming();
+  TestMusicLayers();
   TestOggVorbisDecoder();
   TestMixerCore();
   std::cout << "native_audio_test PASSED" << std::endl;

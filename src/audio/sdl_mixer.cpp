@@ -1,4 +1,5 @@
 #include "audio/mixer_core.h"
+#include "audio/music_probe.h"
 
 #include <algorithm>
 #include <atomic>
@@ -75,6 +76,12 @@ void SDLCALL AudioStreamCallback(void* userdata, SDL_AudioStream* stream,
   }
 
   if (REXCVAR_GET(pvz_audio_trace)) {
+    if (MusicProbeEnabled()) {
+      static MusicProbe probe;
+      for (size_t i = 0; i < frames; ++i) {
+        probe.Add(backend->callback_buf[2 * i] + backend->callback_buf[2 * i + 1]);
+      }
+    }
     for (float s : backend->callback_buf) {
       backend->trace_sum_sq += static_cast<double>(s) * static_cast<double>(s);
       backend->trace_peak = std::max(backend->trace_peak, std::abs(s));
@@ -436,11 +443,19 @@ void MixerCore::UpdateMusic() {
   }
 }
 
-uint32_t MixerCore::GetMusicOrderPos(int32_t song_id) const {
+uint32_t MixerCore::GetMusicOrderPos(int32_t song_id, bool night_burst) const {
   std::lock_guard<std::mutex> lock(mu_);
   auto it = music_tracks_.find(song_id);
   if (it == music_tracks_.end() || !it->second.is_xm || !it->second.xm) return 0;
-  return it->second.xm->GetOrderRow();
+  const auto& player = *it->second.xm;
+  if (night_burst && it->second.playing && !it->second.paused) {
+    // Xbox FMOD reports MODORDER ahead of the mix. The night replay
+    // reaches the next 4 s order after 3.62-3.64 s on the original path.
+    // Predict on the XM timeline, including breaks and changes of tempo.
+    constexpr unsigned kNightOrderLeadMs = 375;
+    return player.OrderAfterFrames(sample_rate_ * kNightOrderLeadMs / 1000);
+  }
+  return player.GetOrderRow();
 }
 
 void MixerCore::SetMusicOrderPos(int32_t song_id, int32_t order) {
@@ -772,8 +787,8 @@ void NativeAudioEngine::UpdateMusic() {
   GetBackend().mixer.UpdateMusic();
 }
 
-uint32_t NativeAudioEngine::GetMusicOrderPos(int32_t song_id) {
-  return GetBackend().mixer.GetMusicOrderPos(song_id);
+uint32_t NativeAudioEngine::GetMusicOrderPos(int32_t song_id, bool night_burst) {
+  return GetBackend().mixer.GetMusicOrderPos(song_id, night_burst);
 }
 
 void NativeAudioEngine::SetMusicOrderPos(int32_t song_id, int32_t order) {
