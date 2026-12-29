@@ -1,6 +1,7 @@
 #include "io/io_seam.h"
 
 #include "game_edition.h"
+#include "guest_layout.h"
 #include "guest_memory.h"
 #include "io/asset_vfs.h"
 #include "io/guest_file_compat.h"
@@ -47,6 +48,10 @@ REX_EXTERN(__imp__sub_824B3320);  // PakInterface::FindFirstFile(path, WIN32_FIN
 REX_EXTERN(__imp__sub_824B3408);  // PakInterface::FindNextFile(hFind, WIN32_FIND_DATAA*)
 REX_EXTERN(__imp__sub_824B2988);  // PakInterface::FindClose(hFind)
 REX_EXTERN(__imp__sub_8216F8B8);  // StorageManager read loose gameIcon.dat into PFILE
+REX_EXTERN(__imp__sub_8216FCC8);  // StorageManager::StartLoad
+REX_EXTERN(sub_821263C8);         // Assign the guest filename
+REX_EXTERN(sub_821705C0);         // StorageManager worker
+REX_EXTERN(sub_821AF780);         // LawnApp storage dialog
 REX_EXTERN(__imp__sub_8216FDA0);  // StorageManager::Save
 REX_EXTERN(__imp__sub_821706E0);  // StorageManager::Load
 REX_EXTERN(__imp__sub_82170B80);  // StorageManager::SelectDevice
@@ -693,6 +698,42 @@ REX_HOOK_RAW(sub_82170B80) {
   pvz::guest::Write(base, mgr + 3184, 0u);  // playerIndex = 0
   g_stats.device_selectors.fetch_add(1, std::memory_order_relaxed);
   g_stats.xdk_bypasses.fetch_add(1, std::memory_order_relaxed);
+  ctx.r3.u64 = 1;
+}
+
+// LawnApp::Update (821A5F94) polls the board load once per update. A guest
+// worker thread can finish on either side of that poll, moving the modal
+// join loop by one lockstep tick. Network storage uses synchronous native
+// device selection and reads, so run the original worker on this tick.
+REX_HOOK_RAW(sub_8216FCC8) {
+  using pvz::guest::Read;
+  using pvz::guest::Write;
+  const uint32_t mgr = ctx.r3.u32;
+  const uint32_t app = Read(base, mgr + 3128);
+  if (!pvz::net::IsSessionActive() || !app || !pvz::layout::CoopMode(pvz::layout::GameMode(base, app))) {
+    __imp__sub_8216FCC8(ctx, base);
+    return;
+  }
+
+  // Same request and return contract as 8216FCC8. The caller sets its
+  // pending flag on acceptance and consumes the worker's actual status.
+  const uint32_t name = ctx.r4.u32, buffer = ctx.r5.u32;
+  Write(base, mgr + 3164, 0);
+  if (Read(base, mgr) || !buffer) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+  pvz::native::Frame frame(ctx, base, 112);
+  base[mgr + 3161] = 0;
+  const auto length = static_cast<uint32_t>(std::strlen(reinterpret_cast<const char*>(base + name)));
+  pvz::native::Call(ctx, base, sub_821263C8, 0x8216FD34, {mgr + 3100, name, length});
+  Write(base, mgr + 3096, buffer);
+  Write(base, mgr, 1);
+  pvz::native::Call(ctx, base, sub_821705C0, 0x8216FD60, {mgr});
+  if (rex::cvar::Query<bool>("pvz_input_trace"))
+    REXLOG_INFO("PvZ net co-op board load mode {} pending {} status {}",
+                pvz::layout::GameMode(base, app), Read(base, mgr), Read(base, mgr + 3164));
+  pvz::native::Call(ctx, base, sub_821AF780, 0x8216FD7C, {app});
   ctx.r3.u64 = 1;
 }
 

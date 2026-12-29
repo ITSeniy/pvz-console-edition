@@ -44,6 +44,9 @@ class Capture:
         self.board_frames = 0
         self.modes = Counter()
         self.playing_modes = Counter()
+        self.active_modes = Counter()
+        self.active_plant_gains = Counter()
+        self.previous_plants = None
         self.roots = Counter()
         self.peak_counts = Counter()
         self.final_frame = None
@@ -97,8 +100,17 @@ class Capture:
                     self.board_frames += row['board']
                     self.modes[row['mode']] += 1
                     self.roots[row['root_vtable']] += 1
-                    if row['board'] and row['scene'] == 3:
+                    playing = row['board'] and row['scene'] == 3
+                    if playing:
                         self.playing_modes[row['mode']] += 1
+                    if playing and not row['paused']:
+                        mode, plants = row['mode'], row['plants']['count']
+                        self.active_modes[mode] += 1
+                        if self.previous_plants and self.previous_plants[0] == mode:
+                            self.active_plant_gains[mode] += max(0, plants - self.previous_plants[1])
+                        self.previous_plants = (mode, plants)
+                    else:
+                        self.previous_plants = None
                     yield row
                 except (ValueError, TypeError, KeyError) as error:
                     raise ValueError(f'{self.path}:{number}: {error}') from error
@@ -107,7 +119,9 @@ class Capture:
 
     def summary(self):
         return {'frames': self.frames, 'board_frames': self.board_frames, 'modes': dict(self.modes),
-                'playing_modes': dict(self.playing_modes), 'root_vtables': dict(self.roots),
+                'playing_modes': dict(self.playing_modes), 'active_modes': dict(self.active_modes),
+                'active_plant_gains': dict(self.active_plant_gains),
+                'root_vtables': dict(self.roots),
                 'peak_counts': dict(self.peak_counts), 'last_frame': self.final_frame}
 
 
@@ -177,6 +191,17 @@ def self_test():
         except ValueError: pass
         else: raise AssertionError('accepted truncated line')
         assert list(differences({'x':1},{'x':True}))
+        pool = dict.fromkeys(('hash', 'ids', 'type', 'x', 'y', 'health', 'state'), '0' * 16)
+        pool.update(valid=True, count=0, allocated=8, used=8, next_key=1)
+        board = dict(row, board=True, scene=3, mode=76, zombies=pool, coins=pool, projectiles=pool)
+        # Ignore pre-placed plants, changes across pause and mode transitions.
+        rows = [dict(board, frame=i, plants=dict(pool, count=i), paused=i == 2,
+                     mode=76 if i < 4 else 79) for i in range(5)]
+        write(a, rows)
+        stats = compare(a, a)['a']
+        assert stats['playing_modes'] == {76: 4, 79: 1}
+        assert stats['active_modes'] == {76: 3, 79: 1}
+        assert stats['active_plant_gains'] == {76: 1}
     print('Comparator: equality, sensitivity, length, schema, gaps, types and truncation checks passed')
 
 

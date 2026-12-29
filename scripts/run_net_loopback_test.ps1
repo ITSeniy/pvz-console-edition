@@ -1,13 +1,14 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'soak', 'reconnect', 'coop', 'versus', 'dualmouse', 'diffprofile', 'impaired', 'relay', 'desync', 'profileguard', 'profileinvalid', 'profilenew', 'profileboard', 'profileretry', 'lobby')]
+    [ValidateSet('all', 'soak', 'reconnect', 'coop', 'coopmixed', 'versus', 'dualmouse', 'diffprofile', 'impaired', 'relay', 'desync', 'profileguard', 'profileinvalid', 'profilenew', 'profileboard', 'profileretry', 'lobby')]
     [string]$Scenario = 'all',
     [uint32]$Delay = 3,
     [uint32]$HashInterval = 1,
     [ValidateRange(5000, 1000000)][int]$StressFrames = 36000,
     [ValidateRange(4, 200)][int]$Cycles = 16,
     [int]$TimeoutSeconds = 120,
-    [string]$BuildDirectory = 'build'
+    [string]$BuildDirectory = 'build',
+    [switch]$VSync
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,7 +25,7 @@ if (-not (Test-Path -LiteralPath $baselineUser)) {
     throw "Missing baseline profile: $baselineUser"
 }
 
-$runRoot = Join-Path (Get-Location) ('runtime-data/net-loopback/' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+$runRoot = Join-Path (Get-Location) ('runtime-data/net-loopback/' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + "-$PID")
 New-Item -ItemType Directory -Path $runRoot -Force | Out-Null
 
 if ($Scenario -in 'soak','reconnect') {
@@ -199,6 +200,10 @@ function Invoke-LoopbackScenario {
     $hostDesyncDump = Join-Path $dir 'host-desync.json'
     $clientDesyncDump = Join-Path $dir 'client-desync.json'
 
+    $coop = $Name -in 'coop','coopmixed'
+    # Exercise different render schedules with the same lockstep inputs.
+    $hostVSync = $VSync.IsPresent -or $Name -eq 'coopmixed'
+    $clientVSync = $VSync.IsPresent -and $Name -ne 'coopmixed'
     $commonArgs = @(
         "--game_data_root=$([System.IO.Path]::GetFullPath('assets'))",
         "--pvz_net_delay=$Delay",
@@ -207,7 +212,6 @@ function Invoke-LoopbackScenario {
         "--pvz_net_stun_server=",
         "--pvz_test_unlock=$($TestUnlock.ToString().ToLower())",
         "--pvz_skip_intro=true",
-        "--pvz_vsync=false",
         "--pvz_frame_limit=240",
         "--pvz_mouse_cursor=true",
         "--pvz_cursor_mode=pc",
@@ -247,7 +251,9 @@ function Invoke-LoopbackScenario {
         $before = @(Get-ClientSaveSnapshot $clientUser)
         if ($before.Count -lt 3) { throw 'Profile protection requires a populated test profile' }
     }
-    if ($Name -in 'dualmouse','soak') { $commonArgs += '--pvz_input_trace=true' }
+    if ($coop -or $Name -in 'versus','diffprofile','impaired','relay','dualmouse','soak') {
+        $commonArgs += '--pvz_input_trace=true'
+    }
     $relayProc = $null
     if ($RelayPort -gt 0) {
         if (-not (Test-Path -LiteralPath $relayExe)) {
@@ -260,6 +266,7 @@ function Invoke-LoopbackScenario {
     }
 
     $hostArgs = @(
+        "--pvz_vsync=$($hostVSync.ToString().ToLowerInvariant())",
         "--user_data_root=$hostUser",
         "--cache_root=$dir/host-cache",
         "--log_file=$hostLog",
@@ -277,6 +284,7 @@ function Invoke-LoopbackScenario {
     $joinPort = if ($ProxyPort) { $ProxyPort } else { $Port }
     $joinArg = if ($RelayPort -gt 0) { "--pvz_net_join=relay" } else { "--pvz_net_join=127.0.0.1:$joinPort" }
     $clientArgs = @(
+        "--pvz_vsync=$($clientVSync.ToString().ToLowerInvariant())",
         "--user_data_root=$clientUser",
         "--cache_root=$dir/client-cache",
         "--log_file=$clientLog",
@@ -345,7 +353,7 @@ function Invoke-LoopbackScenario {
     $hostText = Read-RunLog $hostLog
     $clientText = Read-RunLog $clientLog
 
-    if ($Name -eq 'coop' -and ($hostText -notmatch 'PvZ lobby status opened' -or
+    if ($coop -and ($hostText -notmatch 'PvZ lobby status opened' -or
         $hostText -notmatch 'PvZ lobby status closed' -or $clientText -match 'PvZ lobby status opened')) {
         throw "Local F9 status did not open and close exclusively on P1. See $dir"
     }
@@ -515,14 +523,53 @@ function Invoke-LoopbackScenario {
     if ($compareExit -ne 0 -or -not $compare.equal -or $compare.differing_frames -ne 0) {
         throw "Scenario '$Name' state dumps diverged! First diff: $($compare.first_difference | ConvertTo-Json -Compress)"
     }
-    if ($Name -eq 'dualmouse' -and [int]$compare.a.playing_modes.'76' -le 0) {
-        throw 'Dual mouse test stopped before active VS gameplay'
+    if ($coop) {
+        # Equal dumps alone can hide a load that slipped by a tick on both
+        # peers. In this fixture the first update after mode selection must
+        # already show the paused board and the second-player dialog.
+        $transition = @(Get-Content -LiteralPath $hostState |
+            Where-Object { $_ -match '"mode"\s*:\s*79\b' } | Select-Object -First 2 |
+            ForEach-Object { $_ | ConvertFrom-Json })
+        if ($transition.Count -ne 2 -or $transition[0].scene -ne 7 -or $transition[0].board -or
+            $transition[1].frame -ne ($transition[0].frame + 1) -or $transition[1].scene -ne 2 -or
+            !$transition[1].board -or !$transition[1].paused -or $transition[1].root_vtable -ne 0x820C0A8CL) {
+            throw "Late or missing co-op join dialog in '$Name'. See $dir"
+        }
+        Write-Host "  Co-op join dialog at frame $($transition[1].frame)"
     }
-    if ($Name -eq 'soak' -and ($compare.a.frames -ne $StateFrames -or $compare.a.playing_modes.'76' -lt 1000)) {
-        throw 'Incomplete Versus stress run'
+    # Both processes can sit on the same help or side-selection screen with
+    # identical state and a live Board. Prove that the match actually ran.
+    $mode = if ($coop) { '79' } else { '76' }
+    $minimum = if ($Name -eq 'soak') { 1000 } else { 500 }
+    $active = [int]$compare.a.active_modes.$mode
+    if ($compare.a.frames -ne $StateFrames -or $active -lt $minimum) {
+        throw "Scenario '$Name' incomplete: $active active frames in mode $mode, expected at least $minimum. See $dir"
     }
-    if ($compare.a.board_frames -le 0) {
-        throw "Scenario '$Name' never reached Board (board_frames=$($compare.a.board_frames))!"
+    if ($Name -notin 'dualmouse','soak' -and [int]$compare.a.active_plant_gains.$mode -lt 1) {
+        throw "No new plant during active gameplay for '$Name'. See $dir"
+    }
+    foreach ($side in 'host','client') {
+        $log = if ($side -eq 'host') { $hostText } else { $clientText }
+        $sync = if ($side -eq 'host') { $hostVSync } else { $clientVSync }
+        if (($sync -and ($log -notmatch 'PvZ display synchronization: true' -or
+                         $log -notmatch 'Hz display, a frame every')) -or
+            (!$sync -and $Name -eq 'coopmixed' -and $log -notmatch 'PvZ display synchronization: false')) {
+            throw "Unexpected display synchronization for $side in '$Name'. See $dir"
+        }
+        if (!$log.Contains('PvZ frame replay completed') -or $log -match 'timed out|Unhandled guest|\[critical\]') {
+            throw "Incomplete replay for '$Name'. See $dir"
+        }
+        if ($coop -and !$log.Contains('PvZ net co-op board load mode 79 pending 0 status ')) {
+            throw "Co-op board load did not finish in the initiating update for $side. See $dir"
+        }
+        if ($Name -in 'dualmouse','soak') { continue }
+        $setup = if ($coop) { 'local chooser selected 8 banks 4,4 ready 1' } else { 'phase 2 sides 1,0 ready 1,1' }
+        if (!$log.Contains($setup)) { throw "Missing $setup in '$Name'. See $dir" }
+        foreach ($player in 0,1) {
+            if (!$log.Contains("native board pad button 6 routed user $player scene 3")) {
+                throw "No in-game A press for user $player in '$Name'. See $dir"
+            }
+        }
     }
 
     if ($Name -eq 'soak') {
@@ -538,6 +585,8 @@ function Invoke-LoopbackScenario {
         frames = $compare.a.frames
         board_frames = $compare.a.board_frames
         playing_modes = $compare.a.playing_modes
+        active_modes = $compare.a.active_modes
+        active_plant_gains = $compare.a.active_plant_gains
         peak_counts = $compare.a.peak_counts
         differing_frames = $compare.differing_frames
         host_summary = $hostSummary
@@ -564,13 +613,19 @@ if ($Scenario -eq 'all' -or $Scenario -eq 'coop') {
     $results += Invoke-LoopbackScenario -Name 'coop' -Port 27115 `
         -ReplayP1 'tests/replays/net_loopback_coop_p1.csv' `
         -ReplayP2 'tests/replays/net_loopback_coop_p2.csv' `
-        -StateFrames 3600
+        -StateFrames 5100
+}
+if ($Scenario -in 'all','coopmixed') {
+    $results += Invoke-LoopbackScenario -Name 'coopmixed' -Port 27124 `
+        -ReplayP1 'tests/replays/net_loopback_coop_p1.csv' `
+        -ReplayP2 'tests/replays/net_loopback_coop_p2.csv' `
+        -StateFrames 5100
 }
 if ($Scenario -eq 'all' -or $Scenario -eq 'versus') {
     $results += Invoke-LoopbackScenario -Name 'versus' -Port 27116 `
         -ReplayP1 'tests/replays/net_loopback_vs_p1.csv' `
         -ReplayP2 'tests/replays/net_loopback_vs_p2.csv' `
-        -StateFrames 3600
+        -StateFrames 4650
 }
 if ($Scenario -eq 'all' -or $Scenario -eq 'dualmouse') {
     $results += Invoke-LoopbackScenario -Name 'dualmouse' -Port 27118 `
@@ -582,25 +637,25 @@ if ($Scenario -eq 'all' -or $Scenario -eq 'diffprofile') {
     $results += Invoke-LoopbackScenario -Name 'diffprofile' -Port 27119 `
         -ReplayP1 'tests/replays/net_loopback_vs_p1.csv' `
         -ReplayP2 'tests/replays/net_loopback_vs_p2.csv' `
-        -StateFrames 3600 -EmptyClientProfile $true -TestUnlock $true
+        -StateFrames 4650 -EmptyClientProfile $true -TestUnlock $true
 }
 if ($Scenario -eq 'all' -or $Scenario -eq 'impaired') {
     $results += Invoke-LoopbackScenario -Name 'impaired' -Port 27122 -ProxyPort 27123 `
         -ReplayP1 'tests/replays/net_loopback_vs_p1.csv' `
         -ReplayP2 'tests/replays/net_loopback_vs_p2.csv' `
-        -StateFrames 3600 -EmptyClientProfile $true
+        -StateFrames 4650 -EmptyClientProfile $true
 }
 if ($Scenario -eq 'all' -or $Scenario -eq 'relay') {
     $results += Invoke-LoopbackScenario -Name 'relay' -Port 27121 `
         -ReplayP1 'tests/replays/net_loopback_vs_p1.csv' `
         -ReplayP2 'tests/replays/net_loopback_vs_p2.csv' `
-        -StateFrames 3600 -RelayPort 27120 -RelayRoom 'T38ROOM'
+        -StateFrames 4650 -RelayPort 27120 -RelayRoom 'T38ROOM'
 }
 if ($Scenario -eq 'all' -or $Scenario -eq 'desync') {
     $results += Invoke-LoopbackScenario -Name 'desync_control' -Port 27117 `
         -ReplayP1 'tests/replays/net_loopback_vs_p1.csv' `
         -ReplayP2 'tests/replays/net_loopback_vs_p2.csv' `
-        -StateFrames 3600 -HostMutateFrame 3000 -ExpectDesync $true
+        -StateFrames 4650 -HostMutateFrame 4100 -ExpectDesync $true
 }
 
 $port = 27371
