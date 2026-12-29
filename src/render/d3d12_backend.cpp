@@ -607,7 +607,8 @@ class D3D12Backend final : public ISeamSink {
     GpuRt& src = it->second;
     const TargetViewport tv = GetTargetViewport();
     EnsurePresentResources(tv);
-    if (gpu_srv_cursor_ + 3 > kMaxGpuSrvs) FlushAndWait();
+    // Reserve descriptors for both the final draw and the presenter blit.
+    if (gpu_srv_cursor_ + 5 > kMaxGpuSrvs) FlushAndWait();
     EnsureCmdOpen();
 
     Transition(src.resource.Get(), src.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -642,9 +643,8 @@ class D3D12Backend final : public ISeamSink {
     cmd_list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cmd_list_->DrawInstanced(3, 1, 0, 0);
 
-    FlushAndWait();
-    has_presented_frame_ = true;
-
+    // The presenter invokes the refresh callback synchronously. Its resource
+    // barrier orders the blit after this draw on the same command list.
     if (auto* presenter = GetNativePresenter()) {
       presenter->RefreshGuestOutput(
           shadow_output_w_, shadow_output_h_, shadow_output_w_, shadow_output_h_,
@@ -653,9 +653,6 @@ class D3D12Backend final : public ISeamSink {
                 static_cast<rex::ui::d3d12::D3D12Presenter::D3D12GuestOutputRefreshContext&>(ctx);
             ID3D12Resource* dst = d3d_ctx.resource_uav_capable();
             if (!dst || !blit_cs_pso_ || !blit_cs_root_sig_) return false;
-            if (gpu_srv_cursor_ + 2 > kMaxGpuSrvs) FlushAndWait();
-            EnsureCmdOpen();
-
             Transition(shadow_output_.Get(), shadow_output_state_,
                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             D3D12_RESOURCE_STATES dst_state =
@@ -686,6 +683,9 @@ class D3D12Backend final : public ISeamSink {
             return true;
           });
     }
+    // With no presenter or a failed refresh, finish the draw for readback.
+    if (cmd_open_) FlushAndWait();
+    has_presented_frame_ = true;
     EnsureMainRtSizesLocked(GetTargetViewport());
   }
 

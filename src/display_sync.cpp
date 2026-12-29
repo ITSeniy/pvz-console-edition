@@ -1,4 +1,5 @@
 #include "display_sync.h"
+#include "display_cadence.h"
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <algorithm>
@@ -33,14 +34,26 @@ struct PresentTrace {
   double latency_sum = 0, latency_max = 0; uint32_t latency_count = 0;
   void Note(IDXGISwapChain3* chain, uint32_t frame) {
     const auto now = Clock::now();
+    DXGI_FRAME_STATISTICS stats{};
+    const bool have_stats = SUCCEEDED(chain->GetFrameStatistics(&stats));
+    // Toggling VSync recreates the swap chain and restarts its counters.
+    // Do not subtract the previous chain's baseline from the new values.
+    if (have_stats && counting &&
+        (stats.PresentCount < first_shown || stats.SyncRefreshCount < first_refresh)) {
+      *this = {};
+    }
     if (start == Clock::time_point{}) start = now;
     ++presents;
     if (frame != last_frame) { ++fresh; last_frame = frame; }
     UINT id = 0;
     if (SUCCEEDED(chain->GetLastPresentCount(&id))) { ids[id % 64] = id; frames[id % 64] = frame; }
-    DXGI_FRAME_STATISTICS stats{};
-    const bool have_stats = SUCCEEDED(chain->GetFrameStatistics(&stats));
-    if (have_stats && !counting) { first_refresh = stats.SyncRefreshCount; first_shown = stats.PresentCount; counting = true; }
+    // The first successful query may still report all zeros. The next
+    // SyncRefreshCount then includes the display's entire uptime.
+    if (have_stats && !counting && stats.SyncRefreshCount != 0) {
+      first_refresh = stats.SyncRefreshCount;
+      first_shown = stats.PresentCount;
+      counting = true;
+    }
     if (have_stats && stats.PresentCount != seen_id && ids[stats.PresentCount % 64] == stats.PresentCount) {
       seen_id = stats.PresentCount;
       const uint32_t shown = frames[stats.PresentCount % 64];
@@ -192,14 +205,18 @@ struct DisplayClock {
       }
       if (!output) return false;
       monitor = target;
+      last = {};
     }
     // The fullscreen setting may switch the same monitor to 60 Hz.
     DEVMODEW mode{}; mode.dmSize = sizeof(mode);
-    hz = EnumDisplaySettingsW(device.c_str(), ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1 ?
+    const unsigned rate = EnumDisplaySettingsW(device.c_str(), ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1 ?
         mode.dmDisplayFrequency : 60;
-    const unsigned next = (hz + 99) / 100;
-    if (next != refreshes) REXLOG_INFO("PvZ frame pacing: {} Hz display, a frame every {} refresh(es)", hz, next);
-    refreshes = next;
+    if (rate != hz) {
+      hz = rate;
+      refreshes = pvz::RefreshesPerFrame(hz);
+      last = {};
+      REXLOG_INFO("PvZ frame pacing: {} Hz display, a frame every {} refresh(es)", hz, refreshes);
+    }
     return true;
   }
 };
@@ -241,28 +258,29 @@ bool pvz::WaitForDisplayRefresh() {
   // Optional 60 FPS cap on >60 Hz displays: hand pacing to FrameClock's
   // high-resolution 60 FPS timer while keeping DXGI Present(1) tear-free.
   if (rex::cvar::Query<bool>("pvz_fps_cap_60") && clock.hz > 65) return false;
-  // A call right at a vertical blank returns at once, and a frame drawn in
-  // the same refresh as the previous one would queue up behind it. Wait until
-  // at least half of the frame period has passed since the previous frame.
-  const auto period = std::chrono::nanoseconds(1000000000ll * clock.refreshes / clock.hz);
   // Frames queued during loading stay queued at the display rate and delay
   // input by a frame each. A present is shown two refreshes after the wait;
   // when more than two stayed pending for 32 presents, skip one refresh.
   const uint32_t queued = queued_presents.exchange(0, std::memory_order_relaxed);
   const unsigned refreshes = clock.refreshes + (queued > 2 && queued < 8 ? 1 : 0);
-  for (unsigned waits = 0; ; ++waits) {
-    for (unsigned i = 0; i < refreshes; ++i)
-      if (FAILED(clock.output->WaitForVBlank())) { clock.output.Reset(); return false; }
+  // Rendering and Present can already span a refresh. At 165 Hz a frame
+  // that took 10 ms needs just the next VBlank, at 12.1 ms, to reach two.
+  if (ConsumeElapsedFrame(clock.hz, refreshes, std::chrono::steady_clock::now(), clock.last)) return true;
+  const auto threshold = RefreshThreshold(clock.hz, refreshes);
+  // Allow one duplicate wakeup at a VBlank. Fall back to the timer if
+  // the output repeatedly returns immediately (sleep or remote desktop).
+  for (unsigned waits = 0; waits <= refreshes; ++waits) {
+    if (FAILED(clock.output->WaitForVBlank())) { clock.output.Reset(); return false; }
     const auto now = std::chrono::steady_clock::now();
-    if (now - clock.last >= period / 2) { clock.last = now; return true; }
-    // A sleeping or remote display may not wait at all; use the timer then.
-    if (waits) { clock.last = now; return false; }
+    if (now - clock.last >= threshold) { clock.last = now; return true; }
   }
+  clock.last = std::chrono::steady_clock::now();
+  return false;
 #else
   if (!sdl_synchronize.load(std::memory_order_relaxed)) return false;
   const unsigned hz = std::max(sdl_display_hz.load(std::memory_order_relaxed), 1u);
   if (rex::cvar::Query<bool>("pvz_fps_cap_60") && hz > 65) return false;
-  const unsigned refreshes = (hz + 99u) / 100u;
+  const unsigned refreshes = RefreshesPerFrame(hz);
   static thread_local unsigned logged_hz = 0, logged_refreshes = 0;
   if (hz != logged_hz || refreshes != logged_refreshes) {
     REXLOG_INFO("PvZ frame pacing: {} Hz display, a frame every {} refresh(es)", hz, refreshes);
