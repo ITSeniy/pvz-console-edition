@@ -21,7 +21,7 @@ to work with a mouse: menus, the lawn, every mini-game and the multiplayer modes
 **No game files are included.** You need your own copy of the Xbox 360 game: the XBLA
 package or a disc image. The program reads them on first launch.
 
-> Version **0.8.0** is a beta. It is playable from start to finish, but rough edges remain.
+> Version **0.8.1** is a beta. It is playable from start to finish, but rough edges remain.
 > See [Known issues](#known-issues).
 
 ## Screenshots
@@ -48,8 +48,16 @@ package or a disc image. The program reads them on first launch.
     seed packets.
 
   You can switch modes at any time in *Options → PC Settings*.
+- **Two players in Adventure.** While playing with the mouse on the lawn, press
+  `START` on a gamepad to join as player 2. To switch to the gamepad for solo play,
+  move the stick first. Once both players have joined, `START` pauses the game.
 - **Local Versus and Co-op with a mouse and a gamepad.** One player takes the mouse, the
   other a controller. Menus belong to player 1's device, so nobody steals the pause menu.
+- **Assign local players** in *PC Settings → Controls → P1/P2*. Leave it on *Auto*
+  for the usual first-input behavior, or choose the devices in P1/P2 order.
+  Pad 1 and Pad 2 follow the order detected by the game. Your choice takes effect
+  next match in Adventure, Co-op and Versus. Missing devices trigger automatic
+  assignment for that match. In Adventure, a P2 mouse joins by clicking the lawn.
 - **Versus and Co-op over the network (new, experimental).** Press `F9` in the main menu
   to host or join over a local network or by IP address. Each player uses their own mouse
   or gamepad, and the guest plays with the host's unlocks while their own save stays untouched.
@@ -58,8 +66,9 @@ package or a disc image. The program reads them on first launch.
   happens on the fly. The Controls page follows the active device.
 - **Bonus mini-games.** Finish every regular mini-game and a *Bonus Games* page opens with
   the hidden modes left in the game's data.
-- **Smooth frame pacing.** With VSync the game follows your display up to 100 Hz.
-  Frames are not doubled, so there is no judder on 75 Hz or 100 Hz monitors.
+- **Smooth frame pacing.** With VSync the game targets one frame per refresh
+  up to 100 Hz. Faster displays use a whole number of refreshes per frame
+  to stay within 100 FPS. At 165 Hz the target is 82.5 FPS.
 - **Easy setup.** On first launch, point it at your game package or a disc `.iso` and it
   imports and checks the files itself. A disc copy unlocks the full game right away.
 - **Six languages.** English, German, Spanish, French, Italian and Japanese, from the
@@ -120,7 +129,7 @@ is no public relay or matchmaking.
 
 ## Known issues
 
-These are the problems we know about in 0.8.0:
+These are the problems we know about in 0.8.1:
 
 - **Linux and macOS versions are test builds.** The Linux and Intel Mac versions have been
   launched but far from played through. The Apple Silicon version has never been run by the
@@ -133,7 +142,6 @@ These are the problems we know about in 0.8.0:
   The Steam entry in the network window needs a Steam library that is not included.
 - **No Xbox LIVE features.** Leaderboards, mail and friends' houses need LIVE; the
   game explains this instead of failing. Survival Endless has no local leaderboard yet.
-- **I, Zombie:** very fast repeated clicks can occasionally miss a placement.
 - **Physical controllers** were tested less than the mouse. In particular, DualShock and
   DualSense detection and two real gamepads in one match need more testing.
 - **PlayStation controls** use text labels in the game's own font. If an adapter
@@ -142,10 +150,12 @@ These are the problems we know about in 0.8.0:
 - **F4** opens PC Settings from the main menu. Use Help & Options during play.
 - **PS3 dumps cannot be used to play.** The port needs the Xbox executable; see
   [docs/distribution.md](docs/distribution.md).
-- **Some tester reports are still open:** a speed-up at 100 FPS that we could not
-  reproduce. Gamepad auto-repeat in menus now runs at a fixed 100 Hz instead of the
-  frame rate; if you still see double steps, `--pvz_gamepad_repeat_fix=false` restores
-  the old behaviour for comparison.
+- **Game speed.** The I, Zombie replay ran at 100 simulation steps per second
+  with both 60 and 100 FPS limits and VSync off. With VSync on a 165 Hz display
+  the replay ran at about 82 FPS with the same simulation speed in both
+  windowed and borderless modes on Windows.
+  Gamepad menu repeat runs at 100 Hz. If buttons skip
+  a menu item, try `--pvz_gamepad_repeat_fix=false` for comparison.
 
 ### If graphics, sound, saves or controllers misbehave
 
@@ -155,6 +165,9 @@ Xbox 360 code separately; the choice applies on the next launch, and saves work 
 If the game does not get as far as the menu, add the matching line to the top of
 `runtime-data\user\pvz.toml`: `pvz_native_render`, `pvz_native_audio`, `pvz_native_io` or
 `pvz_native_input`, followed by ` = false`.
+
+Version 0.8.1 fixes delayed XM notes and the timing of the night drum track.
+The [replay report](docs/native-port/reports/0.8.1-replays.md) compares native audio with the game's original FMOD backend.
 
 *Detailed log* on the same page records what these parts do, from that moment on. Turn it
 on, repeat the problem, and say in the issue which switch helped.
