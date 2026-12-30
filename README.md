@@ -48,16 +48,19 @@ package or a disc image. The program reads them on first launch.
     seed packets.
 
   You can switch modes at any time in *Options → PC Settings*.
-- **Two players in Adventure.** While playing with the mouse on the lawn, press
-  `START` on a gamepad to join as player 2. To switch to the gamepad for solo play,
-  move the stick first. Once both players have joined, `START` pauses the game.
+- **Two players in Adventure.** Press `START` on player 2's gamepad while choosing
+  plants or on the lawn. Both players can pick cards for the shared bank. Even
+  with a full bank, the first press only joins the game. On the lawn, pressing
+  `START` again pauses the game. To switch from mouse to gamepad for solo play,
+  move the stick first.
 - **Local Versus and Co-op with a mouse and a gamepad.** One player takes the mouse, the
   other a controller. Menus belong to player 1's device, so nobody steals the pause menu.
 - **Assign local players** in *PC Settings → Controls → P1/P2*. Leave it on *Auto*
   for the usual first-input behavior, or choose the devices in P1/P2 order.
   Pad 1 and Pad 2 follow the order detected by the game. Your choice takes effect
   next match in Adventure, Co-op and Versus. Missing devices trigger automatic
-  assignment for that match. In Adventure, a P2 mouse joins by clicking the lawn.
+  assignment for that match. In Adventure, a P2 mouse joins by clicking a plant
+  card or the lawn. The first click on a card leaves the selection unchanged.
 - **Versus and Co-op over the network (new, experimental).** Press `F9` in the main menu
   to host or join over a local network or by IP address. Each player uses their own mouse
   or gamepad, and the guest plays with the host's unlocks while their own save stays untouched.

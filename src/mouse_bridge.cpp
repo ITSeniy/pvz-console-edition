@@ -93,6 +93,7 @@ REX_EXTERN(sub_82208A80); // SeedChooser::SeedNotAllowedToPick
 REX_EXTERN(sub_8220B1C0); // SeedChooser: return a bank card to the chooser
 REX_EXTERN(sub_8220B440); // SeedChooser: add a chooser card to the bank
 REX_EXTERN(sub_8220C280); // SeedChooser::GamepadButtonDown, including Dave introduction
+REX_EXTERN(sub_821AF8E0); // LawnApp: sign in the secondary Adventure user
 REX_EXTERN(sub_8220A060); // SeedChooser::LandFlyingSeed(chosen)
 REX_EXTERN(sub_8212C4D0); // AwardScreen::GamepadButtonDown (native readiness guard)
 REX_EXTERN(__imp__sub_821ABDE8); // LawnApp::PlaySample
@@ -680,6 +681,30 @@ uint32_t MouseGuestCall(PPCContext& ctx, uint8_t* base, PPCFunc* fn, uint32_t se
   fn(work, base);
   explicit_mouse_collect = previous_collect;
   return work.r3.u32;
+}
+
+// The chooser is attached even during Dave's dialogue and the camera pan.
+// Only separate the pads once the foreground panel accepts card selection.
+bool AdventureChooserReady(uint32_t root, uint8_t* base) {
+  if (!root || Read(base, root) != kSeedChooser || base[root + 0x72] ||
+      Read(base, root + 0x44) || Read(base, root + 0xE9C)) return false;
+  const auto app = Read(base, root + 0xE60), board = Read(base, root + 0xE64);
+  return app && board && GameMode(base, app) == kModeAdventure &&
+      GameScene(base, app) == kSceneLevelIntro && int32_t(Read(base, app + 0xA24)) == -1 &&
+      !BoardPaused(base, board) && !VisibleDescendant(root, kImitaterDialog, base);
+}
+
+bool JoinAdventureChooser(PPCContext& ctx, uint8_t* base, uint32_t chooser) {
+  if (!AdventureChooserReady(chooser, base) || pvz::net::IsSessionActive()) return false;
+  const auto app = Read(base, chooser + 0xE60);
+  if (Read(base, chooser + 0xEA8) != 0 || int32_t(Read(base, app + 0xAB4)) != -1) return false;
+  // Use the sign-in call from SeedChooser::GamepadButtonDown (8220C2F8).
+  // Consume the first START here: falling through would also submit a full bank.
+  const auto selected = Read(base, chooser + 0xE70);
+  GuestCall(ctx, base, sub_821AF8E0, app, 1);
+  PVZ_TRACE("PvZ Adventure chooser join scene {} user {} selected {} -> {}",
+            GameScene(base, app), int32_t(Read(base, app + 0xAB4)), selected, Read(base, chooser + 0xE70));
+  return true;
 }
 
 // The native Imitater branch compares the combined count (+E70) with
@@ -1589,6 +1614,8 @@ class MouseDispatch {
           const auto app = Read(base, chooser + 0xE60);
           const int index = seed - (base[chooser + 0xEB8] ? 61 : 0);
           if (index >= 0 && index < 49) {
+            if (event.click > 0 && ActiveMouseUser() == 1 && chooser == root &&
+                JoinAdventureChooser(ctx, base, chooser)) return true;
             const auto chosen = chooser + 0xE0 + uint32_t(index) * 0x40;
             const auto state = Read(base, chosen + 0x28);
             if (event.click < 0 && state != 1) return true;
@@ -2200,12 +2227,17 @@ void DispatchWidgets(PPCContext& ctx, uint8_t* base) {
   }
   static bool enabled_before = false;
   const bool enabled = REXCVAR_GET(pvz_mouse_cursor);
+  bool skip_mouse;
   {
     std::lock_guard lock(pointer_mutex);
     mouse_events.SetMode(REXCVAR_GET(pvz_cursor_mode) == "pc");
     if (enabled_before && !enabled) mouse_events.Cancel(pvz::MouseCancelReason::Disabled);
     enabled_before = enabled;
-    if (!enabled && !mouse_events.Pending()) return;
+    skip_mouse = !enabled && !mouse_events.Pending();
+  }
+  if (skip_mouse) {
+    if (AdventureChooserReady(TopRootWidget(ctx.r3.u32, base), base)) pvz::PrepareAdventurePads();
+    return;
   }
   static uint32_t previous_root = 0;
   // A screen change ends every gesture that started on the previous screen.
@@ -2284,7 +2316,9 @@ void DispatchWidgets(PPCContext& ctx, uint8_t* base) {
   const bool adventure = ready_root && Read(base, ready_root) == kBoard &&
       BoardMode(base, ready_root) == kModeAdventure &&
       GameScene(base, BoardApp(base, ready_root)) == kScenePlaying && !BoardPaused(base, ready_root);
-  pvz::SetAdventureMouseJoin(adventure && enabled && !pvz::net::IsSessionActive());
+  const bool chooser_ready = AdventureChooserReady(ready_root, base);
+  if (chooser_ready) pvz::PrepareAdventurePads();
+  pvz::SetAdventureMouseJoin((adventure || chooser_ready) && enabled && !pvz::net::IsSessionActive());
   replay_screen.store(ready_root ? Read(base, ready_root) : 0, std::memory_order_relaxed);
   bool queue_empty;
   { std::lock_guard lock(pointer_mutex); queue_empty = !mouse_events.Pending() && !mouse_events_2.Pending(); }
@@ -4015,6 +4049,7 @@ REX_HOOK_RAW(sub_824A6890) {
         if (Read(base, widget) == kSeedChooser && base[widget + 0x70] && Read(base, widget + 0xEA8) == ctx.r5.u32) target = widget;
         return target == top;
       }, true);
+    if (ctx.r4.u32 == 5 && ctx.r5.u32 == 1 && JoinAdventureChooser(ctx, base, target)) return;
     if (ctx.r4.u32 != 6 || !CoopImitater(ctx, base, target, ctx.r5.u32))
       GuestCall(ctx, base, sub_8220C280, target);
     if (REXCVAR_GET(pvz_input_trace) && ctx.r4.u32 <= 9)
