@@ -102,6 +102,7 @@ set(PVZ_SOURCES
     src/net/lobby.cpp
     src/net/net_lobby_ui.cpp
     src/windows_identity.cpp
+    src/linux_desktop.cpp
     src/display_sync.cpp
     src/game_settings.cpp
     src/achievement_catalog.cpp
@@ -228,6 +229,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIAN
     target_compile_options(pvz PRIVATE -msse4.1 /Ob2)
 endif()
 target_include_directories(pvz PRIVATE ${CMAKE_CURRENT_BINARY_DIR} src)
+target_compile_definitions(pvz PRIVATE PVZ_APP_VERSION="${PROJECT_VERSION}")
 if(UNIX AND NOT APPLE)
     find_path(PVZ_RENDERDOC_INCLUDE_DIR renderdoc_app.h
         HINTS "${CMAKE_PREFIX_PATH}/include/renderdoc"
@@ -455,6 +457,13 @@ if(BUILD_TESTING)
     add_executable(display_cadence_test tests/display_cadence_test.cpp)
     target_include_directories(display_cadence_test PRIVATE src)
     add_test(NAME display_cadence COMMAND display_cadence_test)
+    add_executable(linux_desktop_test tests/linux_desktop_test.cpp src/linux_desktop.cpp)
+    target_include_directories(linux_desktop_test PRIVATE src)
+    target_link_libraries(linux_desktop_test PRIVATE rex::runtime)
+    rexglue_apply_target_settings(linux_desktop_test)
+    add_test(NAME linux_desktop COMMAND linux_desktop_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/metadata/icons/app.ico
+        ${CMAKE_CURRENT_SOURCE_DIR}/metadata/icons/game.png)
     add_executable(local_players_test tests/local_players_test.cpp)
     target_include_directories(local_players_test PRIVATE src)
     add_test(NAME local_players COMMAND local_players_test)

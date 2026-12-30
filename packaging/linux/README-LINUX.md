@@ -25,6 +25,18 @@ If no file picker is available, pass your package or disc image directly:
 ./start.sh "/path/to/your/package-or-disc.iso"
 ```
 
+On Wayland sessions the game uses native Wayland by default and falls back to X11 if needed.
+To force a specific backend, set `SDL_VIDEO_DRIVER` (or pass `--video_driver=x11` / `wayland`):
+
+```bash
+SDL_VIDEO_DRIVER=x11 ./start.sh
+```
+
+The window icon is set automatically on X11 and on Wayland compositors that support
+`xdg-toplevel-icon-v1`. If you create a `.desktop` launcher for another compositor, use
+`io.github.itseniy.pvz-console-edition` as the desktop ID / `StartupWMClass` with the
+bundled `io.github.itseniy.pvz-console-edition.png` icon.
+
 ## Reporting a problem
 
 The graphics, sound, file and input code is new. *Options → PC Settings → Compatibility*

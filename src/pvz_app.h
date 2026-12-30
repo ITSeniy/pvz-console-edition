@@ -12,6 +12,7 @@
 #include "mouse_bridge.h"
 #include "input_backend.h"
 #include "display_sync.h"
+#include "linux_desktop.h"
 #include "hitch_profiler.h"
 #include "game_settings.h"
 #include "key_bindings.h"
@@ -126,6 +127,10 @@ class PvzApp : public rex::ReXApp {
   // the runtime loads default.xex. Existing data continues immediately.
   std::optional<rex::PathConfig> OnFinalizePaths(const rex::PathConfig& defaults,
       std::function<void(rex::PathConfig)> resume) override {
+    if (window()) {
+      window()->SetTitle("Plants vs. Zombies - Console Edition");
+      ApplyWindowIcon();
+    }
     // The GPU plugin (and its resolution_scale) is loaded now; the GPU reads
     // the scale when the runtime is constructed after this.
     pvz::ApplyRenderScale();
@@ -155,7 +160,10 @@ class PvzApp : public rex::ReXApp {
   }
   void OnPostSetup() override {
     // The SDK titles the window with the internal app name and its build stamp.
-    if (window()) window()->SetTitle("Plants vs. Zombies - Console Edition");
+    if (window()) {
+      window()->SetTitle("Plants vs. Zombies - Console Edition");
+      app_context().CallInUIThreadSynchronous([this] { ApplyWindowIcon(); });
+    }
     // Keep the SDK presenter attached on initialization failure.
     auto* sink = pvz::render::GetNativeRenderSink();
     if (pvz::render::IsPresentEnabled() && sink) {
@@ -452,6 +460,7 @@ class PvzApp : public rex::ReXApp {
   }
 
   void BeginImport() {
+    ApplyWindowIcon();
     const auto answer = rex::cvar::Query<std::string>("pvz_import_answer");
     if (!answer.empty() && answer != "full" && answer != "trial" && answer != "cancel") {
       ImportFailed("Use full, trial or cancel for --pvz_import_answer.");
@@ -609,13 +618,24 @@ class PvzApp : public rex::ReXApp {
       return {false, "The game files changed. Import the game again."};
     }, pvz::PostUnlockResult);
   }
+  void ApplyWindowIcon() {
+    if (!window() || icon_applied_) return;
+    const auto icon = rex::FindEmbeddedMetadataAsset("icons/app.ico");
+#ifdef __linux__
+    const auto png = rex::FindEmbeddedMetadataAsset("icons/game.png");
+    if (!pvz::ApplyLinuxWindowIcon(
+            icon ? icon->bytes.data() : nullptr, icon ? icon->bytes.size() : 0,
+            png ? png->bytes.data() : nullptr, png ? png->bytes.size() : 0)) {
+      return;
+    }
+#else
+    if (icon) window()->SetIcon(icon->bytes.data(), icon->bytes.size());
+#endif
+    icon_applied_ = true;
+  }
   void ApplyHostSettings() {
     if (!window()) return;
-    if (!icon_applied_) {
-      if (const auto icon = rex::FindEmbeddedMetadataAsset("icons/app.ico"))
-        window()->SetIcon(icon->bytes.data(), icon->bytes.size());
-      icon_applied_ = true;
-    }
+    ApplyWindowIcon();
     window()->SetCursorVisibility(pvz::HostCursorVisible() ? rex::ui::Window::CursorVisibility::kVisible :
         rex::ui::Window::CursorVisibility::kHidden);
     const bool vsync = rex::cvar::Query<bool>("pvz_vsync");
