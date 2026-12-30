@@ -7,6 +7,10 @@
   <a href="README.ru.md">Читать на русском</a>
 </p>
 
+<p align="center">
+  <a href="https://recomplauncher.com/game/pvz-console-edition"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+</p>
+
 ---
 
 The Xbox Live Arcade release of Plants vs. Zombies was the "deluxe" console edition:
@@ -21,7 +25,7 @@ to work with a mouse: menus, the lawn, every mini-game and the multiplayer modes
 **No game files are included.** You need your own copy of the Xbox 360 game: the XBLA
 package or a disc image. The program reads them on first launch.
 
-> Version **0.8.1** is a beta. It is playable from start to finish, but rough edges remain.
+> Version **0.8.2** is a beta. It is playable from start to finish, but rough edges remain.
 > See [Known issues](#known-issues).
 
 ## Screenshots
@@ -88,6 +92,20 @@ package or a disc image. The program reads them on first launch.
 
 ## Getting started
 
+**RecompLauncher (0.8.2 and later)**
+
+Choose your Xbox 360 package or ISO in *Easy Setup*. For a purchased XBLA copy, tick
+*I own the full XBLA game*. Leave it off for Trial. A supported retail disc enables Full
+automatically. Press *Play* to start the game directly. Remove the old manual launch
+options if you used them.
+
+Windows and Linux share the same `assets/` and `runtime-data/user/` with the start
+scripts in this installation. Backups include your saves, achievements and `pvz.toml`.
+Launcher logs are in `recompdata/logs/`. On macOS, the launcher keeps its own profile in
+the installation folder, separate from a standalone app.
+
+**Standalone**
+
 1. Download the latest archive from [Releases](../../releases) and unpack it anywhere.
 2. Run `Start.bat`. On Linux and macOS, follow the `README` file in the archive instead.
 3. In the system file picker, choose either of the following files.
@@ -132,7 +150,7 @@ is no public relay or matchmaking.
 
 ## Known issues
 
-These are the problems we know about in 0.8.1:
+These are the problems we know about in 0.8.2:
 
 - **Linux and macOS versions are test builds.** The Linux and Intel Mac versions have been
   launched but far from played through. The Apple Silicon version has never been run by the
