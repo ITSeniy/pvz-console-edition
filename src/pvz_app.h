@@ -23,6 +23,7 @@
 #include <rex/ui/overlay/achievement_notification.h>
 #include "achievement_catalog.h"
 #include "game_edition.h"
+#include "recomplauncher.h"
 #include "import_text.h"
 #include <rex/string/utf8.h>
 #include "pc_menus.h"
@@ -71,6 +72,7 @@ class PvzApp : public rex::ReXApp {
 
   static std::unique_ptr<rex::ui::WindowedApp> Create(
       rex::ui::WindowedAppContext& ctx) {
+    pvz::InitializeLauncher();
     return std::unique_ptr<PvzApp>(new PvzApp(ctx, "pvz-console-edition",
         PPCImageConfig));
   }

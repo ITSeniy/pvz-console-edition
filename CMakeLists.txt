@@ -75,6 +75,7 @@ set(PVZ_SOURCES
     src/native/pixel_to_grid_x.cpp
     src/gamepad_repeat.cpp
     src/main.cpp
+    src/recomplauncher.cpp
     src/crt_compat.cpp
     src/camera_compat.cpp
     src/mouse_bridge.cpp

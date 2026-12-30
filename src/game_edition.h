@@ -28,7 +28,8 @@ bool GameFilesReady(const std::filesystem::path& game_data_root);
 class GameImport {
  public:
   PackageCheck Prepare(const std::filesystem::path& package);
-  GameEdition Install(const std::filesystem::path& root, bool full) const;
+  GameEdition Install(const std::filesystem::path& root, bool full,
+                      const std::filesystem::path& scratch = {}) const;
 
  private:
   struct File { std::filesystem::path path; std::vector<unsigned char> content; };

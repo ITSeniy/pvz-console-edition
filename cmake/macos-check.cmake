@@ -1,7 +1,7 @@
 # Compile host code against the real SDK without depending on pvz_codegen.
 add_library(macos_host_objects OBJECT EXCLUDE_FROM_ALL
     src/render/vulkan_backend.cpp src/deterministic_replay.cpp src/game_edition.cpp
-    src/crt_compat.cpp)
+    src/crt_compat.cpp src/recomplauncher.cpp)
 target_include_directories(macos_host_objects PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(macos_host_objects PRIVATE rex::runtime)
 rexglue_apply_target_settings(macos_host_objects)

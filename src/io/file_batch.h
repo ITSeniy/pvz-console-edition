@@ -9,7 +9,7 @@
 namespace pvz::io {
 
 // Publish related files only after all writes have closed successfully.
-// Uses same-directory renames. On a publication error restore the previous
+// Uses same-volume renames. On a publication error restore the previous
 // versions in reverse order. A failed rollback leaves its backup on disk.
 class FileBatch {
   struct Entry {
@@ -20,9 +20,13 @@ class FileBatch {
   inline static std::mutex mutex_;
   std::unique_lock<std::mutex> lock_{mutex_};
   std::vector<Entry> entries_;
+  std::filesystem::path scratch_;
   bool committed_ = false;
 
  public:
+  FileBatch() = default;
+  explicit FileBatch(const std::filesystem::path& scratch) : scratch_(scratch) {}
+
   bool Stage(const std::filesystem::path& target, const void* data, size_t size) {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -34,7 +38,8 @@ class FileBatch {
     for (const auto& entry : entries_) if (target == entry.target) return false;
 
     static std::atomic_uint64_t seq{0};
-    auto dir = target.parent_path() / (".pvz-stage-" +
+    const auto parent = scratch_.empty() ? target.parent_path() : scratch_;
+    auto dir = parent / (".pvz-stage-" +
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
         "-" + std::to_string(seq++));
     if (!fs::create_directory(dir, ec)) return false;

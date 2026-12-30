@@ -377,13 +377,14 @@ bool StageReceipt(pvz::io::FileBatch& batch, const std::filesystem::path& root,
 constexpr auto kReceiptError = "The import receipt cannot be written to the game folder.";
 }
 
-pvz::GameEdition pvz::GameImport::Install(const std::filesystem::path& root, bool full) const {
+pvz::GameEdition pvz::GameImport::Install(const std::filesystem::path& root, bool full,
+                                          const std::filesystem::path& scratch) const {
   if (!check_.ok) return {false, "Choose a valid game package."};
   full = full || check_.disc;
   try {
     namespace fs = std::filesystem;
     const auto destination = fs::weakly_canonical(fs::absolute(root));
-    io::FileBatch batch;
+    io::FileBatch batch(scratch);
     // Publish the launchable XEX last. Failure anywhere, including the
     // receipt or final content check, rolls back the whole batch.
     const File* xex = nullptr;
