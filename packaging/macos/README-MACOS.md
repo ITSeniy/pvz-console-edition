@@ -10,6 +10,16 @@ The Apple Silicon version was built on an Intel Mac and has never been run by th
 developer. Reports of what works and what fails are very useful, including "it does
 not start".
 
+**RecompLauncher (0.8.2 and later)**
+
+Choose your Xbox 360 package or ISO in *Easy Setup*. For a purchased XBLA copy, tick
+*I own the full XBLA game*. Leave it off for Trial. A supported retail disc enables Full
+automatically. Press *Play* to start the game directly. Remove the old manual launch
+options if you used them.
+
+Keep the app inside the installation when using RecompLauncher. Its profile lives in
+`runtime-data/user/` there and is separate from the standalone profile.
+
 ## First launch
 
 1. Move `Plants vs. Zombies - Console Edition.app` to Applications or any other folder.

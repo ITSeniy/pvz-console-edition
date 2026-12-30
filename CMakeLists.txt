@@ -3,7 +3,7 @@
 # SDK boilerplate is pinned alongside the project; guest code is generated.
 
 cmake_minimum_required(VERSION 3.25)
-project(pvz-console-edition VERSION 0.8.1 LANGUAGES CXX)
+project(pvz-console-edition VERSION 0.8.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -317,6 +317,8 @@ if(BUILD_TESTING)
     add_test(NAME native_audio COMMAND native_audio_test)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME recomplauncher_profile COMMAND ${Python3_EXECUTABLE} -I
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/recomplauncher_test.py)
         add_test(NAME frame_compare COMMAND ${Python3_EXECUTABLE} -I
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_frames_test.py)
         add_test(NAME render_seam_parser COMMAND ${Python3_EXECUTABLE} -I
@@ -326,6 +328,8 @@ if(BUILD_TESTING)
         add_test(NAME audio_seam_static COMMAND ${Python3_EXECUTABLE} -I
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/analyze_audio_seam.py --check)
         if(WIN32)
+            add_test(NAME recomplauncher_setup COMMAND ${Python3_EXECUTABLE} -I
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/recomplauncher_test.py $<TARGET_FILE:pvz>)
             add_test(NAME render_diagnostics COMMAND ${Python3_EXECUTABLE} -I
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/render_diagnostics_test.py
                 $<TARGET_FILE:pvz> ${CMAKE_CURRENT_SOURCE_DIR}/assets)

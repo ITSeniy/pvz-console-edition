@@ -20,7 +20,7 @@ $archivePath = Join-Path $outputRoot "$name.zip"
 if ((Test-Path $packageRoot) -or (Test-Path $archivePath)) { throw 'Output already exists.' }
 $required = @($exe,'build/rexruntimerd.dll','build/rexgpu-xenosrd.dll',
     'build/TracyClientrd.dll','build/pc_defaults.toml',
-    'run.ps1','Import-Game.ps1',
+    'run.ps1','Import-Game.ps1','recomplauncher.json',
     'config/game.lock.json','scripts/import_game.py','scripts/extract_stfs.py','scripts/extract_xiso.py',
     'docs/distribution.md')
 foreach ($file in $required) {
@@ -62,7 +62,7 @@ $inventory = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -File | ForEach-
 if ($inventory.path -match '(^build/mouse/|^assets/pc/dualshock/|\.ptx$)') {
     throw 'Unexpected external UI textures in package.'
 }
-if ($inventory.path -match '(^assets/|^runtime-data/|^logs/|\.pvz-import\.toml)') {
+if ($inventory.path -match '(^assets/|^runtime-data/|^recompdata/|^logs/|\.pvz-import\.toml)') {
     throw 'Unexpected private/game content in public release.'
 }
 [ordered]@{ product = 'pvz-console-edition'; version = $version.ProductVersion;

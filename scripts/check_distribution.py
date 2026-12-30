@@ -31,7 +31,9 @@ with zipfile.ZipFile(args.archive) as z:
     check("Trial default without game data/profile", manifest["default_edition"] == "trial" and
           not manifest["includes_game_assets"] and not manifest["includes_user_profile"])
     check("No game data, logs, or ownership receipt", all(not n.removeprefix(prefix).startswith(
-          ("assets/", "runtime-data/", "logs/")) and ".pvz-import.toml" not in n for n in names))
+          ("assets/", "runtime-data/", "recompdata/", "logs/")) and ".pvz-import.toml" not in n for n in names))
+    check("Current RecompLauncher profile", z.read(prefix + "recomplauncher.json") ==
+          (root / "recomplauncher.json").read_bytes())
     check("Exact manifest inventory", set(names) == {prefix + f["path"] for f in manifest["files"]} |
           {prefix + "build-info.json"} and len(names) == len(set(names)))
     for file in manifest["files"]:
@@ -74,7 +76,7 @@ try:
     check("Five native icon sizes", sizes == {(16,16),(24,24),(32,32),(48,48),(64,64)})
     version = resource(1, 16)
     check("Product name and version embedded", "pvz-console-edition".encode("utf-16le") in version and
-          "0.8.1".encode("utf-16le") in version and
+          manifest["version"] == "0.8.2" and manifest["version"].encode("utf-16le") in version and
           "pvz-console-edition.exe".encode("utf-16le") in version)
 finally:
     kernel.FreeLibrary(module)

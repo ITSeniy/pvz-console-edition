@@ -1,7 +1,7 @@
 # pvz-console-edition: импорт и редакции
 
 Продукт, EXE и новые архивы называются `pvz-console-edition`.
-Версия Windows ProductVersion/FileVersion — 0.8.0 (бета), FileDescription —
+Версия Windows ProductVersion/FileVersion — 0.8.2 (бета), FileDescription —
 Plants vs. Zombies Console Edition. ICO содержит размеры 16, 24, 32, 48 и
 64 пикселя; источник — исходная Xbox-миниатюра `game.png`.
 Иконка встроена в ресурсы Windows и применяется к игровому окну.
@@ -9,6 +9,22 @@ Plants vs. Zombies Console Edition. ICO содержит размеры 16, 24, 
 Внутреннее имя сгенерированного кода `pvz`, имя пользовательского
 конфига `pvz.toml`, TitleID и каталоги сохранений сохранены для совместимости.
 Папка рабочего проекта пока остаётся на прежнем пути.
+
+## RecompLauncher
+
+В корень каждого публичного архива входит `recomplauncher.json`. Play запускает
+игру напрямую. Easy Setup передаёт путь к пакету в `--pvz_unlock_package`
+с флагом `--pvz_prepare=true`. Эта команда проверяет и устанавливает файлы
+без окна игры. При обновлении готовый импорт проверяется без исходника.
+У диска со сборником TitleID загрузчика `504787D8`, внутри него проверяется
+пакет игры `584109FF` и контрольные суммы из `config/game.lock.json`.
+
+Профиль и достижения остаются в `runtime-data/user/`, импорт в `assets/`.
+В `recompdata/` находятся только кеш и логи. Не включайте эти каталоги в ZIP.
+При изменении `config/pc_defaults.toml` обновите `config[0].new` в профиле.
+Проверки `recomplauncher_profile` и `recomplauncher_setup` запускаются через CTest
+(вторая на Windows). Перед выпуском проверьте профиль по
+[схеме](https://github.com/elripalda/RecompLauncher/blob/main/docs/recomplauncher.schema.json).
 
 ## Условие Full
 
@@ -122,7 +138,7 @@ XEX нет, а его `EBOOT.BIN` — код другой платформы. Р
 Публичный архив формируется по явному списку: EXE, библиотеки, CRT,
 Trial-настройки, запуск, импорт, документация, хеши и лицензии библиотек.
 В него не попадают игровые PAK/XEX, сохранения, журналы и декларация владельца.
-Имя: `pvz-console-edition-0.8.0-win-x64-<дата>.zip`, рядом SHA256.
+Имя: `pvz-console-edition-0.8.2-win-x64-<дата>.zip`, рядом SHA256.
 Упаковщик проверяет метаданные EXE и свежесть сборки. Публикация на GitHub
 не выполняется автоматически.
 
