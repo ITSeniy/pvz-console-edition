@@ -1,0 +1,213 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "ITSeniy/pvz-console-edition",
+  "system": {
+    "linux": {
+      "glibc": "2.35",
+      "minimum": {
+        "os": "x86_64 Linux with glibc 2.35 or newer and libstdc++ from GCC 13 or newer",
+        "gpu": "A Vulkan driver"
+      }
+    }
+  },
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your Plants vs. Zombies Xbox 360 package or disc image (.iso)",
+      "help": "For XBLA, choose the file inside 584109FF/000D0000, even if it has no extension.",
+      "formats": [{"type": "file"}],
+      "check": {"ids": ["584109FF", "504787D8"]}
+    }
+  ],
+  "prepare": {
+    "program": [
+      "build/pvz-console-edition.exe",
+      "pvz-console-edition",
+      "Plants vs. Zombies - Console Edition.app"
+    ],
+    "args": ["--pvz_prepare=true", "--pvz_unlock_package={input:game}"],
+    "label": "Importing Plants vs. Zombies",
+    "done": [
+      "{install}/assets/default.xex",
+      "{install}/assets/main.pak",
+      "{install}/assets/en.pak",
+      "{install}/assets/.pvz-import.toml"
+    ],
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "full",
+        "label": "I own the full XBLA game",
+        "note": "Leave unchecked for Trial. A supported retail disc already includes the full game.",
+        "default": false,
+        "args": ["--pvz_import_answer=full"]
+      }
+    ]
+  },
+  "start": {
+    "program": [
+      "build/pvz-console-edition.exe",
+      "pvz-console-edition",
+      "Plants vs. Zombies - Console Edition.app"
+    ],
+    "opens": "game",
+    "args": [
+      "--game_data_root=assets",
+      "--user_data_root=runtime-data/user",
+      "--cache_root=recompdata/cache",
+      "--pvz_mouse_cursor=true"
+    ]
+  },
+  "saves": ["{install}/runtime-data/user"],
+  "folders": {
+    "game": [{"path": "{install}/assets"}],
+    "saves": [{"path": "{install}/runtime-data/user"}],
+    "logs": [{"path": "{data}/logs"}]
+  },
+  "config": [
+    {
+      "format": "toml",
+      "file": [{"path": "{install}/runtime-data/user/pvz.toml"}],
+      "new": {
+        "mnk_mode": "true",
+        "mnk_mouse": "false",
+        "pvz_cursor_mode": "\"pc\"",
+        "pvz_input_auto_switch": "true",
+        "pvz_full_version": "false",
+        "pvz_test_unlock": "false",
+        "pvz_skip_intro": "false",
+        "pvz_pause_on_focus_loss": "true",
+        "pvz_display_mode": "\"windowed\"",
+        "pvz_language": "\"en\"",
+        "pvz_render_scale": "\"auto\"",
+        "pvz_key_screenshot": "\"F12\"",
+        "pvz_key_shovel": "\"X\"",
+        "pvz_key_seed1": "\"1\"",
+        "pvz_key_seed2": "\"2\"",
+        "pvz_key_seed3": "\"3\"",
+        "pvz_key_seed4": "\"4\"",
+        "pvz_key_seed5": "\"5\"",
+        "pvz_key_seed6": "\"6\"",
+        "pvz_key_seed7": "\"7\"",
+        "pvz_key_seed8": "\"8\"",
+        "pvz_key_seed9": "\"9\"",
+        "pvz_key_seed10": "\"0\"",
+        "vsync": "false",
+        "pvz_vsync": "true",
+        "pvz_frame_limit": "60",
+        "keybind_start": "\"Escape\"",
+        "keybind_a": "\"LMB\"",
+        "keybind_b": "\"RMB\"",
+        "window_width": "1280",
+        "window_height": "720"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "id": "pvz_display_mode",
+      "label": "Display mode",
+      "group": "Video",
+      "choices": [
+        {"label": "Windowed", "set": {"pvz_display_mode": "\"windowed\""}},
+        {"label": "Borderless", "set": {"pvz_display_mode": "\"borderless\""}},
+        {"label": "Fullscreen", "set": {"pvz_display_mode": "\"fullscreen\""}}
+      ],
+      "defaults": {"pvz_display_mode": "\"windowed\""}
+    },
+    {
+      "id": "pvz_render_scale",
+      "label": "Resolution",
+      "group": "Video",
+      "help": "Auto follows the window size.",
+      "choices": [
+        {"label": "Auto", "set": {"pvz_render_scale": "\"auto\""}},
+        {"label": "1280 × 720", "set": {"pvz_render_scale": "\"1\""}},
+        {"label": "2560 × 1440", "set": {"pvz_render_scale": "\"2\""}},
+        {"label": "3840 × 2160", "set": {"pvz_render_scale": "\"3\""}},
+        {"label": "5120 × 2880", "set": {"pvz_render_scale": "\"4\""}}
+      ],
+      "defaults": {"pvz_render_scale": "\"auto\""}
+    },
+    {
+      "id": "pvz_vsync",
+      "label": "V-Sync",
+      "group": "Video",
+      "help": "Match presentation to the display refresh rate.",
+      "choices": [
+        {"label": "On", "set": {"pvz_vsync": "true"}},
+        {"label": "Off", "set": {"pvz_vsync": "false"}}
+      ],
+      "defaults": {"pvz_vsync": "true"}
+    },
+    {
+      "id": "pvz_frame_limit",
+      "label": "Frame limit",
+      "group": "Video",
+      "help": "Applies with V-Sync off and leaves simulation speed unchanged.",
+      "slider": {"key": "pvz_frame_limit", "min": 30, "max": 240, "step": 1, "format": "%.0f"},
+      "defaults": {"pvz_frame_limit": "60"},
+      "when": {"pvz_vsync": "false"}
+    },
+    {
+      "id": "pvz_cursor_mode",
+      "label": "Mouse cursor",
+      "group": "Controls",
+      "choices": [
+        {"label": "PC", "set": {"pvz_cursor_mode": "\"pc\""}},
+        {"label": "Console", "set": {"pvz_cursor_mode": "\"console\""}}
+      ],
+      "defaults": {"pvz_cursor_mode": "\"pc\""}
+    },
+    {
+      "id": "pvz_input_auto_switch",
+      "label": "Switch input automatically",
+      "group": "Controls",
+      "choices": [
+        {"label": "On", "set": {"pvz_input_auto_switch": "true"}},
+        {"label": "Off", "set": {"pvz_input_auto_switch": "false"}}
+      ],
+      "defaults": {"pvz_input_auto_switch": "true"}
+    },
+    {
+      "id": "pvz_language",
+      "label": "Language",
+      "group": "Game",
+      "choices": [
+        {"label": "English", "set": {"pvz_language": "\"en\""}},
+        {"label": "Deutsch", "set": {"pvz_language": "\"de\""}},
+        {"label": "Español", "set": {"pvz_language": "\"es\""}},
+        {"label": "Français", "set": {"pvz_language": "\"fr\""}},
+        {"label": "Italiano", "set": {"pvz_language": "\"it\""}},
+        {"label": "日本語", "set": {"pvz_language": "\"jp\""}}
+      ],
+      "defaults": {"pvz_language": "\"en\""}
+    },
+    {
+      "id": "pvz_skip_intro",
+      "label": "Skip intro",
+      "group": "Game",
+      "choices": [
+        {"label": "On", "set": {"pvz_skip_intro": "true"}},
+        {"label": "Off", "set": {"pvz_skip_intro": "false"}}
+      ],
+      "defaults": {"pvz_skip_intro": "false"}
+    },
+    {
+      "id": "pvz_pause_on_focus_loss",
+      "label": "Pause in background",
+      "group": "Game",
+      "choices": [
+        {"label": "On", "set": {"pvz_pause_on_focus_loss": "true"}},
+        {"label": "Off", "set": {"pvz_pause_on_focus_loss": "false"}}
+      ],
+      "defaults": {"pvz_pause_on_focus_loss": "true"}
+    }
+  ],
+  "actions": [
+    {"id": "saves", "label": "Open saves and settings", "open": "saves"},
+    {"id": "logs", "label": "Open logs", "open": "logs"}
+  ]
+}
