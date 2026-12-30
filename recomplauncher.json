@@ -24,6 +24,7 @@
   "prepare": {
     "program": [
       "build/pvz-console-edition.exe",
+      "pvz-console-edition-x86_64.AppImage",
       "pvz-console-edition",
       "Plants vs. Zombies - Console Edition.app"
     ],
@@ -49,6 +50,7 @@
   "start": {
     "program": [
       "build/pvz-console-edition.exe",
+      "pvz-console-edition-x86_64.AppImage",
       "pvz-console-edition",
       "Plants vs. Zombies - Console Edition.app"
     ],
@@ -112,7 +114,7 @@
       "group": "Video",
       "choices": [
         {"label": "Windowed", "set": {"pvz_display_mode": "\"windowed\""}},
-        {"label": "Borderless", "set": {"pvz_display_mode": "\"borderless\""}},
+        {"label": "Borderless fullscreen", "set": {"pvz_display_mode": "\"borderless\""}},
         {"label": "Fullscreen", "set": {"pvz_display_mode": "\"fullscreen\""}}
       ],
       "defaults": {"pvz_display_mode": "\"windowed\""}
