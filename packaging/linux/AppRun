@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+appdir=$(dirname "$(readlink -f "$0")")
+game="$appdir/usr/bin/pvz-console-edition"
+if [ "${RECOMPLAUNCHER:-}" = 1 ]; then
+    cd "$appdir"
+    export RECOMPLAUNCHER_DATA="${RECOMPLAUNCHER_DATA:-$appdir/recompdata}"
+    exec "$game" "$@"
+fi
+
+# The AppImage mount is read-only. Keep imports and profiles across updates.
+data="${XDG_DATA_HOME:-$HOME/.local/share}/pvz-console-edition"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/pvz-console-edition"
+mkdir -p "$data/logs" "$cache"
+if [ "$#" -eq 1 ] && [ -f "$1" ]; then
+    set -- "--pvz_unlock_package=$(readlink -f "$1")"
+fi
+cd "$data"
+exec "$game" --game_data_root=assets --user_data_root=runtime-data/user \
+    "--cache_root=$cache" --log_file=logs/pvz.log --log_flush_interval=1 \
+    --pvz_mouse_cursor=true "$@"

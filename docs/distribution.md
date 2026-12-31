@@ -26,6 +26,44 @@ Plants vs. Zombies Console Edition. ICO содержит размеры 16, 24, 
 (вторая на Windows). Перед выпуском проверьте профиль по
 [схеме](https://github.com/elripalda/RecompLauncher/blob/main/docs/recomplauncher.schema.json).
 
+В режиме Big Picture игра начинает сеанс в режиме `borderless` и передаёт фокус
+геймпаду. Выбор режима для рабочего стола остаётся в `pvz.toml`. Значение
+`RECOMPLAUNCHER_PAD` подсказывает раскладку до обнаружения контроллера через SDL.
+
+### Достижения
+
+При наличии `RL_SESSION` игра подключает [Recomp Achievements](https://github.com/elripalda/RecompAchievements/blob/493eca89f4951a6055008bcdba83e00ed39aeae5/docs/adding-it.md).
+Код SDK для настольных ОС и лицензии находятся в `third_party/recomp-achievements`.
+Для Xbox 360 используется список ReXGlue. Восстановление записи с ID 0
+выполняется до отправки каталога. Старые достижения помечаются `earlier`.
+Загрузка сохранения отмечается отдельно, реплеи, тестовая разблокировка и читы
+помечают сеанс Casual. При команде `quiet` уведомление показывает лаунчер.
+Для локальной проверки без аккаунта задайте `RL_ACH_TEST=1` и путь для
+`RL_ACH_TEST_LOG`. События сервера, условия Beaten и таблицы рекордов требуют
+настройки в кабинете проекта. Идентификаторы таблиц игра не назначает.
+
+### AppImage для Linux x86_64
+
+Сначала соберите нативную программу в `out/linux-x86_64`. Для упаковки нужны
+`llvm-strip`, `gensquashfs` из [squashfs-tools-ng](https://infraroot.at/pub/squashfs/)
+и [runtime-x86_64](https://github.com/AppImage/type2-runtime/releases/tag/continuous).
+Скрипт сверяет SHA-256 с закреплённой версией. Если continuous обновился, скачайте
+закреплённый файл командой ниже в оболочке с двоичным перенаправлением (bash
+или PowerShell 7.4 и новее).
+
+```sh
+gh api -H 'Accept: application/octet-stream' repos/AppImage/type2-runtime/releases/assets/657374641 > runtime-x86_64
+python scripts/package_linux.py --appimage runtime-x86_64
+```
+
+Для ZIP запустите тот же скрипт без параметров. В AppImage точка входа
+`AppRun` запускает `usr/bin/pvz-console-edition`. Проверяйте распакованный образ
+из посторонней рабочей папки с пустым `APPIMAGE`. Вне лаунчера данные живут в
+`$XDG_DATA_HOME/pvz-console-edition` или `~/.local/share/pvz-console-edition`,
+кеш в `$XDG_CACHE_HOME/pvz-console-edition` или `~/.cache/pvz-console-edition`.
+Обычный ZIP хранит данные рядом с программой. Автоматического переноса между
+двумя автономными установками нет.
+
 ## Условие Full
 
 По умолчанию используется Trial (`license_mask=0`). Full (`license_mask=1`)

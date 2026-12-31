@@ -19,7 +19,15 @@ options if you used them.
 - GTK 3
 - `zenity` or `kdialog`, for the file picker on first launch
 
-## Running
+## AppImage
+
+Make the file executable and run it. RecompLauncher unpacks the image and runs
+`AppRun` automatically. Outside the launcher, the AppImage keeps imports, saves and
+logs under `$XDG_DATA_HOME/pvz-console-edition` (normally
+`~/.local/share/pvz-console-edition`). Caches go under `$XDG_CACHE_HOME` or `~/.cache`.
+You can pass the path to your package or ISO as the only argument.
+
+## Running the ZIP
 
 ```bash
 chmod +x start.sh pvz-console-edition

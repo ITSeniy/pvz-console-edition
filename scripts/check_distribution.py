@@ -34,6 +34,8 @@ with zipfile.ZipFile(args.archive) as z:
           ("assets/", "runtime-data/", "recompdata/", "logs/")) and ".pvz-import.toml" not in n for n in names))
     check("Current RecompLauncher profile", z.read(prefix + "recomplauncher.json") ==
           (root / "recomplauncher.json").read_bytes())
+    check("Recomp Achievements notices", all(prefix + "licenses/" + lib + "-LICENSE.txt" in names
+          for lib in ("RecompAchievements", "cjson", "rcheevos")))
     check("Exact manifest inventory", set(names) == {prefix + f["path"] for f in manifest["files"]} |
           {prefix + "build-info.json"} and len(names) == len(set(names)))
     for file in manifest["files"]:

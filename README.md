@@ -104,9 +104,14 @@ scripts in this installation. Backups include your saves, achievements and `pvz.
 Launcher logs are in `recompdata/logs/`. On macOS, the launcher keeps its own profile in
 the installation folder, separate from a standalone app.
 
+Big Picture opens in borderless fullscreen with controller input. Your desktop setting
+is kept for the next launch. Recomp Achievements uses the 12 Xbox 360 achievements
+when the launcher supplies a session. Existing unlocks are marked as earlier.
+
 **Standalone**
 
-1. Download the latest archive from [Releases](../../releases) and unpack it anywhere.
+1. Download your build from [Releases](../../releases). Unpack the ZIP or, on Linux,
+   make the AppImage executable and run it directly.
 2. Run `Start.bat`. On Linux and macOS, follow the `README` file in the archive instead.
 3. In the system file picker, choose either of the following files.
    - the XBLA package from your Xbox storage (folder `584109FF\000D0000`), or

@@ -72,6 +72,10 @@ cp recomplauncher.json "$out/"
 cp third_party/rexglue-LICENSE.txt "$out/licenses/RexGlue-LICENSE.txt"
 cp third_party/SDL3-LICENSE.txt "$out/licenses/SDL3-LICENSE.txt"
 cp third_party/Apache-2.0.txt "$out/licenses/MoltenVK-Vulkan-Loader-LICENSE.txt"
+cp third_party/recomp-achievements/LICENSE "$out/licenses/RecompAchievements-LICENSE.txt"
+for lib in cjson rcheevos; do
+    cp "third_party/recomp-achievements/sdk/third_party/$lib/LICENSE" "$out/licenses/$lib-LICENSE.txt"
+done
 
 ditto -c -k --norsrc --keepParent "$out" "$archive"
 

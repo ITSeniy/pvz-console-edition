@@ -55,6 +55,11 @@ Copy-Item -LiteralPath packaging/Start.bat -Destination $packageRoot
 Copy-Item -LiteralPath packaging/PUBLIC-README.md -Destination (Join-Path $packageRoot 'README.md')
 Copy-Item -LiteralPath tools/rexglue-sdk/win-amd64/licenses -Destination (Join-Path $packageRoot 'licenses') -Recurse
 Copy-Item -LiteralPath third_party/rexglue-LICENSE.txt -Destination (Join-Path $packageRoot 'licenses/RexGlue-LICENSE.txt')
+$ach = 'third_party/recomp-achievements'
+Copy-Item "$ach/LICENSE" "$packageRoot/licenses/RecompAchievements-LICENSE.txt"
+foreach ($lib in 'cjson','rcheevos') {
+    Copy-Item "$ach/sdk/third_party/$lib/LICENSE" "$packageRoot/licenses/$lib-LICENSE.txt"
+}
 $inventory = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -File | ForEach-Object {
     [ordered]@{ path = $_.FullName.Substring($packageRoot.Length + 1).Replace('\','/');
         bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }

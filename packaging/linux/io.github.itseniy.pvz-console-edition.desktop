@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Plants vs. Zombies - Console Edition
+Exec=pvz-console-edition %f
+Icon=io.github.itseniy.pvz-console-edition
+Categories=Game;StrategyGame;
+Terminal=false
