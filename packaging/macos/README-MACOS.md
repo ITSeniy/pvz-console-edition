@@ -10,7 +10,7 @@ The Apple Silicon version was built on an Intel Mac and has never been run by th
 developer. Reports of what works and what fails are very useful, including "it does
 not start".
 
-**RecompLauncher (0.8.2 and later)**
+**RecompLauncher (0.8.1.1 and later)**
 
 Choose your Xbox 360 package or ISO in *Easy Setup*. For a purchased XBLA copy, tick
 *I own the full XBLA game*. Leave it off for Trial. A supported retail disc enables Full

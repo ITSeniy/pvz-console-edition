@@ -3,7 +3,7 @@
 # SDK boilerplate is pinned alongside the project; guest code is generated.
 
 cmake_minimum_required(VERSION 3.25)
-project(pvz-console-edition VERSION 0.8.2 LANGUAGES CXX)
+project(pvz-console-edition VERSION 0.8.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -195,6 +195,9 @@ set_source_files_properties(src/game_settings.cpp PROPERTIES COMPILE_DEFINITIONS
 
 if(WIN32)
     enable_language(RC)
+    if(PROJECT_VERSION_TWEAK STREQUAL "")
+        set(PROJECT_VERSION_TWEAK 0)
+    endif()
     configure_file(resources/app.rc.in ${CMAKE_CURRENT_BINARY_DIR}/app.rc @ONLY)
     add_executable(pvz WIN32 ${PVZ_SOURCES})
     target_sources(pvz PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/app.rc)

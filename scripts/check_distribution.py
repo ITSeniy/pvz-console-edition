@@ -77,8 +77,15 @@ try:
         check("Icon image resource " + str(width), len(resource(identifier, 3)) == size)
     check("Five native icon sizes", sizes == {(16,16),(24,24),(32,32),(48,48),(64,64)})
     version = resource(1, 16)
+    # VS_FIXEDFILEINFO stores both file and product versions as two packed DWORDs.
+    parts = [int(p) for p in manifest["version"].split(".")]
+    major, minor, patch, tweak = (parts + [0])[:4]
+    packed = (major << 16 | minor, patch << 16 | tweak)
+    fixed = version.find(struct.pack("<I", 0xFEEF04BD))
+    check("Numeric file and product versions match manifest", fixed >= 0 and
+          struct.unpack_from("<4I", version, fixed + 8) == packed * 2)
     check("Product name and version embedded", "pvz-console-edition".encode("utf-16le") in version and
-          manifest["version"] == "0.8.2" and manifest["version"].encode("utf-16le") in version and
+          manifest["version"] == "0.8.1.1" and manifest["version"].encode("utf-16le") in version and
           "pvz-console-edition.exe".encode("utf-16le") in version)
 finally:
     kernel.FreeLibrary(module)

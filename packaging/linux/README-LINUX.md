@@ -5,7 +5,7 @@ it but is far from having played it through, so reports of what works and what f
 are very useful.
 It contains no game data: you need your own Xbox 360 copy of the game.
 
-**RecompLauncher (0.8.2 and later)**
+**RecompLauncher (0.8.1.1 and later)**
 
 Choose your Xbox 360 package or ISO in *Easy Setup*. For a purchased XBLA copy, tick
 *I own the full XBLA game*. Leave it off for Trial. A supported retail disc enables Full

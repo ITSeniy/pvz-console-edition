@@ -1,7 +1,7 @@
 # pvz-console-edition: импорт и редакции
 
 Продукт, EXE и новые архивы называются `pvz-console-edition`.
-Версия Windows ProductVersion/FileVersion — 0.8.2 (бета), FileDescription —
+Версия Windows ProductVersion/FileVersion — 0.8.1.1 (бета), FileDescription —
 Plants vs. Zombies Console Edition. ICO содержит размеры 16, 24, 32, 48 и
 64 пикселя; источник — исходная Xbox-миниатюра `game.png`.
 Иконка встроена в ресурсы Windows и применяется к игровому окну.
@@ -176,7 +176,7 @@ XEX нет, а его `EBOOT.BIN` — код другой платформы. Р
 Публичный архив формируется по явному списку: EXE, библиотеки, CRT,
 Trial-настройки, запуск, импорт, документация, хеши и лицензии библиотек.
 В него не попадают игровые PAK/XEX, сохранения, журналы и декларация владельца.
-Имя: `pvz-console-edition-0.8.2-win-x64-<дата>.zip`, рядом SHA256.
+Имя: `pvz-console-edition-0.8.1.1-win-x64-<дата>.zip`, рядом SHA256.
 Упаковщик проверяет метаданные EXE и свежесть сборки. Публикация на GitHub
 не выполняется автоматически.
 

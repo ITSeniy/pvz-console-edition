@@ -25,7 +25,7 @@ to work with a mouse: menus, the lawn, every mini-game and the multiplayer modes
 **No game files are included.** You need your own copy of the Xbox 360 game: the XBLA
 package or a disc image. The program reads them on first launch.
 
-> Version **0.8.2** is a beta. It is playable from start to finish, but rough edges remain.
+> Version **0.8.1.1** is a beta. It is playable from start to finish, but rough edges remain.
 > See [Known issues](#known-issues).
 
 ## Screenshots
@@ -92,7 +92,7 @@ package or a disc image. The program reads them on first launch.
 
 ## Getting started
 
-**RecompLauncher (0.8.2 and later)**
+**RecompLauncher (0.8.1.1 and later)**
 
 Choose your Xbox 360 package or ISO in *Easy Setup*. For a purchased XBLA copy, tick
 *I own the full XBLA game*. Leave it off for Trial. A supported retail disc enables Full
@@ -155,7 +155,7 @@ is no public relay or matchmaking.
 
 ## Known issues
 
-These are the problems we know about in 0.8.2:
+These are the problems we know about in 0.8.1.1:
 
 - **Linux and macOS versions are test builds.** The Linux and Intel Mac versions have been
   launched but far from played through. The Apple Silicon version has never been run by the
