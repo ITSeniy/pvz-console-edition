@@ -1,6 +1,7 @@
 #include "achievement_ui.h"
 #include "native_dialog.h"
 #include "achievement_notifications.h"
+#include "recomp_achievements.h"
 #include "guest_layout.h"
 #include "net/net_input_bridge.h"
 #include <rex/cvar.h>
@@ -176,7 +177,7 @@ void Notify(PPCContext& ctx, uint8_t* b, uint32_t manager, uint32_t (*top_root)(
   if (scene != layout::kScenePlaying ||
       !CanDisplay(layout::BoardPaused(b, root), tutorial, remaining, pending)) return;
   const auto event = notices.Take();
-  if (!event) return;
+  if (!event || recomp::Quiet()) return;
   const auto info = rex::system::kernel_state()->achievements().FindAchievement(event->id);
   if (!info) return;
   constexpr Localized unlocked{u"Unlocked", u"Freigeschaltet", u"Desbloqueado",

@@ -76,6 +76,7 @@ set(PVZ_SOURCES
     src/gamepad_repeat.cpp
     src/main.cpp
     src/recomplauncher.cpp
+    src/recomp_achievements.cpp
     src/crt_compat.cpp
     src/camera_compat.cpp
     src/mouse_bridge.cpp
@@ -230,6 +231,13 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIAN
     target_compile_options(pvz PRIVATE -msse4.1 /Ob2)
 endif()
 target_include_directories(pvz PRIVATE ${CMAKE_CURRENT_BINARY_DIR} src)
+# Match the MSVC command-line dialect when CMake would pick clang.exe.
+if(WIN32 AND CMAKE_CXX_COMPILER MATCHES "clang-cl(\\.exe)?$")
+    set(CMAKE_C_COMPILER "${CMAKE_CXX_COMPILER}")
+endif()
+enable_language(C)
+add_subdirectory(third_party/recomp-achievements)
+target_link_libraries(pvz PRIVATE rl_achievements)
 target_compile_definitions(pvz PRIVATE PVZ_APP_VERSION="${PROJECT_VERSION}")
 if(UNIX AND NOT APPLE)
     find_path(PVZ_RENDERDOC_INCLUDE_DIR renderdoc_app.h
@@ -252,6 +260,13 @@ if(BUILD_TESTING)
     target_link_libraries(achievement_catalog_test PRIVATE rex::runtime)
     rexglue_apply_target_settings(achievement_catalog_test)
     add_test(NAME achievement_catalog COMMAND achievement_catalog_test)
+    add_executable(recomp_achievements_test tests/recomp_achievements_test.cpp src/recomp_achievements.cpp)
+    target_include_directories(recomp_achievements_test PRIVATE src)
+    target_link_libraries(recomp_achievements_test PRIVATE rex::runtime rl_achievements)
+    rexglue_apply_target_settings(recomp_achievements_test)
+    add_test(NAME recomp_achievements COMMAND recomp_achievements_test)
+    set_tests_properties(recomp_achievements PROPERTIES
+        ENVIRONMENT "RL_SESSION=;RL_ACH_TEST=1;RL_ACH_TEST_LOG=recomp-achievements-test.log")
     add_executable(render_resource_test tests/render_resource_test.cpp)
     target_include_directories(render_resource_test PRIVATE src)
     target_link_libraries(render_resource_test PRIVATE rex::runtime)

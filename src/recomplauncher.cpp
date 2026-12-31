@@ -92,12 +92,24 @@ void DefaultFlag(std::string_view key, std::string_view value) {
   if (rex::cvar::GetFlagSource(key) == rex::cvar::Source::kDefault)
     rex::cvar::SetFlagFromCommandLine(key, value);
 }
+
+bool EnvironmentIs(const char* key, std::string_view expected) {
+  const auto* value = std::getenv(key);
+  return value && value == expected;
+}
 }  // namespace
 
+bool LauncherBigPicture() {
+  return EnvironmentIs("RECOMPLAUNCHER", "1") && EnvironmentIs("RECOMPLAUNCHER_MODE", "bigpicture");
+}
+
+bool LauncherPlayStationPad() {
+  return EnvironmentIs("RECOMPLAUNCHER", "1") && EnvironmentIs("RECOMPLAUNCHER_PAD", "playstation");
+}
+
 void InitializeLauncher() {
-  const auto* launcher = std::getenv("RECOMPLAUNCHER");
   const bool preparing = rex::cvar::Query<bool>("pvz_prepare");
-  if (!preparing && (!launcher || std::string_view(launcher) != "1")) return;
+  if (!preparing && !EnvironmentIs("RECOMPLAUNCHER", "1")) return;
   try {
     fs::path input;
     if (preparing) {
@@ -113,6 +125,8 @@ void InitializeLauncher() {
     DefaultFlag("user_data_root", "runtime-data/user");
     DefaultFlag("cache_root", "recompdata/cache");
     DefaultFlag("pvz_mouse_cursor", "true");
+    if (LauncherBigPicture() && rex::cvar::GetFlagSource("fullscreen") == rex::cvar::Source::kDefault)
+      DefaultFlag("pvz_display_mode", "borderless");
     fs::create_directories("recompdata/logs");
     DefaultFlag("log_file", "recompdata/logs/pvz.log");
     DefaultFlag("log_flush_interval", "1");

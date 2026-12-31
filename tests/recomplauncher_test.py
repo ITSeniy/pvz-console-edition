@@ -37,9 +37,10 @@ def check_play(exe, install, env):
     # Opt-in: needs a display and a working graphics driver. Test both Play
     # and Skip Easy Setup (no arguments), with the program in its own cwd.
     log = install / "recompdata/logs/pvz.log"
-    for args in (PROFILE["start"]["args"], []):
+    for mode, args in (("desktop", PROFILE["start"]["args"]), ("bigpicture", []), ("desktop", [])):
         log.unlink(missing_ok=True)
-        game = subprocess.Popen([exe, *args], cwd=exe.parent, env=env)
+        game = subprocess.Popen([exe, *args], cwd=exe.parent, env=dict(env, RECOMPLAUNCHER_MODE=mode))
+        display = "borderless" if mode == "bigpicture" else "windowed"
         try:
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
@@ -47,7 +48,8 @@ def check_play(exe, install, env):
                 if log.is_file():
                     text = log.read_text(encoding="utf-8", errors="replace")
                     assert "[critical]" not in text and "--game_data_root was not provided" not in text
-                    if "PvZ edition: full" in text and "PvZ achievements: 12 entries" in text:
+                    if ("PvZ edition: full" in text and "PvZ achievements: 12 entries" in text and
+                            f"PvZ display mode: {display} (desktop mode retained: true)" in text):
                         break
                 time.sleep(0.25)
             else:
@@ -56,7 +58,7 @@ def check_play(exe, install, env):
             if game.poll() is None:
                 game.kill()
             game.wait()
-        assert (install / "runtime-data/user/pvz.toml").is_file()
+        assert 'pvz_display_mode = "windowed"' in (install / "runtime-data/user/pvz.toml").read_text()
 
 
 def check_setup(exe, install):

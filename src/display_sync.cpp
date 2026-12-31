@@ -1,4 +1,5 @@
 #include "display_sync.h"
+#include "recomp_achievements.h"
 #include "display_cadence.h"
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -335,6 +336,7 @@ void pvz::NoteFrameReady() {
 #endif
 }
 void pvz::NoteGuestFrame() {
+  pvz::recomp::Frame();
   const uint32_t frame = guest_frames.fetch_add(1, std::memory_order_relaxed) + 1;
 #ifdef _WIN32
   if (REXCVAR_GET(pvz_present_trace)) ready_qpc[frame % 256].store(frame_ready_qpc, std::memory_order_relaxed);

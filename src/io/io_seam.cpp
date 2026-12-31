@@ -1,6 +1,7 @@
 #include "io/io_seam.h"
 
 #include "game_edition.h"
+#include "recomp_achievements.h"
 #include "guest_layout.h"
 #include "guest_memory.h"
 #include "io/asset_vfs.h"
@@ -846,6 +847,7 @@ REX_HOOK_RAW(sub_821706E0) {
     return;
   }
 
+  pvz::recomp::SaveLoaded();
   PVZ_LAYER_DETAIL("io", "loaded '{}' ({} B)", save_file_name, payload.size());
 
   const uint32_t load_buf = pvz::guest::Read(base, mgr + 3096);
@@ -946,6 +948,7 @@ REX_HOOK_RAW(sub_82657790) {
     return;
   }
 
+  if (total_size > 8u + num_ids * 40u) pvz::recomp::SaveLoaded();
   std::memset(base + results_ptr, 0, total_size);
   const uint32_t settings_arr = results_ptr + 8u;
   pvz::guest::Write(base, results_ptr + 0, num_ids);

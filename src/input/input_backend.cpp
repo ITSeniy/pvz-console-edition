@@ -1,4 +1,5 @@
 #include "input/input_backend.h"
+#include "recomplauncher.h"
 
 #include "bridge_mnk_driver.h"
 #include "controller_assets.h"
@@ -128,7 +129,8 @@ class Assignment final : public DeviceAssignment {
     std::lock_guard lock(players_mutex);
     devices_ = devices;
     pad_->id = DeviceId::kInvalid;
-    pvz::PublishSonyController(false);
+    // Let SDL's actual device replace the launcher's initial hint below.
+    pvz::PublishSonyController(pvz::LauncherPlayStationPad());
     sony_devices.clear();
     local_pads = {};
     size_t count = 0;

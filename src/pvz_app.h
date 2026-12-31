@@ -24,6 +24,7 @@
 #include "achievement_catalog.h"
 #include "game_edition.h"
 #include "recomplauncher.h"
+#include "recomp_achievements.h"
 #include "import_text.h"
 #include <rex/string/utf8.h>
 #include "pc_menus.h"
@@ -150,6 +151,7 @@ class PvzApp : public rex::ReXApp {
   }
   bool OnWindowCloseRequested() override {
     // The SDK may exit directly from OnClosing without calling OnShutdown.
+    if (runtime() && runtime()->kernel_state()) pvz::recomp::Stop(achievements());
     StopPackageWork();
     pvz::layers::StopLog();
     return true;
@@ -317,6 +319,7 @@ class PvzApp : public rex::ReXApp {
     }
   }
   void OnPreLaunchModule() override {
+    if (pvz::LauncherBigPicture()) pvz::PublishControllerActivity();
     // Keep the SDK bindings configurable. Route both keys through the replay input path.
     rex::ui::UnregisterBind("bind_settings");
     rex::ui::UnregisterBind("bind_achievements");
@@ -324,6 +327,9 @@ class PvzApp : public rex::ReXApp {
     const auto language =
         static_cast<rex::system::XLanguage>(rex::cvar::Query<uint32_t>("user_language"));
     pvz::RestoreAchievementZero(achievements(), runtime()->kernel_state()->title_xdbf(), language);
+    pvz::recomp::Start(achievements(), PVZ_APP_VERSION,
+        rex::cvar::Query<bool>("pvz_test_unlock") ||
+        !rex::cvar::Query<std::string>("pvz_input_replay").empty());
     pvz::achievements::notices.Subscribe(achievements());
     const auto catalog = achievements().ListAchievements();
     uint32_t score = 0, ids = 0;
@@ -348,6 +354,7 @@ class PvzApp : public rex::ReXApp {
     }
   }
   void OnShutdown() override {
+    if (runtime() && runtime()->kernel_state()) pvz::recomp::Stop(achievements());
     StopPackageWork();
     achievement_preview_.request_stop();
     if (achievement_preview_.joinable()) achievement_preview_.join();
@@ -716,6 +723,7 @@ class PvzApp : public rex::ReXApp {
     }
 #endif
     window()->SetFullscreen(mode != "windowed");
+    REXLOG_INFO("PvZ display mode: {} (desktop mode retained: {})", mode, display_device_.empty());
     applied_display_ = mode;
   }
   std::jthread frame_capture_;

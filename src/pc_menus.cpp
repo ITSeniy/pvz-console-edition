@@ -1,4 +1,6 @@
 #include "pc_menus.h"
+#include "guest_layout.h"
+#include "recomp_achievements.h"
 #include "import_text.h"
 #include "cheats.h"
 #include "achievement_ui.h"
@@ -120,9 +122,11 @@ void pvz::ActivateCheat(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32
     requested_check = check;
     Call(ctx, base, sub_821475A8, {board});
   });
-  if (applied)
+  if (applied) {
+    recomp::Casual("cheats");
     REXLOG_INFO("PvZ native cheat {} enabled {} board {}", index, ReadCheat(base, app, index).enabled,
                 guest::Read(base, app + 0x900) != 0);
+  }
 }
 void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager, uint32_t settings_root) {
   uint32_t app = 0;
@@ -133,6 +137,15 @@ void pvz::UpdatePcMenus(PPCContext& ctx, uint8_t* b, uint32_t manager, uint32_t 
     else if (vt == 0x820BAA54) app = Read(b, widget + 0x1A4);
     return !app;
   });
+  if (app) {
+    const auto scene = layout::GameScene(b, app);
+    const auto mode = layout::GameMode(b, app);
+    if (scene == 1) recomp::Presence("Main menu");
+    else if (scene == layout::kSceneLevelIntro || scene == layout::kScenePlaying)
+      recomp::Presence(mode == layout::kModeAdventure ? "Adventure" : layout::CoopMode(mode) ? "Co-op" :
+          mode == layout::kModeVersus ? "Versus" : mode == layout::kModeZenGarden ? "Zen Garden" :
+          mode == layout::kModeTreeOfWisdom ? "Tree of Wisdom" : "Playing");
+  }
   if (app && net::IsClientProfileOverridden()) {
     const auto notice = net::TakeProfileNotice();
     if (notice != net::ProfileNotice::None) {
